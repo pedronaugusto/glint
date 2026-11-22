@@ -226,7 +226,17 @@ of its targets as it does an unresolved reference.
 
 Exit 0 means a completed run with no findings, 1 a completed run with findings, and 2 a run error or an
 argument, input, tool, output or cancellation failure. A `--result` record binds an invocation id, the exit
-class and the exact flushed output (`Completion.verify`).
+class and the exact flushed output.
+
+**The record rule** (`Completion.read`, the one every caller applies): a record vouches for a run only where it
+is version 1, the run's own id, and names the output read back (its length and SHA-256). A completed run is
+`clean` (no finding, exit 0), `reported` (findings none of which fails, exit 0: a project file's policy weighs
+each a report) or `findings` (one fails, exit 1); `analysis_incomplete` is a run that did not finish (exit 2,
+not completed), its report saying where. Any other outcome is a run that ended without a report, and `running`
+one that ended before it finished. An exit status other than the outcome's, a `completed` that contradicts it,
+a `clean` with findings, a `reported` or `findings` with none, or a completed run of no sources is a mismatch,
+named. `Completion.verify` is whether the record vouches for a completed run; which findings a caller accepts is
+the caller's.
 
 **Front end.** Every Zig file goes through the installed Zig's std.zig.Ast and AstGen, the lowering
 `zig ast-check` uses, and glint's model is built over the ZIR with the AST's spans and comments kept. A file std
@@ -306,7 +316,7 @@ caller: levels, a floor and P006's entries arrive as data, and its messages name
 and `carried` (a shipped ban's site in a vendored file, which its verification carries); `notes`, where there
 are any; and with `--fix`, `fixed` (`sites` and the `files` written). A run of the command line's flags writes
 none of them. The exit status is the verdicts': 1 where a finding fails, whatever its level. A fixed file glint cannot write fails the run (`output_failure`, the path on stderr). The result record
-is unchanged; a policy refusal is `argument_failure` with glint's message. The surface (`--surface FILE`, or
+names a run whose findings are all reports `reported` (exit 0); a policy refusal is `argument_failure` with glint's message. The surface (`--surface FILE`, or
 `glint surface` alone for the tag side of a release's comparison) is `glint-surface 1`, then one line per
 declaration a consumer reaches, sorted, without repeats: `<module>.<declaration path> <description>`, the
 description a tag, `field: <type>`, a signature (with a `<path>()` line for the type a function makes),

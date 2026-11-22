@@ -131,6 +131,29 @@ test "--project runs a project file under its policy: a finding's verdict is in 
     try std.testing.expectError(error.InvalidArguments, cli.execute(a, std.testing.io, &.{ "glint", "--project", project, "--gate", "Z013" }, &output.writer, &quiet.writer, .{}));
 }
 
+test "--project's record names a run whose findings are all reported `reported`, exit 0, and the record rule reads it so" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    // Writes the project file, weighing Z013's finding a report.
+    _ = try projectRun(a, &tmp, "report", &output);
+    output.clearRetainingCapacity();
+    const project = try resultPath(a, &tmp, "project.json");
+    defer a.free(project);
+    const result = try resultPath(a, &tmp, "result.json");
+    defer a.free(result);
+    const status = try cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "reported-run", "--project", project, "--format", "json" }, &output.writer, &quiet.writer, .{});
+    try std.testing.expectEqual(@as(u8, 0), status);
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "result.json", a, .limited(65536));
+    defer a.free(bytes);
+    const json = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
+    defer json.deinit();
+    try std.testing.expectEqualStrings("reported", json.value.object.get("outcome").?.string);
+    try std.testing.expectEqual(glint.Completion.Verdict.reported, try glint.Completion.read(a, bytes, "reported-run", status, output.written()));
+}
+
 test "--project with --fix makes each finding's fix in the file under the root, counts it in the report it writes first, and the verdicts are the run before the fix" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

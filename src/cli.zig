@@ -798,7 +798,9 @@ fn executeProject(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.I
     record.findings = report.diagnostics.len;
     record.suppressed = report.suppressed;
     record.completed = report.complete;
-    record.outcome = if (!report.complete) .analysis_incomplete else if (fails) .findings else .clean;
+    // Findings none of which fails are a completed run's own outcome, `reported` (exit 0), never
+    // `clean`, whose report has none (`Completion.read`).
+    record.outcome = if (!report.complete) .analysis_incomplete else if (fails) .findings else if (report.diagnostics.len != 0) .reported else .clean;
     return if (!report.complete) 2 else if (fails) 1 else 0;
 }
 
