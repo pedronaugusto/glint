@@ -152,6 +152,10 @@ pub fn mayName(self: *const RuleContext, named: Typed.FieldName, name: []const u
 pub fn isValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
     return self.typed().isValue(file, node);
 }
+/// Whether `node` is in a branch no build compiles (`Typed.guardedOut`).
+pub fn guardedOut(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    return self.typed().guardedOut(file, node);
+}
 /// Whether the type written at `node` is `type` (`Typed.typeIsType`).
 pub fn typeIsType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
     return self.typed().typeIsType(file, node);

@@ -3,6 +3,7 @@
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Typed = @import("Typed.zig");
+const binding = @import("binding.zig");
 const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const Ast = std.zig.Ast;
@@ -45,10 +46,11 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (scope.kind == .container and !publicContainer(tree, model, scope.node) and !try reachedFrom(c, tree, model, reaches, scope.node)) continue;
         var names: std.ArrayList(Ast.TokenIndex) = .empty;
         var kinds: std.ArrayList(Kind) = .empty;
-        for (model.declarations) |decl| {
+        for (model.declarations, 0..) |decl, field_index| {
             if (decl.kind != .field or decl.scope != scope.id or c.inTest(decl.token) or !identifies(decl.name)) continue;
             const written = (model.containerField(tree, decl.node) orelse continue).ast.type_expr.unwrap() orelse continue;
-            const kind = (try kindOf(c, tree, written)) orelse continue;
+            const field: binding.Decl = .{ .file = c.file, .index = @fromBackingInt(@intCast(field_index)) }; // safe: declarations are counted in u32
+            const kind = (try declaredKind(c, tree, field, written)) orelse continue;
             try names.append(c.allocator, decl.token);
             try kinds.append(c.allocator, kind);
         }
@@ -61,13 +63,24 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 fn signature(c: *Context, rule: Rule, tree: *const Ast, proto: Ast.full.FnProto, at: Ast.TokenIndex) Context.Error!void {
     var names: std.ArrayList(Ast.TokenIndex) = .empty;
     var kinds: std.ArrayList(Kind) = .empty;
+    // A generic function's parameters are each instance's own: what the compiled instances give
+    // them is not every call's, so only the type written is read.
+    var generic = false;
+    var scan = proto.iterate(tree);
+    while (scan.next()) |param| {
+        if (param.type_expr == null) generic = true;
+        if (param.comptime_noalias) |token| if (tree.tokenTag(token) == .keyword_comptime) {
+            generic = true;
+        };
+    }
     var it = proto.iterate(tree);
     while (it.next()) |param| {
         const name = param.name_token orelse continue;
         // By the name it declares: `@"parent_id"` is `parent_id`.
         if (param.comptime_noalias != null or !identifies(try Model.identifier(c.allocator, tree.tokenSlice(name)))) continue;
-        // `anytype` is whatever a caller gives, an integer among them.
-        const kind: Kind = if (param.type_expr) |written| (try kindOf(c, tree, written)) orelse continue else .{ .spelled = "anytype", .unknown = true };
+        // `anytype` is whatever a caller gives, an integer among them; a compiled function's
+        // parameter is the type its compilation gives it.
+        const kind: Kind = if (param.type_expr) |written| (if (generic) try kindOf(c, tree, written) else if (parameter(c, name)) |decl| try declaredKind(c, tree, decl, written) else try kindOf(c, tree, written)) orelse continue else .{ .spelled = "anytype", .unknown = true };
         try names.append(c.allocator, name);
         try kinds.append(c.allocator, kind);
     }
@@ -85,14 +98,41 @@ const Kind = struct {
     unknown: bool = false,
 };
 
+/// The parameter of this file `name` declares.
+fn parameter(c: *Context, name: Ast.TokenIndex) ?binding.Decl {
+    const model = &c.project.at(c.file).model;
+    for (model.declarations, 0..) |decl, i| if (decl.kind == .parameter and decl.token == name) return .{ .file = c.file, .index = @fromBackingInt(@intCast(i)) }; // safe: declarations are counted in u32
+    return null;
+}
+
+/// What a parameter's or field's type may be as an integer: the build's choice the source
+/// writes, else the type its compilation gives `decl`, else the type written (`kindOf`).
+fn declaredKind(c: *Context, tree: *const Ast, decl: binding.Decl, written: Ast.Node.Index) Context.Error!?Kind {
+    // A type the source writes as a build's choice (`if (wide) u64 else u32`) is each build's,
+    // where one compilation gives only its own.
+    const chosen = try kindOf(c, tree, written);
+    if (chosen) |kind| if (kind.integers.len > 1) return kind;
+    const value = try c.declaration(decl);
+    if (value == .unknown) return chosen;
+    return kindOfValue(c, spelledAt(tree, written), value);
+}
+
+fn spelledAt(tree: *const Ast, node: Ast.Node.Index) []const u8 {
+    const first = tree.firstToken(node);
+    const last = tree.lastToken(node);
+    return tree.source[tree.tokenStart(first) .. tree.tokenStart(last) + tree.tokenSlice(last).len];
+}
+
 /// The integers a type written at `node` may be, or the optional of it may hold; null for a type
 /// that is none in any build.
 fn kindOf(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!?Kind {
-    const first = tree.firstToken(node);
-    const last = tree.lastToken(node);
-    const spelled = tree.source[tree.tokenStart(first) .. tree.tokenStart(last) + tree.tokenSlice(last).len];
+    return kindOfValue(c, spelledAt(tree, node), try c.resolveIn(c.file, node));
+}
+
+/// The integers `resolved` may be, spelled `spelled`.
+fn kindOfValue(c: *Context, spelled: []const u8, resolved: Typed.Value) Context.Error!?Kind {
     // An optional id is the id's integer where it is one (`parent_id: ?u32, child_id: ?u32`).
-    var value = try c.resolveIn(c.file, node);
+    var value = resolved;
     while (value == .optional) value = value.optional.*;
     switch (value) {
         .unknown => return .{ .spelled = spelled, .unknown = true },

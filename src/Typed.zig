@@ -151,6 +151,10 @@ fn valueOf(self: *Typed, t: answers.Type) Error!Value {
     };
 }
 
+fn comptimeNumber(name: []const u8) bool {
+    return std.mem.eql(u8, name, "comptime_int");
+}
+
 /// An element of `holder`: an array's, a many-item pointer's or slice's, or the one of an
 /// array a single pointer points at.
 fn elementOf(holder: Value) Value {
@@ -197,7 +201,9 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             .decl => |decl| self.declarationAt(decl, depth + 1),
             .none => blk: {
                 const name = tree.tokenSlice(tree.nodeMainToken(at));
-                if (tree.nodeTag(at) != .identifier) break :blk .{ .unknown = .unresolved };
+                // A member of a holder with no declarations of its own (a literal, a value):
+                // read on the holder's value.
+                if (tree.nodeTag(at) != .identifier) break :blk try self.memberOfValue(file, at, depth + 1);
                 // The language's own values: `true` and `false` are a `bool`'s; `null` and
                 // `undefined` take their type from where they are written.
                 if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) break :blk .{ .primitive = "bool" };
@@ -205,7 +211,9 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
                 break :blk if (std.zig.primitives.isPrimitive(name)) .{ .primitive = name } else .{ .unknown = .unresolved };
             },
             .typed => self.memberOfValue(file, at, depth + 1),
-            .unknown => |why| .{ .unknown = why },
+            // A member the choice of holders a build makes names differently in each part:
+            // each build's, read on the holder's value.
+            .unknown => |why| if (why == .unsupported and tree.nodeTag(at) == .field_access) self.memberOfValue(file, at, depth + 1) else .{ .unknown = why },
         },
         .address_of => {
             const operand = try self.resolveAt(file, tree.nodeData(at).node, depth + 1);
@@ -230,13 +238,24 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
         .@"orelse" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .optional),
         .@"try" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node, depth + 1), .error_union),
         .@"catch" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .error_union),
-        // A pointer moved by a number (`p + n`, `p - n`) is a pointer of its type.
+        // A pointer moved by a number (`p + n`, `p - n`) is a pointer of its type; two numbers
+        // are their peer type where the language fixes it: one integer type twice, or one with
+        // a comptime number.
         .add, .sub => {
-            const left, _ = tree.nodeData(at).node_and_node;
+            const left, const right = tree.nodeData(at).node_and_node;
             const moved = try self.resolveAt(file, left, depth + 1);
             return switch (moved) {
                 .pointer => |p| if (p.size == .many or p.size == .c) moved else .{ .unknown = .untyped },
                 .unknown => moved,
+                .primitive => |l| blk: {
+                    const other = try self.resolveAt(file, right, depth + 1);
+                    if (other != .primitive) break :blk if (other == .unknown) other else .{ .unknown = .untyped };
+                    const r = other.primitive;
+                    if (std.mem.eql(u8, l, r)) break :blk moved;
+                    if (comptimeNumber(r) and integerType(moved, 64) == .int) break :blk moved;
+                    if (comptimeNumber(l) and integerType(other, 64) == .int) break :blk other;
+                    break :blk .{ .unknown = .untyped };
+                },
                 else => .{ .unknown = .untyped },
             };
         },
@@ -321,7 +340,12 @@ fn builtinValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth:
             else => .{ .unknown = .unsupported },
         };
     }
-    if (std.mem.eql(u8, name, "@as") and args.len == 2) return self.typeValue(file, args[0], depth);
+    if (std.mem.eql(u8, name, "@as") and args.len == 2) {
+        // `@as(type, T)` is `T` itself; any other `@as(T, x)` a value of `T`.
+        const target = syntax.ungrouped(tree, args[0]);
+        if (tree.nodeTag(target) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "type")) return self.resolveAt(file, args[1], depth + 1);
+        return self.typeValue(file, args[0], depth);
+    }
     if (std.mem.eql(u8, name, "@field") and args.len == 2) {
         return switch (try self.reflected(file, node)) {
             .decl => |decl| self.declarationAt(decl, depth),
@@ -392,10 +416,20 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
                     .namespace => |ns| return .{ .container = .{ .file = ns.file, .scope = ns.scope } },
                     // A per-target choice: each branch's.
                     .choice => if (variable.ast.init_node.unwrap()) |init| return self.resolveAt(decl.file, init, depth + 1),
-                    .unknown => |why| return .{ .unknown = why },
+                    // A member of a choice its parts name differently: the value's.
+                    .unknown => |why| {
+                        const init = variable.ast.init_node.unwrap() orelse return .{ .unknown = why };
+                        if (why != .unsupported or tree.nodeTag(syntax.ungrouped(tree, init)) != .field_access) return .{ .unknown = why };
+                        return self.resolveAt(decl.file, init, depth + 1);
+                    },
                     .none => if (variable.ast.init_node.unwrap()) |init| {
                         const at = syntax.ungrouped(tree, init);
                         if (tree.nodeTag(at) == .identifier and std.zig.primitives.isPrimitive(tree.tokenSlice(tree.nodeMainToken(at)))) return .{ .primitive = tree.tokenSlice(tree.nodeMainToken(at)) };
+                        // A literal: the language's own type for it.
+                        switch (tree.nodeTag(at)) {
+                            .number_literal, .char_literal, .string_literal, .multiline_string_literal => return self.resolveAt(decl.file, at, depth + 1),
+                            else => {},
+                        }
                     },
                     .typed => {},
                 }
@@ -460,9 +494,15 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
         },
         .instance => |c| self.fieldOf(c, name, depth + 1),
         .container => |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |decl| self.declarationAt(decl, depth + 1) else .{ .unknown = .unresolved },
+        // Each build's: a part that declares no such member is a build that never analyzes
+        // the read (Zig would refuse it there).
         .alternatives => |each| blk: {
             var parts: std.ArrayList(Value) = .empty;
-            for (each) |one| try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
+            for (each) |one| {
+                if (one == .container and binding.member(self.project, .{ .file = one.container.file, .scope = one.container.scope }, name) == null) continue;
+                try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
+            }
+            if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
             break :blk self.choose(parts.items);
         },
         // An array's own `len`; an optional or error union has no members until unwrapped.
@@ -660,14 +700,48 @@ pub const Comptime = union(enum) {
     tag: struct { name: []const u8, of: ?Container },
 };
 
-/// The value `node` writes in place where it is one fixed at compile time; null for any other,
-/// which only the compilation fixes.
+/// The value `node` writes where it is one fixed at compile time: in place, an enum's field it
+/// names (`std.builtin.FloatMode.strict`), or what a `const` it names is written as (through
+/// its aliases); null for any other, which only the compilation fixes.
 pub fn comptimeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?Comptime {
+    return self.comptimeValueAt(file, node, 0);
+}
+
+fn comptimeValueAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!?Comptime {
+    if (depth >= binding.depth_limit) return null;
     const tree = &self.project.at(file).file.tree;
     const at = syntax.ungrouped(tree, node);
     const token = tree.nodeMainToken(at);
     return switch (tree.nodeTag(at)) {
-        .identifier => if (std.mem.eql(u8, tree.tokenSlice(token), "true")) .{ .boolean = true } else if (std.mem.eql(u8, tree.tokenSlice(token), "false")) .{ .boolean = false } else null,
+        .identifier, .field_access => {
+            if (tree.nodeTag(at) == .identifier) {
+                if (std.mem.eql(u8, tree.tokenSlice(token), "true")) return .{ .boolean = true };
+                if (std.mem.eql(u8, tree.tokenSlice(token), "false")) return .{ .boolean = false };
+            }
+            const named = switch (try binding.definition(self.gpa, self.project, file, at)) {
+                .decl => |decl| decl,
+                .none, .typed, .unknown => return null,
+            };
+            const decl = switch (try binding.origin(self.gpa, self.project, named)) {
+                .decl => |decl| decl,
+                .none, .unknown => return null,
+            };
+            const source = self.project.at(decl.file);
+            const record = source.model.declarations[@backingInt(decl.index)];
+            switch (record.kind) {
+                .field => {
+                    const container: Container = .{ .file = decl.file, .scope = record.scope };
+                    if (self.kindOf(container) != .keyword_enum) return null;
+                    return .{ .tag = .{ .name = record.name, .of = container } };
+                },
+                .variable => {
+                    const variable = source.file.tree.fullVarDecl(record.node) orelse return null;
+                    if (source.file.tree.tokenTag(variable.ast.mut_token) != .keyword_const) return null;
+                    return self.comptimeValueAt(decl.file, variable.ast.init_node.unwrap() orelse return null, depth + 1);
+                },
+                else => return null,
+            }
+        },
         .number_literal => switch (std.zig.parseNumberLiteral(tree.tokenSlice(token))) {
             .int => |n| .{ .integer = n },
             .big_int => null,
@@ -676,6 +750,37 @@ pub fn comptimeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) E
         .enum_literal => .{ .tag = .{ .name = try binding.memberName(self.gpa, tree.tokenSlice(token)), .of = null } },
         else => null,
     };
+}
+
+/// Whether `node` is in the branch an `if (@hasDecl(H, "name"))` takes where no part of `H`
+/// declares `name`: Zig declares nothing conditionally, so that branch is compiled in no build.
+pub fn guardedOut(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    const source = self.project.at(file);
+    const tree = &source.file.tree;
+    var at = node;
+    while (source.model.parentOf(at)) |parent| : (at = parent) {
+        const full = tree.fullIf(parent) orelse continue;
+        if (full.ast.then_expr != at) continue;
+        const cond = syntax.ungrouped(tree, full.ast.cond_expr);
+        if (!syntax.isBuiltin(tree, cond, "@hasDecl")) continue;
+        var buffer: [2]Ast.Node.Index = undefined;
+        const args = syntax.builtinArgs(tree, cond, &buffer);
+        if (args.len != 2) continue;
+        const name = switch (try self.fieldName(file, args[1])) {
+            .name => |one| one,
+            else => continue,
+        };
+        const declares = switch (try binding.holder(self.gpa, self.project, file, args[0])) {
+            .namespace => |ns| binding.member(self.project, ns, name) != null,
+            .choice => |parts| for (parts) |part| switch (part) {
+                .namespace => |ns| if (binding.member(self.project, ns, name) != null) break true,
+                else => break true,
+            } else false,
+            else => true,
+        };
+        if (!declares) return true;
+    }
+    return false;
 }
 
 /// The field name a builtin's argument spells: a string written in place, or the one a `const`

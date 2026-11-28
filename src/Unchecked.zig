@@ -227,7 +227,7 @@ fn lengthless(c: *Context, rule: Rule) Context.Error!void {
             else => continue,
         };
         const token = tree.nodeMainToken(node);
-        if (c.inTest(token) or !try atRuntime(c, node)) continue;
+        if (c.inTest(token) or !try atRuntime(c, node) or try c.guardedOut(c.file, node)) continue;
         if (prefetched(c, tree, node)) continue;
         const value = try c.resolveIn(c.file, operand);
         const size: Typed.Size = if (try slicePointer(c, tree, operand)) .many else switch (value) {
