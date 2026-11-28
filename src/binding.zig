@@ -386,8 +386,15 @@ fn importHolder(gpa: std.mem.Allocator, project: *const Project, file: Project.F
         if (std.mem.eql(u8, spelling, "builtin") or std.mem.eql(u8, spelling, "root")) return .{ .unknown = .zig_own };
         return .{ .unknown = .missing_mapping };
     }
-    // A file two compilations compile, each binding the name apart: one namespace is no answer.
-    if (targets.len > 1) return .{ .unknown = .unsupported };
+    // A file two compilations compile, each binding the name apart: each one's root.
+    if (targets.len > 1) {
+        const each = try gpa.alloc(Holder, targets.len);
+        for (targets, each) |target, *one| one.* = switch (project.at(target).file.tree.mode) {
+            .zig => .{ .namespace = rootOf(project, target) },
+            .zon => .typed,
+        };
+        return .{ .choice = each };
+    }
     return switch (project.at(targets[0]).file.tree.mode) {
         .zig => .{ .namespace = rootOf(project, targets[0]) },
         .zon => .typed,

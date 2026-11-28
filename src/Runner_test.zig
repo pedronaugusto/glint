@@ -144,9 +144,11 @@ test "review Z006 resolves callable aliases instead of their spelling" {
     try check(.Z006, "const snake_alias = factory; fn factory() type { return u8; } const TypeAlias = snake_alias; pub const value: TypeAlias() = 1;", 0);
 }
 
-test "review Z006 reads a type built from field types as a type, and a value of one as a value" {
+test "review Z006 reads a type built from field types as a type, and is silent on a value of one" {
     try check(.Z006, "pub const Built = @Struct(.auto, null, &.{\"a\"}, &.{u8}, &@splat(.{})); pub const Pair = @Tuple(&.{ u8, u16 });", 0);
-    try check(.Z006, "const Built = @Struct(.auto, null, &.{\"a\"}, &.{u8}, &@splat(.{})); pub const badValue: Built = undefined;", 1);
+    // A type a builtin builds is the compilation's: what `badValue` annotates is not known, and
+    // a naming rule says nothing.
+    try check(.Z006, "const Built = @Struct(.auto, null, &.{\"a\"}, &.{u8}, &@splat(.{})); pub const badValue: Built = undefined;", 0);
 }
 
 test "review Z006 declines computed naming facts" {
@@ -296,12 +298,17 @@ fn withStd(rule: glint.Rule, root: []const u8) !glint.Report {
     return glint.run(std.testing.allocator, &project, .{ .config = config });
 }
 
-test "Z016 reads std's assert by meaning: a choice of callees one of which is it; a callee not known is silent" {
-    // A mutable local holding std's assert in one path calls it.
+test "Z016 reads std's assert by meaning: a direct call of it; a function value a local holds, or a callee not known, is silent" {
+    const direct = "const std = @import(\"std\"); pub fn f(a: bool, b: bool) void { std.debug.assert(a and b); }";
+    var assert_direct = try withStd(.Z016, direct);
+    defer assert_direct.deinit();
+    try std.testing.expectEqual(@as(usize, 1), assert_direct.diagnostics.len); // safe: expected count fits usize.
+    // A mutable local holding std's assert in one path: glint follows no value, the callee is
+    // erased, and hygiene says nothing.
     const chosen = "const std = @import(\"std\"); fn mine(ok: bool) void { _ = ok; } pub fn f(a: bool, b: bool, other: bool) void { var check: *const fn (bool) void = std.debug.assert; if (other) check = mine; check(a and b); }";
     var assert_choice = try withStd(.Z016, chosen);
     defer assert_choice.deinit();
-    try std.testing.expectEqual(@as(usize, 1), assert_choice.diagnostics.len); // safe: expected count fits usize.
+    try std.testing.expectEqual(@as(usize, 0), assert_choice.diagnostics.len); // safe: expected count fits usize.
     const neither = "const std = @import(\"std\"); fn mine(ok: bool) void { _ = ok; } fn yours(ok: bool) void { _ = ok; } pub fn f(a: bool, b: bool, other: bool) void { var check: *const fn (bool) void = yours; if (other) check = mine; check(a and b); }";
     var no_assert = try withStd(.Z016, neither);
     defer no_assert.deinit();
@@ -613,8 +620,14 @@ test "P006 governs a module's declarations by what each reference reaches" {
     , &durability);
     defer report.deinit();
     try std.testing.expect(report.complete);
-    // fdatasync called, where the alias is made and through `@field`; File.sync, c.fsync, F.FULLFSYNC.
-    try std.testing.expectEqual(@as(usize, 6), report.diagnostics.len); // safe: fixture sites counted by hand.
+    // fdatasync called, where the alias is made and through `@field`; c.fsync, F.FULLFSYNC. A
+    // plain run types no `f`: `f.sync()` is counted not reached, never missed.
+    try std.testing.expectEqual(@as(usize, 5), report.diagnostics.len); // safe: fixture sites counted by hand.
+    var not_reached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
+        not_reached = rule.sites;
+    };
+    try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
 test "P006 binds an external symbol, the program's own declaration of it too" {
@@ -629,22 +642,23 @@ test "P006 binds an external symbol, the program's own declaration of it too" {
     try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len); // safe: fixture sites counted by hand.
 }
 
-test "P006 counts a governed name read on a generic value outside its language, and leaves other names alone" {
+test "P006 counts a governed name read on a value no compilation types not reached, and leaves other names alone" {
     var report = try ownershipRun(
         \\pub const Kind = enum { sync, close };
         \\pub const Op = union(enum) { sync, read: u32 };
         \\pub fn a(f: anytype) void { f.sync(); f.flush(); _ = f.fdatasync; }
     , &durability);
     defer report.deinit();
-    // What `f` is only an instantiation decides: `f.sync` and `f.fdatasync` spell governed names
-    // and are counted outside the ban, neither reported nor passed; `flush` is no governed name.
+    // What `f` is the compilation types, and a plain run has none: `f.sync` and `f.fdatasync`
+    // spell governed names and are counted not reached, neither reported nor passed; `flush` is
+    // no governed name.
     try std.testing.expect(report.complete);
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
-    var outside: usize = 0;
-    for (report.outside) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
-        outside = rule.sites;
+    var not_reached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
+        not_reached = rule.sites;
     };
-    try std.testing.expectEqual(@as(usize, 2), outside);
+    try std.testing.expectEqual(@as(usize, 2), not_reached);
 }
 
 test "P006 production scope leaves test code out" {
@@ -779,15 +793,15 @@ test "P006 refutes an unresolved receiver by what Zig allows at the site, and co
     , &durability);
     defer report.deinit();
     // `fsync.sync(.pack)` is refuted: the governed sync takes no enum literal. `db.file().sync()`
-    // may be File.sync, as only an instantiation of `b` decides: counted outside the ban, neither
-    // reported nor passed.
+    // may be File.sync, as only the compilation types `db`: in a plain run, counted not reached,
+    // neither reported nor passed.
     try std.testing.expect(report.complete);
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
-    var outside: usize = 0;
-    for (report.outside) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
-        outside = rule.sites;
+    var not_reached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
+        not_reached = rule.sites;
     };
-    try std.testing.expectEqual(@as(usize, 1), outside);
+    try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
 test "review Z006 accepts a name a generic reads on its type parameter that an outside type declares" {
@@ -1036,7 +1050,7 @@ test "A013's drop-in fix leaves an alias used other than by a call, and its site
     try std.testing.expectEqualStrings(shadowed, try dropInFixed(arena.allocator(), shadowed, 1));
 }
 
-test "a governed value given to a std reader A001 names is a finding, another std function none, neither body read (8e)" {
+test "a governed value given to a std reader A001 names is counted not reached in a plain run, never missed (8e)" {
     // A ban reads the construct by declaration: std's `mem.asBytes` is a reader A001 names, `same`
     // is none, whatever their bodies do with the value.
     const P = glint.Project;
@@ -1069,8 +1083,14 @@ test "a governed value given to a std reader A001 names is a finding, another st
     config.package_defaults = true;
     var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
     defer report.deinit();
-    try std.testing.expectEqual(@as(usize, 1), report.diagnostics.len); // safe: the reader's call alone
-    try std.testing.expect(std.mem.find(u8, report.diagnostics[0].message, "asBytes") != null);
+    // A plain run: `c`'s type is the compilation's, and none is given. The ban reports nothing
+    // and passes nothing: the reader's call is counted not reached, never missed.
+    try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len); // safe: no finding without a type
+    var not_reached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "X001")) {
+        not_reached = rule.sites;
+    };
+    try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
 test "Z012 with no exported root stated says nothing of file-level public declarations (8f)" {

@@ -151,13 +151,17 @@ fn constInit(c: *Context, file: Project.FileId, node: Ast.Node.Index) ?Ast.Node.
 
 const breadth = @import("breadth_test.zig");
 
-test "breadth: positional stream: stdout or stderr through writer reported, as written or held in a const; writerStreaming and another file not" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(io: std.Io, b: []u8) void { _ = std.Io.File.stdout().writer(io, b); _ = std.Io.File.stderr().writer(io, b); }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const Io = std.Io; pub fn f(io: Io, b: []u8) void { const out = Io.File.stdout(); _ = out.writer(io, b); _ = Io.File.writer(Io.File.stderr(), io, b); }", 2);
+test "breadth: positional stream: stdout or stderr through writer reported where the call names its function; a method on a value no compilation types, writerStreaming and another file not" {
+    // A plain run: a method's receiver (a call's result, a local) is typed by no compilation, so
+    // which `writer` it calls is not known, and hygiene says nothing. `File.writer` named through
+    // its namespace is bound by spelling.
+    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(io: std.Io, b: []u8) void { _ = std.Io.File.stdout().writer(io, b); _ = std.Io.File.stderr().writer(io, b); }", 0);
+    try breadth.expectFindings(check, "const std = @import(\"std\"); const Io = std.Io; pub fn f(io: Io, b: []u8) void { const out = Io.File.stdout(); _ = out.writer(io, b); _ = Io.File.writer(Io.File.stderr(), io, b); }", 1);
     try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(io: std.Io, b: []u8) void { _ = std.Io.File.stdout().writerStreaming(io, b); const err = std.Io.File.stderr(); _ = err.writerStreaming(io, b); }", 0);
     try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(io: std.Io, file: std.Io.File, b: []u8) void { _ = file.writer(io, b); }", 0);
-    // A stream a function of the program returns, through a const: the same stream.
-    try breadth.expectFindings(check, "const std = @import(\"std\"); fn out() std.Io.File { return .stdout(); } fn err(e: bool) std.Io.File { const s = std.Io.File.stderr(); return if (e) s else out(); } pub fn f(io: std.Io, b: []u8) void { _ = out().writer(io, b); const e = err(true); _ = e.writer(io, b); }", 2);
+    // A stream a function of the program returns: its `writer` is a method on a value no
+    // compilation types in a plain run, silent.
+    try breadth.expectFindings(check, "const std = @import(\"std\"); fn out() std.Io.File { return .stdout(); } fn err(e: bool) std.Io.File { const s = std.Io.File.stderr(); return if (e) s else out(); } pub fn f(io: std.Io, b: []u8) void { _ = out().writer(io, b); const e = err(true); _ = e.writer(io, b); }", 0);
     try breadth.expectFindings(check, "const std = @import(\"std\"); fn other(file: std.Io.File) std.Io.File { return file; } pub fn f(io: std.Io, file: std.Io.File, b: []u8) void { _ = other(file).writer(io, b); }", 0);
 }
 
@@ -165,9 +169,9 @@ test "positional stream: hygiene, silent where what a writer call reads is unkno
     // `out`'s type is the caller's, and a name nothing declares: no report, nothing counted.
     try breadth.expectUnknowns(check, "const std = @import(\"std\"); pub fn f(io: std.Io, out: anytype, b: []u8) void { _ = out.writer(io, b); }", 0, 0, 0);
     try breadth.expectUnknowns(check, "const std = @import(\"std\"); pub fn f(io: std.Io, b: []u8) void { _ = nowhere.writer(io, b); }", 0, 0, 0);
-    // Standard output handed up through functions of the program: eight calls deep it is read
-    // and reported; nine, past the bound, it is silent.
-    try breadth.expectUnknowns(check, "const std = @import(\"std\"); fn s0() std.Io.File { return .stdout(); } fn s1() std.Io.File { return s0(); } fn s2() std.Io.File { return s1(); } fn s3() std.Io.File { return s2(); } fn s4() std.Io.File { return s3(); } fn s5() std.Io.File { return s4(); } fn s6() std.Io.File { return s5(); } fn s7() std.Io.File { return s6(); } pub fn f(io: std.Io, b: []u8) void { _ = s7().writer(io, b); }", 1, 0, 0);
+    // Standard output handed up through functions of the program: a method on a call's result,
+    // which a plain run does not type, silent at any depth.
+    try breadth.expectUnknowns(check, "const std = @import(\"std\"); fn s0() std.Io.File { return .stdout(); } fn s1() std.Io.File { return s0(); } fn s2() std.Io.File { return s1(); } fn s3() std.Io.File { return s2(); } fn s4() std.Io.File { return s3(); } fn s5() std.Io.File { return s4(); } fn s6() std.Io.File { return s5(); } fn s7() std.Io.File { return s6(); } pub fn f(io: std.Io, b: []u8) void { _ = s7().writer(io, b); }", 0, 0, 0);
     try breadth.expectUnknowns(check, "const std = @import(\"std\"); fn s0() std.Io.File { return .stdout(); } fn s1() std.Io.File { return s0(); } fn s2() std.Io.File { return s1(); } fn s3() std.Io.File { return s2(); } fn s4() std.Io.File { return s3(); } fn s5() std.Io.File { return s4(); } fn s6() std.Io.File { return s5(); } fn s7() std.Io.File { return s6(); } fn s8() std.Io.File { return s7(); } pub fn f(io: std.Io, b: []u8) void { _ = s8().writer(io, b); }", 0, 0, 0);
     // A member another name spells is no writer call: nothing to decide.
     try breadth.expectUnknowns(check, "const std = @import(\"std\"); pub fn f(out: anytype) void { _ = out.flush(); }", 0, 0, 0);

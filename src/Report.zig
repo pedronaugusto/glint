@@ -27,8 +27,9 @@ metrics: ?Metrics = null,
 seams: []const SeamCount = &.{},
 /// Each test input entry (`Config.test_inputs`), with how many files it holds.
 test_inputs: []const TestInputCount = &.{},
-/// Per ban, the sites outside its language: what it reads there only an instantiation or the
-/// build decides (a generic position, `binding.Unknown.meaning`). Never a finding and never a
+/// Per ban, the sites outside its language: what it reads there only an instantiation, the
+/// build or the compilation decides (a generic position, a type the compilation gives no site,
+/// `binding.Unknown.meaning`). Never a finding and never a
 /// pass: the scope its table row states, counted.
 outside: []const RuleSites = &.{},
 /// Per ban, the sites in code no compiled root holds (`binding.Unknown.not_reached`): a function
@@ -148,7 +149,7 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             }
             for (self.test_inputs) |entry| try writer.print("test inputs: {s}: {d} files{s}\n", .{ entry.pattern, entry.files, if (entry.files == 0) " (stale)" else "" });
             if (self.outside.len != 0) {
-                try writer.writeAll("outside: sites only an instantiation or the build decides: ");
+                try writer.writeAll("outside: sites only an instantiation, the build or the compilation decides: ");
                 for (self.outside, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
                 try writer.writeByte('\n');
             }

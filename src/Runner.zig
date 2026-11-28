@@ -514,7 +514,7 @@ const reach_tests = struct {
         }
     }
 };
-test "with compiled roots, a syntactic ban reports in unreached code and a ban that needs facts counts it not reached" {
+test "with compiled roots, a syntactic ban reports in unreached code and a ban that needs a type counts its sites: not reached, or untyped where the compilation gives none" {
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
@@ -550,14 +550,20 @@ test "with compiled roots, a syntactic ban reports in unreached code and a ban t
     }
     // The syntactic ban: both `marker`s, reached or not.
     try std.testing.expectEqual(@as(usize, 2), by_rule[0]);
-    // The ban that needs facts: the reached one is a finding, the other is not reached.
-    try std.testing.expectEqual(@as(usize, 1), by_rule[1]);
+    // The ban that needs a type: the reached one reads `marker`, a value the compiler fixed at
+    // compile time and gave no type in the compilation (untyped), counted outside the ban; the
+    // other is not reached. Neither is a finding, neither a pass.
+    try std.testing.expectEqual(@as(usize, 0), by_rule[1]);
+    try std.testing.expectEqual(@as(usize, 1), report.outside.len);
+    try std.testing.expectEqualStrings("RESOLVED", report.outside[0].name);
+    try std.testing.expectEqual(@as(usize, 1), report.outside[0].sites);
     try std.testing.expectEqual(@as(usize, 1), report.not_reached.len);
     try std.testing.expectEqualStrings("RESOLVED", report.not_reached[0].name);
     try std.testing.expectEqual(@as(usize, 1), report.not_reached[0].sites);
-    // Without roots every file is reached: both resolve.
+    // Without roots no type is the compiler's: both sites the ban reads are not reached.
     var plain = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules });
     defer plain.deinit();
-    try std.testing.expectEqual(@as(usize, 4), plain.diagnostics.len);
-    try std.testing.expectEqual(@as(usize, 0), plain.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 2), plain.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 2), plain.not_reached[0].sites);
 }

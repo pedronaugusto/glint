@@ -378,7 +378,9 @@ test "P007 finds the unchecked operations, a cast nested in another once, a supp
         \\    _ = s;
         \\    return @intFromPtr(p);
         \\}
-    ), 4);
+    ), 3);
+    // `@ptrCast(@alignCast(q))` is the interface-recovery idiom only where `q` is `*anyopaque`, a
+    // type a plain run does not have: counted not reached, neither a finding nor a pass.
 }
 
 test "P007 reads a slice's .ptr as the many-item pointer it is; @fieldParentPtr, bare or under @alignCast, stays unread" {
@@ -396,8 +398,9 @@ test "P007 reads a slice's .ptr as the many-item pointer it is; @fieldParentPtr,
     , 1);
 }
 
-/// P007 alone over `program`: its findings, its sites outside the ban, and whether the run is complete.
-fn unknowns(program: []const u8, findings: usize, outside: usize, complete: bool) !void {
+/// P007 alone over `program`: its findings, its sites outside the ban, those not reached, and
+/// whether the run is complete.
+fn unknowns(program: []const u8, findings: usize, outside: usize, not_reached: usize, complete: bool) !void {
     var project = try sources.projectAs(std.testing.allocator, program, .{}, &std_files, &std_imports);
     defer project.deinit();
     var report = try glint.run(std.testing.allocator, &project, .{ .config = .{ .enabled = .empty, .selections = &.{.{ .rule = .P007, .level = .report }} } });
@@ -408,6 +411,11 @@ fn unknowns(program: []const u8, findings: usize, outside: usize, complete: bool
         counted = rule.sites;
     };
     try std.testing.expectEqual(outside, counted);
+    var unreached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P007")) {
+        unreached = rule.sites;
+    };
+    try std.testing.expectEqual(not_reached, unreached);
     // P007's own refusals: aegis's `.replaces` entries name std declarations this fixture's std
     // need not have, and refuse apart.
     var refused: usize = 0;
@@ -420,12 +428,12 @@ fn unknowns(program: []const u8, findings: usize, outside: usize, complete: bool
     }
 }
 
-test "P007: an index into a value only a binding types is counted outside the ban, never a pass; one glint does not resolve makes the run incomplete, by name" {
-    try unknowns("pub fn f(p: anytype) u8 {\n    return p[1];\n}\n", 0, 1, true);
+test "P007: an index into a value no compilation types is counted not reached, never a pass; one glint does not resolve makes the run incomplete, by name" {
+    // A plain run types no parameter: the index is counted not reached.
+    try unknowns("pub fn f(p: anytype) u8 {\n    return p[1];\n}\n", 0, 0, 1, true);
+    try unknowns("pub fn h(b: []const u8) u8 {\n    return b[1];\n}\n", 0, 0, 1, true);
     // An import no mapping gives: what it holds glint does not have, and says so.
-    try unknowns("const nowhere = @import(\"nowhere\");\npub fn g() u8 {\n    return nowhere.data[1];\n}\n", 0, 0, false);
-    // A slice's index is checked: nothing to decide.
-    try unknowns("pub fn h(b: []const u8) u8 {\n    return b[1];\n}\n", 0, 0, true);
+    try unknowns("const nowhere = @import(\"nowhere\");\npub fn g() u8 {\n    return nowhere.data[1];\n}\n", 0, 0, 0, false);
 }
 
 test "Z006 leaves a type std's type function gives alone; a labeled block's value is a value" {
@@ -661,7 +669,7 @@ test "one suppression names each rule it covers on its line, one site each" {
     };
 }
 
-test "P007 leaves a vtable's owner recovery from *anyopaque alone, and reports a cast from it to a slice or a many-item pointer" {
+test "P007 counts each pointer cast a plain run cannot type not reached: the owner recovery from *anyopaque is shown only by a compilation" {
     try expect(.P007,
         \\const Owner = struct { n: u32 };
         \\pub fn one(ctx: *anyopaque) *Owner {
@@ -683,7 +691,9 @@ test "P007 leaves a vtable's owner recovery from *anyopaque alone, and reports a
         \\pub fn other(p: *u32) *u8 {
         \\    return @ptrCast(p);
         \\}
-    , 2);
+    , 0);
+    // A plain run types no parameter: whether each cast is the recovery idiom is not known, so
+    // each is counted not reached, neither a finding nor a pass. Only a compiled run types them.
 }
 
 test "P007 reads @setRuntimeSafety on the build mode in each mode: off where the build keeps the checks, a finding on anything it cannot decide" {

@@ -165,18 +165,20 @@ fn readThrough(tree: *const Ast, model: *const Model, reference: Ast.Node.Index)
 
 const breadth = @import("breadth_test.zig");
 
-test "breadth: write-only stat: stat and reads on a handle created without .read = true or opened .write_only; .read = true, .read_write, length and non-literal options not" {
+test "breadth: write-only stat: silent in a plain run, where `dir.createFile`'s receiver is typed by no compilation; .read = true, .read_write, length and non-literal options not" {
     const prelude =
         \\const std = @import("std");
         \\
     ;
+    // A plain run: `dir`'s type is the compilation's, so which `createFile` and `openFile` the
+    // calls reach is not known, and hygiene says nothing.
     try breadth.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
         \\    const file = try dir.createFile(io, "out", .{});
         \\    defer file.close(io);
         \\    return (try file.stat(io)).size;
         \\}
-    , 1);
+    , 0);
     try breadth.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io, buffer: []u8) !usize {
         \\    const file = dir.openFile(io, "in", .{ .mode = .write_only }) catch |err| return err;
@@ -184,7 +186,7 @@ test "breadth: write-only stat: stat and reads on a handle created without .read
         \\    _ = try file.stat(io);
         \\    return file.readPositional(io, &.{buffer}, 0);
         \\}
-    , 2);
+    , 0);
     try breadth.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
         \\    const file = try dir.createFile(io, "out", .{ .read = true, .truncate = false });

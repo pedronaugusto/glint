@@ -32,23 +32,23 @@ const Allowed = struct { file: []const u8, function: []const u8, reason: []const
 /// The reads that stay syntactic, each with its reason. A session adds an entry for its rule
 /// with the guard's owner.
 const allowed = [_]Allowed{
-    .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "a member read is written `a.b` or `@field` (read apart by Facts.reflected); Facts.definition decides what each names" },
-    .{ .file = "src/Builtins.zig", .function = "priorityRules", .reason = "picks the token a finding is reported at; Facts.calls and Facts.definition decide the callee" },
-    .{ .file = "src/Builtins.zig", .function = "privateType", .reason = "Z012 judges a signature as written: a type written there is what callers must name; each name is decided by Facts.definition" },
+    .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "a member read is written `a.b` or `@field` (read apart by Typed.reflected); Typed.definition decides what each names" },
+    .{ .file = "src/Builtins.zig", .function = "priorityRules", .reason = "picks the token a finding is reported at; Typed.calls and Typed.definition decide the callee" },
+    .{ .file = "src/Builtins.zig", .function = "privateType", .reason = "Z012 judges a signature as written: a type written there is what callers must name; each name is decided by Typed.definition" },
     .{ .file = "src/Builtins.zig", .function = "genericReads", .reason = "a generic reads its type parameter's member by name: Zig resolves `T.name` in whatever type T is" },
     .{ .file = "src/Metrics.zig", .function = "spelledLike", .reason = "the metric counts calls spelled like an assertion that no resolution decides: the spelling is what it reports" },
     .{ .file = "src/Escapes.zig", .function = "Walk.enclosing", .reason = "the function a node runs in is the declaration its syntax sits in" },
-    .{ .file = "src/Escapes.zig", .function = "Walk.escaping", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local; a name for one is followed by Facts.givenTo" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.escaping", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local; a name holding one is not followed: P009 follows nothing" },
     .{ .file = "src/Escapes.zig", .function = "compiledIn", .reason = "a literal as written is compiled into the program, never the frame's memory" },
 };
 
-/// VALUE_SWITCHES: a switch on a value Facts resolved (`Facts.Value`) that names no `.alternatives`
-/// prong, anywhere in glint. A choice of values is read part by part (Facts.valueParts, its
-/// answers joined by Facts.Join): a switch that names some tags and sends the rest to a default reads a choice of
+/// VALUE_SWITCHES: a switch on a value the run resolved (`Typed.Value`) that names no `.alternatives`
+/// prong, anywhere in glint. A choice of values is read part by part (Typed.valueParts, its
+/// answers joined by Typed.Join): a switch that names some tags and sends the rest to a default reads a choice of
 /// them, or a tag it does not name, as that default, which skips or clears it. A switch is found
-/// by what its operand resolves to (Facts.Value's own declaration), never by the tags it names; one
+/// by what its operand resolves to (Typed.Value's own declaration), never by the tags it names; one
 /// whose operand does not resolve cannot be shown to be none: a finding.
-/// A container as Facts names it: `Value.container`'s payload.
+/// A container as Typed names it: `Value.container`'s payload.
 const ValueContainer = @FieldType(glint.Value, "container");
 const value_switches: glint.Rule = @fromBackingInt(1002); // safe: this linter owns extension ID 1002, validated by glint.
 fn switched(comptime list: []const Allowed) [1]glint.ProjectRule {
@@ -60,7 +60,7 @@ fn switched(comptime list: []const Allowed) [1]glint.ProjectRule {
 }
 
 /// The switches still allowed, each by the function it is in: `pending: <owner>`, a site its
-/// owner converts to Facts' part readers (the list only shrinks), or `conservative: <why>; row:
+/// owner converts to Typed's part readers (the list only shrinks), or `conservative: <why>; row:
 /// <test>`, a claim that its default is the safe answer for that function, proved by the row named.
 const switches = [_]Allowed{};
 
@@ -76,7 +76,7 @@ fn checkSwitches(context: *glint.RuleContext, list: []const Allowed) glint.RuleC
         switch (try isValue(context, try context.resolveIn(context.file, full.ast.condition), value_type)) {
             .no => continue,
             .unknown => |why| try found.append(context.allocator, .{ .node = node, .what = .{ .unshown = why } }),
-            .yes => if (!namesAlternatives(tree, full)) try found.append(context.allocator, .{ .node = node, .what = .{ .read = "a switch on a resolved value names no `.alternatives` prong: a choice of values, or a tag it does not name, falls to its default; read it part by part (Facts.valueParts, joined by Facts.Join), or allow it with the row that proves its default is the safe answer" } }),
+            .yes => if (!namesAlternatives(tree, full)) try found.append(context.allocator, .{ .node = node, .what = .{ .read = "a switch on a resolved value names no `.alternatives` prong: a choice of values, or a tag it does not name, falls to its default; read it part by part (Typed.valueParts, joined by Typed.Join), or allow it with the row that proves its default is the safe answer" } }),
         }
     }
     const used = try context.allocator.alloc(bool, list.len);
@@ -176,8 +176,7 @@ fn checkTables(context: *glint.RuleContext, list: []const Allowed) glint.RuleCon
         var buffer: [1]std.zig.Ast.Node.Index = undefined;
         const call = tree.fullCall(&buffer, node) orelse continue;
         // A function a runtime value holds returns no type and makes no std struct of its own.
-        const callee = try context.resolveIn(context.file, call.ast.fn_expr);
-        if (callee == .fn_type or (callee == .pointer and callee.pointer.child.* == .fn_type)) continue;
+        if (try context.callAt(context.file, node)) |made| if (made.callee == .any and made.callee.any == .erased_callee) continue;
         const map = for (text_maps) |each| {
             if (call.ast.params.len != each[1]) continue;
             switch (try glint.stdCall(context, node, each[0])) {
@@ -194,7 +193,7 @@ fn checkTables(context: *glint.RuleContext, list: []const Allowed) glint.RuleCon
             use.* = true;
             continue :nodes;
         };
-        try context.at(name_tables, tree.nodeMainToken(node), try context.allocator.print("std's {s} at {s} keys a table by text: a declaration found by its spelling misses an alias, a per-build choice or a call through a value; key it by the declaration (Facts.Decl), or, naming no declaration, allow it with its reason", .{ map, if (where.len == 0) "the file's level" else where }));
+        try context.at(name_tables, tree.nodeMainToken(node), try context.allocator.print("std's {s} at {s} keys a table by text: a declaration found by its spelling misses an alias, a per-build choice or a call through a value; key it by the declaration (binding.Decl), or, naming no declaration, allow it with its reason", .{ map, if (where.len == 0) "the file's level" else where }));
     }
     for (list, used) |entry, use| if (inFile(name, entry.file) and !use) {
         try context.at(name_tables, 0, try context.allocator.print("the allowed text table at {s} ({s}) is none of this file's: remove the entry", .{ entry.function, entry.reason }));
@@ -236,10 +235,10 @@ const Read = enum {
     type,
     fn query(self: Read) []const u8 {
         return switch (self) {
-            .value => "Facts.resolve or Facts.accesses",
-            .write => "Facts.accesses",
-            .call => "Facts.calls or Governed",
-            .type => "Facts.resolve",
+            .value => "Typed.resolve or Typed.pathOf",
+            .write => "Typed.pathOf",
+            .call => "Typed.calls or Governed",
+            .type => "Typed.resolve",
         };
     }
 };
@@ -326,7 +325,7 @@ fn spelling(context: *glint.RuleContext, tree: *const std.zig.Ast, node: std.zig
     } else return;
     for (comparisons) |path| switch (try glint.stdCall(context, node, path)) {
         .no => {},
-        .yes => return out.append(context.allocator, .{ .node = node, .what = .{ .read = try context.allocator.print("std's {s} matches a declaration by its name \"{s}\": find it by what it resolves to (Facts.resolve, Facts.calls, Governed)", .{ path, name }) } }),
+        .yes => return out.append(context.allocator, .{ .node = node, .what = .{ .read = try context.allocator.print("std's {s} matches a declaration by its name \"{s}\": find it by what it resolves to (Typed.resolve, Typed.calls, Governed)", .{ path, name }) } }),
         .unknown => |why| return out.append(context.allocator, .{ .node = node, .what = .{ .unshown = why } }),
     };
 }
@@ -658,13 +657,13 @@ test "a table keyed by text is found wherever glint makes it, by what std's map 
     try std.testing.expectEqual(.{ 5, 0 }, try tablesAllowing(source, &.{.{ .file = "root", .function = "gone", .reason = "text is the identity" }}));
 }
 
-/// A run of VALUE_SWITCHES on `root` (glint's src/Rule.zig) beside a fixture src/Facts.zig that
+/// A run of VALUE_SWITCHES on `root` (glint's src/Rule.zig) beside a fixture src/Typed.zig that
 /// declares Value, with the switches `list` allows: its findings, and its run errors.
 fn switchesAllowing(root: []const u8, comptime list: []const Allowed) !struct { usize, usize } {
     var project = try glint.Project.init(std.testing.allocator, &.{
         .{ .name = "src/Rule.zig", .bytes = root },
-        .{ .name = "src/Facts.zig", .bytes = "pub const Value = union(enum) { unknown: u8, alternatives: []const Value, instance: u32, primitive: []const u8 };\n", .selected = false },
-    }, &.{.{ .from = 0, .target = 1, .spelling = "Facts.zig" }}, .{}); // safe: fixture constants fit the asserted integer widths.
+        .{ .name = "src/Typed.zig", .bytes = "pub const Value = union(enum) { unknown: u8, alternatives: []const Value, instance: u32, primitive: []const u8 };\n", .selected = false },
+    }, &.{.{ .from = 0, .target = 1, .spelling = "Typed.zig" }}, .{}); // safe: fixture constants fit the asserted integer widths.
     defer project.deinit();
     const config: glint.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = value_switches, .level = .report }} };
     var report = try glint.run(std.testing.allocator, &project, .{ .config = config, .project_rules = &switched(list) });
@@ -673,10 +672,10 @@ fn switchesAllowing(root: []const u8, comptime list: []const Allowed) !struct { 
 }
 
 test "a switch on a resolved value with no alternatives prong is a finding, found by what its operand resolves to; one naming alternatives, one on another type, and an allowed one are not; one whose operand does not resolve is one too" {
-    const head = "const Facts = @import(\"Facts.zig\");\nconst Kind = enum { a, b };\n";
+    const head = "const Typed = @import(\"Typed.zig\");\nconst Kind = enum { a, b };\n";
     inline for ([_]struct { []const u8, usize, usize }{
-        .{ "pub fn f(v: Facts.Value) bool { return switch (v) { .instance => true, else => false }; }", 1, 0 },
-        .{ "pub fn f(v: Facts.Value) bool { return switch (v) { .instance => true, .alternatives => |each| each.len != 0, else => false }; }", 0, 0 },
+        .{ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, else => false }; }", 1, 0 },
+        .{ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, .alternatives => |each| each.len != 0, else => false }; }", 0, 0 },
         .{ "pub fn f(k: Kind) bool { return switch (k) { .a => true, else => false }; }", 0, 0 },
         .{ "pub fn f(held: anytype) bool { return switch (held.value) { .instance => true, else => false }; }", 1, 0 },
     }) |row| {
@@ -686,7 +685,7 @@ test "a switch on a resolved value with no alternatives prong is a finding, foun
         try std.testing.expectEqual(errors, got[1]);
     }
     // Allowed by its function: none; an entry no switch of its file is in: a finding itself.
-    const allowed_site = try switchesAllowing(head ++ "pub fn f(v: Facts.Value) bool { return switch (v) { .instance => true, else => false }; }", &.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }});
+    const allowed_site = try switchesAllowing(head ++ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, else => false }; }", &.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }});
     try std.testing.expectEqual(0, allowed_site[0]);
     const stale = try switchesAllowing(head ++ "pub fn f(k: Kind) bool { return k == .a; }", &.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }});
     try std.testing.expectEqual(1, stale[0]);

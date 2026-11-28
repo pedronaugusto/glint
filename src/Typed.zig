@@ -162,7 +162,12 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             .decl => |decl| self.declarationAt(decl, depth + 1),
             .none => blk: {
                 const name = tree.tokenSlice(tree.nodeMainToken(at));
-                break :blk if (tree.nodeTag(at) == .identifier and std.zig.primitives.isPrimitive(name)) .{ .primitive = name } else .{ .unknown = .unresolved };
+                if (tree.nodeTag(at) != .identifier) break :blk .{ .unknown = .unresolved };
+                // The language's own values: `true` and `false` are a `bool`'s; `null` and
+                // `undefined` take their type from where they are written.
+                if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false")) break :blk .{ .primitive = "bool" };
+                if (std.mem.eql(u8, name, "null") or std.mem.eql(u8, name, "undefined")) break :blk .{ .unknown = .untyped };
+                break :blk if (std.zig.primitives.isPrimitive(name)) .{ .primitive = name } else .{ .unknown = .unresolved };
             },
             .typed => self.memberOfValue(file, at, depth + 1),
             .unknown => |why| .{ .unknown = why },
@@ -189,6 +194,12 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             };
         },
         .call_one, .call_one_comma, .call, .call_comma => return self.resultOf(file, at, depth + 1),
+        // A number or character literal: the language's own comptime number.
+        .number_literal => return .{ .primitive = switch (std.zig.parseNumberLiteral(tree.tokenSlice(tree.nodeMainToken(at)))) {
+            .float => "comptime_float",
+            else => "comptime_int",
+        } },
+        .char_literal => return .{ .primitive = "comptime_int" },
         .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => return self.builtinValue(file, at, depth + 1),
         .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing, .tagged_union, .tagged_union_trailing, .tagged_union_two, .tagged_union_two_trailing, .tagged_union_enum_tag, .tagged_union_enum_tag_trailing => {
             return switch (try binding.holder(self.gpa, self.project, file, at)) {
@@ -197,7 +208,8 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
                 else => .{ .unknown = .unsupported },
             };
         },
-        .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range => return .{ .primitive = "type" },
+        // A pointer type written in place: the type, held as a pointer to its child's values.
+        .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range => return self.typeValue(file, at, depth + 1),
         .@"switch", .switch_comma => {
             var parts: std.ArrayList(Value) = .empty;
             for (tree.fullSwitch(at).?.ast.cases) |case_node| { // unreachable: the tag is a switch's
@@ -322,6 +334,11 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
             const tree = &source.file.tree;
             const variable = tree.fullVarDecl(record.node) orelse return .{ .unknown = .invalid_front_end };
             if (tree.tokenTag(variable.ast.mut_token) == .keyword_const) {
+                // An alias (`const assert = std.debug.assert;`): what its chain ends at.
+                switch (try binding.origin(self.gpa, self.project, decl)) {
+                    .decl => |end| if (!std.meta.eql(end, decl)) return self.declarationAt(end, depth + 1),
+                    .none, .unknown => {},
+                }
                 switch (try binding.declared(self.gpa, self.project, decl)) {
                     .namespace => |ns| return .{ .container = .{ .file = ns.file, .scope = ns.scope } },
                     // A per-target choice: each branch's.
@@ -1254,8 +1271,9 @@ pub fn pathOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Pa
 }
 
 /// Whether `a` and `b` name the same place: one root declaration, and step by step the same
-/// field, the same index (one literal's value, or one name that does not change), `.?` and
-/// `.*` alike. What is not shown either way is unknown.
+/// field name (on one path from one declaration, one field of one type), the same index (one
+/// literal's value, or one name that does not change), `.?` and `.*` alike. What is not shown
+/// either way is unknown.
 pub fn samePlace(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Is {
     const left = try self.pathOf(file, a);
     const right = try self.pathOf(file, b);
@@ -1291,10 +1309,9 @@ pub fn samePlace(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.N
                 var holders: std.ArrayList(Container) = .empty;
                 try self.containersOf(x.holder.?, &holders);
                 const holder: ?Container = if (holders.items.len == 1) holders.items[0] else null;
-                if (std.mem.eql(u8, x_name, y_name)) {
-                    if (holder == null or self.member(holder.?, x_name) == null) verdict = .{ .unknown = .unresolved };
-                    continue;
-                }
+                // One field name on the same path from one declaration: one field of one type,
+                // whatever that type is.
+                if (std.mem.eql(u8, x_name, y_name)) continue;
                 // Two fields of a union share its memory; of a type not known, may.
                 if (self.kindOf(holder orelse return .{ .unknown = .unresolved }) != .keyword_struct) return .{ .unknown = .unsupported };
                 if (crosses) return differ;

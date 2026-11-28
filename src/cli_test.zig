@@ -487,14 +487,16 @@ test "publishing aegis's API turns the pack on and nothing more: a program file 
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "common.zig", .data = "const std = @import(\"std\");\nconst aegis = @import(\"aegis\");\npub const Secret = aegis.Secret;\npub const SecretBytes = aegis.SecretBytes;\n" ++ index });
     const republished = try runOnFiles(a, &tmp, &.{ "--only", "A001", "--zig-lib-path=lib", "--module", "aegis=aegis/src/root.zig" }, &.{ "main.zig", "common.zig" }, &status);
     defer a.free(republished);
-    try std.testing.expect(std.mem.find(u8, republished, "A001: ") != null);
+    // A plain run types neither `r` nor `s`: A001's sites there are counted not reached, never
+    // missed, and the run is complete.
+    try std.testing.expect(std.mem.find(u8, republished, "not reached: sites in code no compiled root holds: A001") != null);
     // aegis's root, imported as aegis, is no namespace module of it: it lacks no member.
     try std.testing.expectEqual(null, std.mem.find(u8, republished, "does not resolve"));
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "helpers.zig", .data = "const std = @import(\"std\");\n" ++ index });
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "common.zig", .data = "const aegis = @import(\"aegis\");\npub const Secret = aegis.Secret;\npub const SecretBytes = aegis.SecretBytes;\npub const f = @import(\"helpers.zig\").f;\n" });
     const forwarded = try runOnFiles(a, &tmp, &.{ "--only", "A001", "--zig-lib-path=lib", "--module", "aegis=aegis/src/root.zig" }, &.{ "main.zig", "helpers.zig" }, &status);
     defer a.free(forwarded);
-    try std.testing.expect(std.mem.find(u8, forwarded, "A001: ") != null);
+    try std.testing.expect(std.mem.find(u8, forwarded, "not reached: sites in code no compiled root holds: A001") != null);
     // A wrapper package, under its own manifest, republishing aegis's secret types beside its
     // own helper: its files are the program's.
     try tmp.dir.createDirPath(std.testing.io, "wrap");
@@ -503,7 +505,7 @@ test "publishing aegis's API turns the pack on and nothing more: a program file 
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "app.zig", .data = "const std = @import(\"std\");\nconst w = @import(\"wrap\");\npub fn f(r: *std.Io.Reader, buf: []const u8) !u8 {\n    const k: w.Secret(u64) = .init(1);\n    _ = k.aegis_material;\n    const i: usize = try r.takeInt(u32, .little);\n    return w.pick(buf, i);\n}\n" });
     const wrapped = try runOnFiles(a, &tmp, &.{ "--only", "A001", "--zig-lib-path=lib", "--module", "aegis=aegis/src/root.zig", "--module", "wrap=wrap/root.zig", "--package", "wrap=wrap" }, &.{ "app.zig", "wrap/root.zig" }, &status);
     defer a.free(wrapped);
-    try std.testing.expect(std.mem.find(u8, wrapped, "A001: ") != null);
+    try std.testing.expect(std.mem.find(u8, wrapped, "not reached: sites in code no compiled root holds: A001") != null);
     try std.testing.expectEqual(null, std.mem.find(u8, wrapped, "does not resolve"));
     // A second revision of aegis under its own manifest, imported as aegis_old, whose lint_rules
     // names a guard its guarded types do not declare: aegis, its other roles read, the role that
@@ -519,5 +521,6 @@ test "publishing aegis's API turns the pack on and nothing more: a program file 
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two.zig", .data = "const old = @import(\"aegis_old\");\nconst Index = old.id.Id(struct {}, u16);\npub fn f(i: Index) u16 {\n    return i.raw() + 1;\n}\n" });
     const second = try runOn(a, &tmp, &.{ "--only", "A004", "--module", "aegis_old=old/src/root.zig" }, "two.zig", &status);
     defer a.free(second);
-    try std.testing.expect(std.mem.find(u8, second, "A004: ") != null);
+    // A plain run types no `i`: A004's site is counted not reached, never missed.
+    try std.testing.expect(std.mem.find(u8, second, "not reached: sites in code no compiled root holds: A004") != null);
 }

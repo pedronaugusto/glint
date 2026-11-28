@@ -50,9 +50,11 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 
 const breadth = @import("breadth_test.zig");
 
-test "breadth: build option: a hard-coded optimize or target beside the standard option reported; the option passed, or no standard option, not" {
+test "breadth: build option: silent in a plain run, where a module call's receiver is typed by no compilation; the option passed, or no standard option, not" {
     const head = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    const optimize = b.standardOptimizeOption(.{});\n    const target = b.standardTargetOptions(.{});\n";
-    try breadth.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n    _ = b.createModule(.{ .target = b.resolveTargetQuery(.{}), .optimize = optimize });\n}\n", 2);
+    // A plain run (no compiled roots): `b`'s type is the compilation's, so which `createModule`
+    // a call reaches is not known, and hygiene says nothing.
+    try breadth.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n    _ = b.createModule(.{ .target = b.resolveTargetQuery(.{}), .optimize = optimize });\n}\n", 0);
     try breadth.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = optimize });\n}\n", 0);
     try breadth.expectFindingsNamed(check, "build.zig", "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.createModule(.{ .optimize = .ReleaseFast });\n}\n", 0);
     try breadth.expectFindingsNamed(check, "tool.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n}\n", 0);

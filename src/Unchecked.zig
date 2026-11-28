@@ -100,9 +100,12 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // An address read out of a pointer (`@intFromPtr`) is never undefined behavior.
         // A cast written straight inside another (`@ptrCast(@alignCast(p))`) is one conversion:
         // the outermost is its site, so one suppression names it.
-        if (pointerCast(name) and !nestedCast(c, tree, node) and !recovery(tree, node, name) and !try ownerRecovery(c, tree, node, name)) {
-            try c.at(rule, token, try c.allocator.print("{s}: a pointer conversion no build checks", .{name}));
-        }
+        if (pointerCast(name) and !nestedCast(c, tree, node) and !recovery(tree, node, name)) switch (try ownerRecovery(c, tree, node, name)) {
+            .yes => {},
+            .no => try c.at(rule, token, try c.allocator.print("{s}: a pointer conversion no build checks", .{name})),
+            // A type the exemption reads is not known: no pass and no finding, counted.
+            .unknown => |why| try c.unknownAt(rule, token, why),
+        };
         if (std.mem.startsWith(u8, name, "@cVa")) try c.at(rule, token, try c.allocator.print("{s}: C variadic arguments read as whatever type the program names, which no build checks", .{name}));
         if (std.mem.eql(u8, name, "@setFloatMode")) {
             var buffer: [2]Ast.Node.Index = undefined;
@@ -168,15 +171,17 @@ fn pointerCast(name: []const u8) bool {
 
 /// Whether the cast at `node` is a `@ptrCast` (of an `@alignCast` or not) of a value typed
 /// `*anyopaque` (`?*anyopaque`, `*const anyopaque` alike) to a pointer to one item.
-fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []const u8) Context.Error!bool {
-    if (!std.mem.eql(u8, name, "@ptrCast")) return false;
-    var operand = only(tree, node) orelse return false;
-    if (std.mem.eql(u8, syntax.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return false;
+fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []const u8) Context.Error!binding.Is {
+    if (!std.mem.eql(u8, name, "@ptrCast")) return .no;
+    var operand = only(tree, node) orelse return .no;
+    if (std.mem.eql(u8, syntax.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return .no;
     const from = try c.resolveIn(c.file, operand);
-    if (from != .pointer or from.pointer.size != .one) return false;
-    if (from.pointer.child.* != .primitive or !std.mem.eql(u8, from.pointer.child.primitive, "anyopaque")) return false;
+    if (from == .unknown) return .{ .unknown = from.unknown };
+    if (from != .pointer or from.pointer.size != .one) return .no;
+    if (from.pointer.child.* != .primitive or !std.mem.eql(u8, from.pointer.child.primitive, "anyopaque")) return .no;
     const made = try c.castType(c.file, node);
-    return made == .pointer and made.pointer.size == .one;
+    if (made == .unknown) return .{ .unknown = made.unknown };
+    return if (made == .pointer and made.pointer.size == .one) .yes else .no;
 }
 
 /// A builtin call's one argument, past parentheses.

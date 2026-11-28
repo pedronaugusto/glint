@@ -44,6 +44,11 @@ fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!b
     if (tree.nodeTag(at) == .field_access) {
         const holder, const name = tree.nodeData(at).node_and_token;
         if (!std.mem.eql(u8, tree.tokenSlice(name), "len")) return false;
+        // A name written as a slice or an array: its `len` is a `usize`, as written.
+        if (Written.typeOf(tree, &c.project.at(c.file).model, holder)) |written| {
+            if (tree.fullArrayType(written) != null) return true;
+            if (tree.fullPtrType(written)) |ptr| return ptr.size == .slice;
+        }
         return switch (try c.resolveIn(c.file, holder)) {
             .pointer => |p| p.size == .slice,
             else => false,
