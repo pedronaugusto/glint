@@ -92,7 +92,8 @@ fn kindOf(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!?Ki
     const last = tree.lastToken(node);
     const spelled = tree.source[tree.tokenStart(first) .. tree.tokenStart(last) + tree.tokenSlice(last).len];
     // An optional id is the id's integer where it is one (`parent_id: ?u32, child_id: ?u32`).
-    const value = try c.resolveIn(c.file, node);
+    var value = try c.resolveIn(c.file, node);
+    while (value == .optional) value = value.optional.*;
     switch (value) {
         .unknown => return .{ .spelled = spelled, .unknown = true },
         // `@Int` of a width computed as the program compiles: an integer, which one unread.

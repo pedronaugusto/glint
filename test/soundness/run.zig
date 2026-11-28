@@ -79,9 +79,10 @@ const Expected = struct {
 
 const Role = enum { hole, twin };
 /// What glint says of a case: a finding of its rule, a run error, nothing; or, with compiled
-/// roots, that its rule read a site in code no root compiles (`not_reached`): neither a finding
-/// nor a pass, counted apart.
-const Verdict = enum { flagged, refused, clean, not_reached };
+/// roots, that its rule read a site in code no root compiles (`not_reached`), or one outside its
+/// language, a type the compilation gives no site among them (`counted`): neither a finding nor
+/// a pass, each counted apart.
+const Verdict = enum { flagged, refused, clean, not_reached, counted };
 
 /// A row's cases under one rule.
 const Cell = struct { holes: usize = 0, twins: usize = 0 };
@@ -96,6 +97,8 @@ const Column = struct {
     outside: usize = 0,
     /// Its cases whose sites no compiled root holds (`Verdict.not_reached`).
     not_reached: usize = 0,
+    /// Its cases whose sites it counts outside its language (`Verdict.counted`).
+    counted: usize = 0,
 };
 
 /// A case to judge, and what its verdict is read against.
@@ -235,8 +238,9 @@ pub fn main(init: std.process.Init) !void {
     const recorder = try timings.Recorder.init(io, init.minimal.environ, if (runner_options.timings) |stem| try std.fmt.allocPrint(a, "{s}-cases", .{stem}) else null, record_column);
     defer recorder.deinit(io);
     try recorder.begin(io);
-    // The cases not reached, named under their count.
+    // The cases not reached, and those counted outside, named under their counts.
     var unreached_cases: std.ArrayList([]const u8) = .empty;
+    var counted_cases: std.ArrayList([]const u8) = .empty;
     for (share, verdicts, names, seconds) |job, result, name, elapsed| {
         const column = &columns.items[job.column];
         // A file Zig refuses for x86_64 has no compiled facts to judge it by; it was named where
@@ -253,6 +257,12 @@ pub fn main(init: std.process.Init) !void {
         const compiles = !refusals.contains(job.absolute) and !(if (job.before) |before| refusals.contains(before) else false);
         // A case in code no compiled root holds is not reached: the compiled run reads nothing
         // there, by design, and says so; the plain suite judges it.
+        // A case whose site its rule counts outside its language: never missed, never passed.
+        if (verdict == .counted) {
+            column.counted += 1;
+            try counted_cases.append(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ column.rule, job.path }));
+            continue;
+        }
         if (verdict == .not_reached) {
             column.not_reached += 1;
             try unreached_cases.append(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ column.rule, job.path }));
@@ -331,7 +341,14 @@ pub fn main(init: std.process.Init) !void {
         for (columns.items) |column| if (column.not_reached != 0) try o.print(" {s} {d}", .{ column.rule, column.not_reached });
         for (unreached_cases.items) |case| try o.print("\n  {s}", .{case});
     }
-    try o.print("\n{d} cases, {d} open, {d} outside, {d} not reached, {d} cells empty; a cell is holes+twins, . none yet, - none possible\n", .{ share.len, failing, beyond, unreached, empty });
+    var counted: usize = 0;
+    for (columns.items) |column| counted += column.counted;
+    if (counted != 0) {
+        try o.writeAll("\ncounted:");
+        for (columns.items) |column| if (column.counted != 0) try o.print(" {s} {d}", .{ column.rule, column.counted });
+        for (counted_cases.items) |case| try o.print("\n  {s}", .{case});
+    }
+    try o.print("\n{d} cases, {d} open, {d} outside, {d} not reached, {d} counted, {d} cells empty; a cell is holes+twins, . none yet, - none possible\n", .{ share.len, failing, beyond, unreached, counted, empty });
     if (peak) |held| try o.print("peak resident memory {d} MiB at {d} workers, its ceiling {d} MiB\n", .{ held >> 20, workers, ceiling >> 20 });
     try o.flush();
     if (failures.written().len != 0) {
@@ -845,12 +862,22 @@ fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: 
 /// What a run's text output and exit status say of the case: flagged where `rule` finds
 /// anything outside `before`; else refused where glint writes a run error of any file but
 /// `before`, a malformed suppression, or, without `before`, says the run is incomplete (status
-/// 2); else not reached where the report counts `rule`'s sites not reached; else clean.
+/// 2); else not reached where the report counts `rule`'s sites not reached; else counted where
+/// it counts them outside the rule's language; else clean.
 fn verdictOf(output: []const u8, status: u8, rule: []const u8, before: ?[]const u8) Verdict {
     var verdict: Verdict = .clean;
     var unreached = false;
+    var counted = false;
     var lines = std.mem.splitScalar(u8, output, '\n');
     while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "outside: ")) {
+            const list = line[(std.mem.findLast(u8, line, ": ") orelse continue) + 2 ..];
+            var counts = std.mem.splitSequence(u8, list, ", ");
+            while (counts.next()) |count| if (std.mem.startsWith(u8, count, rule) and std.mem.startsWith(u8, count[rule.len..], " ")) {
+                counted = true;
+            };
+            continue;
+        }
         const not_reached = "not reached: sites in code no compiled root holds: ";
         if (std.mem.startsWith(u8, line, not_reached)) {
             var counts = std.mem.splitSequence(u8, line[not_reached.len..], ", ");
@@ -867,6 +894,7 @@ fn verdictOf(output: []const u8, status: u8, rule: []const u8, before: ?[]const 
     // An incomplete run no line explains is the case's, where no `before` is there to be it.
     if (verdict == .clean and status == 2 and before == null) return .refused;
     if (verdict == .clean and unreached) return .not_reached;
+    if (verdict == .clean and counted) return .counted;
     return verdict;
 }
 
@@ -877,6 +905,10 @@ test "a case whose rule's sites no compiled root holds is not reached, unless a 
     try std.testing.expectEqual(Verdict.clean, verdictOf(line, 0, "A001", null));
     try std.testing.expectEqual(Verdict.flagged, verdictOf("P009: /s/case.zig:3:5: a slice of the frame\n" ++ line, 1, "P009", null));
     try std.testing.expectEqual(Verdict.refused, verdictOf("error: /s/case.zig: x\n" ++ line, 2, "P009", null));
+    const outside = "outside: sites only an instantiation, the build or the compilation decides: A001 1\n";
+    try std.testing.expectEqual(Verdict.counted, verdictOf(outside, 0, "A001", null));
+    try std.testing.expectEqual(Verdict.clean, verdictOf(outside, 0, "A00", null));
+    try std.testing.expectEqual(Verdict.flagged, verdictOf("A001: /s/case.zig:3:5: x\n" ++ outside, 1, "A001", null));
 }
 
 test "a case's verdict: a run error of its files refuses it" {

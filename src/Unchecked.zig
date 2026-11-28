@@ -175,7 +175,8 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
     if (!std.mem.eql(u8, name, "@ptrCast")) return .no;
     var operand = only(tree, node) orelse return .no;
     if (std.mem.eql(u8, syntax.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return .no;
-    const from = try c.resolveIn(c.file, operand);
+    var from = try c.resolveIn(c.file, operand);
+    if (from == .optional) from = from.optional.*;
     if (from == .unknown) return .{ .unknown = from.unknown };
     if (from != .pointer or from.pointer.size != .one) return .no;
     if (from.pointer.child.* != .primitive or !std.mem.eql(u8, from.pointer.child.primitive, "anyopaque")) return .no;

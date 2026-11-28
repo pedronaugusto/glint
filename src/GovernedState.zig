@@ -242,6 +242,7 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
+        .optional, .error_union => |inner| inner.*,
         .alternatives => |each| {
             for (each) |one| if (madeType(one, types)) |found| return found;
             return null;

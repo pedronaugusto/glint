@@ -46,8 +46,9 @@ pub const Size = std.builtin.Type.Pointer.Size;
 pub const Pointer = struct { child: *const Value, size: Size };
 
 /// What an expression is: a type (`container`, or a `primitive` named), a value of one (an
-/// `instance` of a container, a `primitive`'s, a `pointer`), a function, one of several the
-/// compiled instances give (`alternatives`, never nested, never holding an unknown), or unknown.
+/// `instance` of a container, a `primitive`'s, a `pointer`, an `array`, an `optional` or an
+/// `error_union`), a function, one of several the compiled instances give (`alternatives`,
+/// never nested, never holding an unknown), or unknown.
 pub const Value = union(enum) {
     unknown: Unknown,
     primitive: []const u8,
@@ -55,6 +56,12 @@ pub const Value = union(enum) {
     instance: Container,
     function: Decl,
     pointer: Pointer,
+    /// An array of the element: `[N]T`.
+    array: *const Value,
+    /// An optional of its payload: `?T`.
+    optional: *const Value,
+    /// An error union, by its payload: `E!T` (its error set is not read).
+    error_union: *const Value,
     alternatives: []const Value,
 
     pub fn known(self: Value) bool {
@@ -118,6 +125,9 @@ pub fn same(a: Value, b: Value) bool {
         .instance => |c| b == .instance and c.file == b.instance.file and c.scope == b.instance.scope and sameMade(c, b.instance),
         .function => |d| b == .function and std.meta.eql(d, b.function),
         .pointer => |p| b == .pointer and p.size == b.pointer.size and same(p.child.*, b.pointer.child.*),
+        .array => |inner| b == .array and same(inner.*, b.array.*),
+        .optional => |inner| b == .optional and same(inner.*, b.optional.*),
+        .error_union => |inner| b == .error_union and same(inner.*, b.error_union.*),
         .alternatives => false,
     };
 }
@@ -133,9 +143,34 @@ fn valueOf(self: *Typed, t: answers.Type) Error!Value {
     return switch (t) {
         .primitive => |name| .{ .primitive = name },
         .pointer => |p| .{ .pointer = .{ .child = try self.boxed(try self.valueOf(p.child.*)), .size = p.size } },
+        .array => |inner| .{ .array = try self.boxed(try self.valueOf(inner.*)) },
+        .optional => |inner| .{ .optional = try self.boxed(try self.valueOf(inner.*)) },
+        .error_union => |inner| .{ .error_union = try self.boxed(try self.valueOf(inner.*)) },
         .container => |c| .{ .instance = .{ .file = c.file, .scope = c.scope } },
         .instance => |i| .{ .instance = .{ .file = i.file, .scope = i.scope, .made = i } },
     };
+}
+
+/// An element of `holder`: an array's, a many-item pointer's or slice's, or the one of an
+/// array a single pointer points at.
+fn elementOf(holder: Value) Value {
+    return switch (holder) {
+        .array => |inner| inner.*,
+        .pointer => |p| if (p.size != .one) p.child.* else switch (p.child.*) {
+            .array => |inner| inner.*,
+            .unknown => p.child.*,
+            else => .{ .unknown = .untyped },
+        },
+        .unknown => holder,
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// The payload of `wrapped`, an optional or an error union as `kind` says.
+fn payloadOf(wrapped: Value, comptime kind: std.meta.Tag(Value)) Value {
+    if (wrapped == .unknown) return wrapped;
+    if (wrapped == kind) return @field(wrapped, @tagName(kind)).*;
+    return .{ .unknown = .untyped };
 }
 
 /// Whether a node of `file` is in code a compiled root holds, or there are none.
@@ -187,9 +222,21 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
         },
         .array_access => {
             const holder = try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1);
-            return switch (holder) {
-                .pointer => |p| if (p.size != .one) p.child.* else .{ .unknown = .untyped },
-                .unknown => holder,
+            return elementOf(holder);
+        },
+        // `x.?` and `x orelse y` are `x`'s payload (`y` coerces to it or leaves); `try x` and
+        // `x catch y` are its error union's.
+        .unwrap_optional => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_token[0], depth + 1), .optional),
+        .@"orelse" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .optional),
+        .@"try" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node, depth + 1), .error_union),
+        .@"catch" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .error_union),
+        // A pointer moved by a number (`p + n`, `p - n`) is a pointer of its type.
+        .add, .sub => {
+            const left, _ = tree.nodeData(at).node_and_node;
+            const moved = try self.resolveAt(file, left, depth + 1);
+            return switch (moved) {
+                .pointer => |p| if (p.size == .many or p.size == .c) moved else .{ .unknown = .untyped },
+                .unknown => moved,
                 else => .{ .unknown = .untyped },
             };
         },
@@ -200,6 +247,8 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             else => "comptime_int",
         } },
         .char_literal => return .{ .primitive = "comptime_int" },
+        // A string literal: the language's own `*const [N:0]u8`.
+        .string_literal, .multiline_string_literal => return .{ .pointer = .{ .size = .one, .child = try self.boxed(.{ .array = try self.boxed(.{ .primitive = "u8" }) }) } },
         .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => return self.builtinValue(file, at, depth + 1),
         .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing, .tagged_union, .tagged_union_trailing, .tagged_union_two, .tagged_union_two_trailing, .tagged_union_enum_tag, .tagged_union_enum_tag_trailing => {
             return switch (try binding.holder(self.gpa, self.project, file, at)) {
@@ -416,7 +465,9 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
             for (each) |one| try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
             break :blk self.choose(parts.items);
         },
-        .primitive, .function => .{ .unknown = .untyped },
+        // An array's own `len`; an optional or error union has no members until unwrapped.
+        .array => if (std.mem.eql(u8, name, "len")) .{ .primitive = "usize" } else .{ .unknown = .untyped },
+        .primitive, .function, .optional, .error_union => .{ .unknown = .untyped },
     };
 }
 
@@ -448,7 +499,7 @@ fn resultOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usi
     _ = depth;
     const record = self.project.at(function.file).model.declarations[@backingInt(function.index)];
     // A type function's call: the container it returns, as the source writes it.
-    const returned = try binding.returned(self.gpa, self.project, function);
+    const returned = if (binding.typeFunction(self.project, function)) try binding.returned(self.gpa, self.project, function) else &.{};
     if (returned.len > 0) {
         var parts: std.ArrayList(Value) = .empty;
         var all_namespaces = true;
@@ -537,7 +588,7 @@ pub fn reflected(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error
 }
 
 /// The declarations a literal's `name` (`.init`) may be, by the compiled type of the place it
-/// is written to: a declared local's or global's. Untyped at any other place.
+/// is written to (`placeType`).
 pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!binding.Definitions {
     const model = &self.project.at(file).model;
     const tree = &self.project.at(file).file.tree;
@@ -549,11 +600,7 @@ pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.In
             at = parent;
         };
     }
-    const place = model.parentOf(at) orelse return .{ .unknown = .untyped };
-    const variable = tree.fullVarDecl(place) orelse return .{ .unknown = .untyped };
-    if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
-    const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
-    const value = try self.declaration(decl);
+    const value = try self.placeType(file, at);
     if (value == .unknown) return .{ .unknown = value.unknown };
     var found: std.ArrayList(Container) = .empty;
     try self.containersOf(value, &found);
@@ -570,14 +617,21 @@ fn declarationOfVar(model: *const Model, file: Project.FileId, node: Ast.Node.In
     return null;
 }
 
-/// The type a cast at `node` makes: the compiled type of the declaration it initializes, or
-/// the type `@as` writes around it. Untyped at any other place: the result location's.
+/// The type a cast at `node` makes: the compiled type of its place (`placeType`).
 pub fn castType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
+    return self.placeType(file, node);
+}
+
+/// The compiled type of the place a value at `node` is written to: the declaration it
+/// initializes, the result of the function it is returned from, or the type `@as` writes
+/// around it. Untyped at any other place: its result location's, which the compilation does not
+/// name at the site.
+pub fn placeType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
     const model = &self.project.at(file).model;
     const tree = &self.project.at(file).file.tree;
     var at = node;
     var place = model.parentOf(at) orelse return .{ .unknown = .untyped };
-    while (tree.nodeTag(place) == .grouped_expression) {
+    while (tree.nodeTag(place) == .grouped_expression or tree.nodeTag(place) == .@"try") {
         at = place;
         place = model.parentOf(at) orelse return .{ .unknown = .untyped };
     }
@@ -585,6 +639,11 @@ pub fn castType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!
         if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
         const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
         return self.declaration(decl);
+    }
+    if (tree.nodeTag(place) == .@"return") {
+        const function = self.functionHolding(file, place) orelse return .{ .unknown = .untyped };
+        const record = model.declarations[@backingInt(function.index)];
+        return self.declaredType(.{ .file = file, .scope = record.scope }, record.name, .result);
     }
     if (syntax.isBuiltin(tree, place, "@as")) {
         var buffer: [2]Ast.Node.Index = undefined;
@@ -619,13 +678,33 @@ pub fn comptimeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) E
     };
 }
 
-/// The field name a builtin's argument spells: a string written in place; any other is one the
-/// program computes.
+/// The field name a builtin's argument spells: a string written in place, or the one a `const`
+/// it names is written as (through its aliases); any other is one the program computes.
 pub const FieldName = union(enum) { name: []const u8, each_of: Container, names: []const []const u8, computed };
 
 pub fn fieldName(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!FieldName {
-    const tree = &self.project.at(file).file.tree;
-    const at = syntax.ungrouped(tree, node);
+    var tree = &self.project.at(file).file.tree;
+    var at = syntax.ungrouped(tree, node);
+    switch (tree.nodeTag(at)) {
+        .identifier, .field_access => {
+            const named = switch (try binding.definition(self.gpa, self.project, file, at)) {
+                .decl => |decl| decl,
+                .none, .typed, .unknown => return .computed,
+            };
+            const decl = switch (try binding.origin(self.gpa, self.project, named)) {
+                .decl => |decl| decl,
+                .none, .unknown => return .computed,
+            };
+            const source = self.project.at(decl.file);
+            const record = source.model.declarations[@backingInt(decl.index)];
+            if (record.kind != .variable) return .computed;
+            const variable = source.file.tree.fullVarDecl(record.node) orelse return .computed;
+            if (source.file.tree.tokenTag(variable.ast.mut_token) != .keyword_const) return .computed;
+            tree = &source.file.tree;
+            at = syntax.ungrouped(tree, variable.ast.init_node.unwrap() orelse return .computed);
+        },
+        else => {},
+    }
     if (tree.nodeTag(at) != .string_literal) return .computed;
     const text = std.zig.string_literal.parseAlloc(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -750,6 +829,7 @@ pub fn origins(self: *Typed, decl: Decl) Error!binding.Definitions {
 /// What a type function returns, as the source writes it: the container, or the choice of
 /// containers; null where it returns anything else.
 pub fn template(self: *Typed, decl: Decl) Error!?Value {
+    if (!binding.typeFunction(self.project, decl)) return null;
     const returned = try binding.returned(self.gpa, self.project, decl);
     if (returned.len == 0) return null;
     var parts: std.ArrayList(Value) = .empty;
@@ -995,6 +1075,7 @@ pub const IntegerType = union(enum) {
 /// C's integers as Zig's C ABI gives them. Where `wide` is set the width is the target's.
 pub fn integerType(value: Value, pointer: u16) IntegerType {
     switch (value) {
+        .optional, .error_union => |inner| return integerType(inner.*, pointer),
         .primitive => |name| {
             const C = enum { c_char, c_short, c_ushort, c_int, c_uint, c_long, c_ulong, c_longlong, c_ulonglong, comptime_int, usize, isize };
             const named = std.StaticStringMap(C).initComptime(.{
@@ -1196,7 +1277,7 @@ pub const Path = struct {
 fn pointing(value: Value) bool {
     return switch (value) {
         .pointer => true,
-        .instance, .container, .primitive, .function => false,
+        .instance, .container, .primitive, .function, .array, .optional, .error_union => false,
         .unknown, .alternatives => true,
     };
 }

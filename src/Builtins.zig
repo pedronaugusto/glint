@@ -629,7 +629,7 @@ fn syntaxRules(self: *Context) RunError!void {
                 }
                 // A choice between types names a type; any other choice is undecided here.
                 if (value == .alternatives) value = for (value.alternatives) |one| switch (one) {
-                    .container, .primitive, .pointer => {},
+                    .container, .primitive, .pointer, .array, .optional, .error_union => {},
                     .alternatives => unreachable, // unreachable: choose never nests alternatives
                     else => break .{ .unknown = .unsupported },
                 } else value.alternatives[0];
@@ -644,7 +644,7 @@ fn syntaxRules(self: *Context) RunError!void {
                     .primitive => if (try self.isValue(self.file, expr)) {
                         if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case");
                     } else if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser"),
-                    .container, .pointer => {
+                    .container, .pointer, .array, .optional, .error_union => {
                         if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser");
                     },
                     .alternatives => unreachable, // unreachable: a choice is read as one of its parts above

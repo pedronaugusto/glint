@@ -253,8 +253,9 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
             const otherwise = full.ast.else_expr.unwrap() orelse return .typed;
             return choiceOf(gpa, project, file, &.{ full.ast.then_expr, otherwise }, depth);
         },
-        // A call of a function the source names: what its returns give, a type function's
-        // containers (`return Owner(T, f)`), whatever arguments it is given.
+        // A call of a type function the source names (one written to return `type`): what its
+        // returns give, its containers (`return Owner(T, f)`), whatever arguments it is given.
+        // Any other function's result is a value, the compiler's to type.
         .call_one, .call_one_comma, .call, .call_comma => {
             var buffer: [1]Ast.Node.Index = undefined;
             const callee = tree.fullCall(&buffer, node).?.ast.fn_expr;
@@ -268,6 +269,7 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
                 .none => return .typed,
                 .unknown => |why| return .{ .unknown = why },
             };
+            if (!typeFunction(project, ends)) return .typed;
             const made = try returnedAt(gpa, project, ends, depth + 1);
             if (made.len == 0) return .typed;
             if (made.len == 1) return made[0];
@@ -280,6 +282,18 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
         },
         else => return .typed,
     }
+}
+
+/// Whether `function` is a function written to return `type`.
+pub fn typeFunction(project: *const Project, function: Decl) bool {
+    const source = project.at(function.file);
+    const record = source.model.declarations[@backingInt(function.index)];
+    if (record.kind != .function) return false;
+    const tree = &source.file.tree;
+    var buffer: [1]Ast.Node.Index = undefined;
+    const proto = tree.fullFnProto(&buffer, record.node) orelse return false;
+    const result = proto.ast.return_type.unwrap() orelse return false;
+    return tree.nodeTag(result) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(result)), "type");
 }
 
 /// The choice of the holders the branches give, a branch's own choice spread into it.

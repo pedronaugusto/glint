@@ -131,7 +131,8 @@ const Walk = struct {
     fn held(self: Walk, identifier: Ast.Node.Index, array: bool) Context.Error!bool {
         const value = try self.c.resolveIn(self.c.file, identifier);
         return switch (value) {
-            .instance, .primitive => !array,
+            .array => true,
+            .instance, .primitive, .optional, .error_union => !array,
             .unknown => |why| {
                 if (why == .not_reached) try self.c.unknownAt(self.rule, self.tree.nodeMainToken(identifier), why);
                 return false;

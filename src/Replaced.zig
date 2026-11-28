@@ -332,9 +332,8 @@ fn inStruct(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
     return tree.tokenTag(full.ast.main_token) == .keyword_struct;
 }
 
-/// Whether a field's type `value` holds `target`'s type by value, as the compilation types it.
-/// An optional, array or error union of it is not read from the compilation yet: unknown, as
-/// the type is where it is not known.
+/// Whether a field's type `value` holds `target`'s type by value, as the compilation types it,
+/// through optionals, arrays and error unions.
 fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl) Context.Error!binding.Is {
     const made = try c.declaration(target);
     const want = switch (made) {
@@ -342,6 +341,7 @@ fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl) Context.Error!b
         else => return .no,
     };
     switch (value) {
+        .optional, .array, .error_union => |inner| return heldBy(c, inner.*, target),
         .container, .instance => |container| return if (container.file == want.file and container.scope == want.scope) .yes else .no,
         .alternatives => |parts| {
             for (parts) |part| if (try heldBy(c, part, target) == .yes) return .yes;

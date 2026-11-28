@@ -9,11 +9,15 @@ const Project = @import("../Project.zig");
 const Compiled = @import("../Compiled.zig");
 const binding = @import("../binding.zig");
 
-/// A type as the compilation gives it: a primitive, a pointer to one of these, or a container
-/// the program declares (a file's own structure, or one declared on its line).
+/// A type as the compilation gives it: a primitive, a pointer to one of these, an array, an
+/// optional or an error union of one (by its payload: an error union's error set is not read),
+/// or a container the program declares (a file's own structure, or one declared on its line).
 pub const Type = union(enum) {
     primitive: []const u8,
     pointer: struct { size: std.builtin.Type.Pointer.Size, child: *const Type },
+    array: *const Type,
+    optional: *const Type,
+    error_union: *const Type,
     container: struct { file: Project.FileId, scope: Model.Scope.Id },
     /// A type function's instance (`Checked(u32)`): the container its function returns, which
     /// alone would lose the arguments it was made with, and the compilation's own entry for it,
@@ -253,6 +257,9 @@ fn same(a: Type, b: Type) bool {
     return switch (a) {
         .primitive => |name| b == .primitive and std.mem.eql(u8, name, b.primitive),
         .pointer => |pointer| b == .pointer and pointer.size == b.pointer.size and same(pointer.child.*, b.pointer.child.*),
+        .array => |inner| b == .array and same(inner.*, b.array.*),
+        .optional => |inner| b == .optional and same(inner.*, b.optional.*),
+        .error_union => |inner| b == .error_union and same(inner.*, b.error_union.*),
         .container => |container| b == .container and container.file == b.container.file and container.scope == b.container.scope,
         // One instance is one entry of one compilation: Zig makes one type per function and arguments.
         .instance => |inst| b == .instance and inst.compiled == b.instance.compiled and inst.entry == b.instance.entry,
@@ -307,12 +314,32 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
                 const child = (try typeOf(gpa, project, c, many, depth + 1)) orelse return null;
                 return try pointerTo(gpa, child, .slice);
             }
-            // Optionals, error unions and tuples are not read from the compilation yet.
-            if (std.mem.startsWith(u8, name, "?") or std.mem.findScalar(u8, name, '!') != null or std.mem.startsWith(u8, name, "struct {")) return null;
+            // An optional holds its payload as the variant `?`, an error union as `value`.
+            if (std.mem.startsWith(u8, name, "?")) return try wrapped(gpa, project, c, ty, "?", .optional, depth);
+            if (std.mem.findScalar(u8, name, '!') != null) return try wrapped(gpa, project, c, ty, "value", .error_union, depth);
+            // Tuples are not read from the compilation yet.
+            if (std.mem.startsWith(u8, name, "struct {")) return null;
             return containerOf(gpa, project, c, ty);
+        },
+        .array => {
+            const element = (try typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1)) orelse return null;
+            return .{ .array = try boxed(gpa, element) };
         },
         else => return null,
     }
+}
+
+/// The optional or error union `ty`, its payload its member `payload`'s type.
+fn wrapped(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, payload: []const u8, comptime kind: std.meta.Tag(Type), depth: u8) error{OutOfMemory}!?Type {
+    const inner = c.member(ty, payload) orelse return null;
+    const t = (try typeOf(gpa, project, c, inner, depth + 1)) orelse return null;
+    return @unionInit(Type, @tagName(kind), try boxed(gpa, t));
+}
+
+fn boxed(gpa: std.mem.Allocator, t: Type) error{OutOfMemory}!*const Type {
+    const box = try gpa.create(Type);
+    box.* = t;
+    return box;
 }
 
 fn pointerTo(gpa: std.mem.Allocator, child: Type, size: std.builtin.Type.Pointer.Size) error{OutOfMemory}!Type {

@@ -327,7 +327,8 @@ fn isField(self: *Context, g: Governed) bool {
 /// argument of the tuple after it printed only by `{f}` (its type's own `format`) or `{*}` (its
 /// address) is read by none of std's code (main, 2026-11-23). Any other std call is none: an allocator's `free`, a
 /// list's `append`, `ArrayList(T)`. Nothing in the callee's body is read. The callee is given;
-/// unknown where such a call is handed an argument whose type is unknown.
+/// unknown where such a call is handed an argument whose type is unknown, or a governed one
+/// while its callee is not known.
 pub const Reflected = union(enum) { no, yes: binding.Decl, unknown: binding.Unknown };
 pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Container) Context.Error!Reflected {
     if (types.len == 0) return .no;
@@ -364,7 +365,9 @@ pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Conta
     const callee = switch (call.callee) {
         .function => |function| function,
         .choice => |each| if (each.len != 0) each[0] else return .no,
-        .any => return .no,
+        // A callee not known may be one of std's readers: a governed argument handed to it is
+        // counted, never passed.
+        .any => |why| return .{ .unknown = why },
     };
     for ([_][]const Named{ &readers, &makers }) |table| for (table) |entry| switch (try mayCallStd(self, node, entry[0])) {
         .yes => {
@@ -503,6 +506,7 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
+        .optional, .error_union => |inner| inner.*,
         .alternatives => |each| {
             for (each) |one| if (madeType(one, types)) |found| return found;
             return null;
@@ -524,6 +528,7 @@ pub fn unknownIn(value: Typed.Value) ?binding.Unknown {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
+        .optional, .error_union => |inner| inner.*,
         .unknown => |why| return why,
         else => return null,
     };

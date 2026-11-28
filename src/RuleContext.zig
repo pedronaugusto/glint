@@ -275,7 +275,7 @@ pub fn accepts(self: *RuleContext, decl: binding.Decl, call: Ast.full.Call, skip
         if (given_type) {
             var rejects: Typed.Join = .{};
             for (Typed.valueParts(&kind)) |part| rejects.add(part, switch (part) {
-                .container, .pointer => true,
+                .container, .pointer, .optional => true,
                 .primitive => |name| !std.mem.eql(u8, name, "type"),
                 .alternatives => null, // a choice, never a part (valueParts): not known
                 else => false,
