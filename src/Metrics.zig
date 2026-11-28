@@ -2,11 +2,11 @@
 //! counted by the declaration its callee resolves to (std's `debug.assert`, and each declaration a
 //! package's `lint_rules` names in its place, a `.with` of an entry replacing it), never by spelling. A call whose callee does not resolve counts as none. A report, never a proof or a gate: a count says nothing about what an assertion checks.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
 const Governed = @import("Governed.zig");
 const Replaced = @import("Replaced.zig");
-const Facts = @import("Facts.zig");
 const Report = @import("Report.zig");
 const Ast = std.zig.Ast;
 
@@ -55,7 +55,7 @@ fn function(tree: *const Ast, model: *const Model, node: Ast.Node.Index) ?Ast.No
     return null;
 }
 
-fn among(decls: []const Facts.Decl, decl: Facts.Decl) bool {
+fn among(decls: []const binding.Decl, decl: binding.Decl) bool {
     for (decls) |each| if (std.meta.eql(each, decl)) return true;
     return false;
 }

@@ -6,6 +6,12 @@ const Project = @import("Project.zig");
 const Model = @import("Model.zig");
 const Compiled = @import("Compiled.zig");
 const answers = @import("compiled/Answers.zig");
+const binding = @import("binding.zig");
+const Decl = binding.Decl;
+const Unknown = binding.Unknown;
+const Is = binding.Is;
+const Named = binding.Named;
+const Definitions = binding.Definitions;
 const Ast = std.zig.Ast;
 const Facts = @This();
 
@@ -138,7 +144,6 @@ pub const Known = union(enum) {
     /// The enum literal's name, as written.
     tag: []const u8,
 };
-pub const Decl = struct { file: Project.FileId, index: Model.Declaration.Id };
 pub const Container = struct {
     file: Project.FileId,
     scope: Model.Scope.Id,
@@ -210,86 +215,9 @@ pub const Spelled = union(enum) { name: []const u8, number: usize };
 /// Type information read off a type (`of`) at a part of it: the whole (`info`), a kind's own
 /// (`pointer`, ...), a pointer's size (`size`), a function's parameters, any other part.
 pub const Reflected = struct { of: *const Value, at: enum { info, pointer, size, optional, array, error_union, function, params, structure, tagged, enumeration, part } };
-/// Why a value is unknown. `absent`: it comes from a module the build does not have for this
-/// file (Project.Input.absent), or it is a parameter no function of a reflected choice has
-/// (`param_types[6]` of a table whose functions take at most six), or an element past the end
-/// of a tuple literal a binding passes (`args[1]` under a comptime test of another name), or the
-/// capture of a prong of a switch on type information that names no kind the subject may be
-/// (`.@"struct" => |s|` where the type is an integer), or a member a container written in the
-/// program does not declare (`declared.reexports` under an `@hasDecl` test it fails), so the
-/// code that needs it is not compiled in this build.
-/// `generic`: it depends on a type or `anytype` parameter that calls from outside the
-/// project's reading bind (a consumer's, or a use other than a call), so each binding decides
-/// it where it is made; what is read of it (its type information, its parts) stays so.
-/// `zig_own`: it is Zig's own per-build file: the compiler's `builtin` (the target, the
-/// optimize mode, the build's options) any file imports, or the `root` std reads
-/// (`root.std_options`), which no library's reading binds; a type or value the compiler
-/// computes for each build, holding no store and none of the program's types.
-/// `erased_callee`: a call through a function value whose targets are not all seen as the
-/// program is written, which a field, a parameter or a `var` holds: a field's or a var's stores
-/// not all seen (`storedFunctions`: a parameter's or a cast's value stored there, a file that may
-/// share the compilation unread), a field whose holder does not resolve, a parameter any caller
-/// gives, a call's result whose functions are not read. Its target is a value the program has as
-/// it runs: any function of its type. A `const` whose initializer names functions, a call each of
-/// whose returns names functions, and a call on a `const` receiver whose initializer's literal
-/// names functions (`storedCallees`) are the choice of them, read as one (`erasedCallee`).
-/// `external`: it is a module whose bytes exist only after a build step runs (translate-c's
-/// output, a Run step's output file: Project.Input.external), which no reading has: an import
-/// of it, and every member read through it; and a call through a pointer `@extern` gives, a
-/// foreign symbol the link resolves (`externCallee`): code glint never holds, outside every
-/// ban, while the `extern` declaration itself is where P007's seams govern it.
-/// Whether something is so: yes, no, or unknown and why.
-pub const Is = union(enum) { yes, no, unknown: Unknown };
 /// The handle a rule's context holds: Facts are reached from it only by the context, which gets
 /// them back from the field (`@fieldParentPtr`); it carries nothing a rule can read.
 pub const Door = struct { mark: u8 = 0 };
-pub const Unknown = enum {
-    invalid_front_end,
-    unresolved,
-    missing_mapping,
-    computed_import,
-    comptime_dependent,
-    cycle,
-    budget,
-    unsupported,
-    absent,
-    generic,
-    zig_own,
-    erased_callee,
-    external,
-    /// Code no compiled root holds (`compiled`): a function no root's build reaches, or one only
-    /// another target's build compiles, so the compiler established nothing of it.
-    not_reached,
-
-    /// What an unknown means to a ban (`RuleContext.unknownAt`). `failure`: glint's own, on code
-    /// the run holds whole (a file it cannot parse, an import no mapping names, a reference it
-    /// does not resolve, a cycle, a budget spent, a construct it does not read): the run is
-    /// incomplete, by name. `outside`: outside every ban's language by its definition, as a
-    /// ban covers resolved callees and types: a value only an instantiation or the build decides
-    /// (`generic`, `comptime_dependent`, `zig_own`), a name computed as it compiles
-    /// (`computed_import`), code this build does not compile (`absent`), bytes a build step makes
-    /// (`external`), a function value a field, a parameter or a var holds (`erased_callee`), code
-    /// no compiled root holds (`not_reached`). Counted per rule, never a verdict.
-    pub fn meaning(self: Unknown) enum { failure, outside } {
-        return switch (self) {
-            .invalid_front_end, .unresolved, .missing_mapping, .cycle, .budget, .unsupported => .failure,
-            .generic, .comptime_dependent, .zig_own, .computed_import, .absent, .external, .erased_callee, .not_reached => .outside,
-        };
-    }
-};
-/// The declaration an expression names (`definition`, `reflected`, `origin`): one known, none
-/// (no reference at all: a literal, a call, a member its holder does not declare, a primitive),
-/// or unknown and why (a holder that does not resolve, a choice of holders, a computed name, a
-/// cycle). Unknown is never none: a rule reads it as undecided.
-pub const Named = union(enum) {
-    decl: Decl,
-    none,
-    unknown: Unknown,
-
-    pub fn of(found: ?Decl) Named {
-        return if (found) |decl| .{ .decl = decl } else .none;
-    }
-};
 pub const Value = union(enum) {
     unknown: Unknown,
     primitive: []const u8,
@@ -694,8 +622,7 @@ pub fn outside(self: *Facts) ResolveError!*const Outside {
     if (found.built) return found;
     found.built = true;
     found.project = self.project;
-    for (self.project.imports) |mapping| if (std.mem.eql(u8, mapping.spelling, Project.std_module)) try found.std_files.put(self.gpa, @backingInt(mapping.target), {});
-    try self.reach(&found.std_files, .standard);
+    found.std_files = try binding.stdFiles(self.gpa, self.project);
     return found;
 }
 pub const Outside = struct {
@@ -712,22 +639,8 @@ pub const Outside = struct {
     }
 };
 
-/// Grows `files` to every file their imports reach. std's reach follows every import of its
-/// own; a library's stops at std, builtin and root, which are not its files.
-fn reach(self: *Facts, files: *FileSet, from: enum { standard, library }) ResolveError!void {
-    var growing = true;
-    while (growing) {
-        growing = false;
-        for (self.project.imports) |mapping| {
-            if (!files.contains(@backingInt(mapping.from)) or files.contains(@backingInt(mapping.target))) continue;
-            if (from == .library and (std.mem.eql(u8, mapping.spelling, Project.std_module) or std.mem.eql(u8, mapping.spelling, "builtin") or std.mem.eql(u8, mapping.spelling, "root"))) continue;
-            try files.put(self.gpa, @backingInt(mapping.target), {});
-            growing = true;
-        }
-    }
-}
 /// Files by their ids' numbers.
-pub const FileSet = std.AutoHashMapUnmanaged(u32, void);
+pub const FileSet = binding.FileSet;
 
 /// The values each `break` that leaves `node` gives: a labeled block, a loop or a labeled
 /// `switch`, as `accesses.breakTarget` reads where a `break` goes (its label's, or with none the
@@ -7295,9 +7208,6 @@ fn definitionOfChoice(self: *Facts, parts: []const Value, name: []const u8) Reso
     };
 }
 
-/// The declarations a name or a member access names: one, or each a choice of holders may give.
-pub const Definitions = union(enum) { decls: []const Decl, unknown: Unknown };
-
 /// `definition`, a choice of holders read part by part: the declaration each part that holds the
 /// member names, every one of them. Empty where it names none (a primitive, a number's member).
 pub fn definitions(self: *Facts, file: Project.FileId, node: Ast.Node.Index) ResolveError!Definitions {
@@ -10725,7 +10635,7 @@ pub const accesses = struct {
         /// An `asm` operand or template.
         in_asm: Ast.Node.Index,
         /// What it does is not read here: never clears.
-        unknown: Facts.Unknown,
+        unknown: Unknown,
     };
 
     /// A type's or a declaration's part an expression is (`Use.typed`), and the node it is part of.
@@ -10953,7 +10863,7 @@ pub const accesses = struct {
     /// name, a call). An exit (`return`, `unreachable`, a `break` or `continue` elsewhere), a
     /// block with no label and an `if` with no `else` (each `void`) give none. Unknown where a
     /// form is not read here, never part of a list.
-    pub const Values = union(enum) { leaves: []const Ast.Node.Index, unknown: Facts.Unknown };
+    pub const Values = union(enum) { leaves: []const Ast.Node.Index, unknown: Unknown };
 
     pub fn valuesOf(facts: *Facts, file: Project.FileId, node: Ast.Node.Index) Error!Values {
         // Of the syntax alone: read once for the run.
@@ -11072,7 +10982,7 @@ pub const accesses = struct {
         steps: []const Step,
         /// The declaration the root names; none where the path starts at a value of its own (a
         /// call's result, a literal, `_`); unknown where a name there does not resolve.
-        root: Facts.Named,
+        root: Named,
     };
 
     /// The member read `node` is, as `pathOf` reads its step: `x.f`, `@field(x, "f")` with the
@@ -11157,7 +11067,7 @@ pub const accesses = struct {
                     continue;
                 }
                 try steps.append(facts.gpa, .{ .node = at, .kind = .root });
-                const root: Facts.Named = if (tree.nodeTag(at) == .identifier and discard(tree, at)) .none else switch (tree.nodeTag(at)) {
+                const root: Named = if (tree.nodeTag(at) == .identifier and discard(tree, at)) .none else switch (tree.nodeTag(at)) {
                     .identifier => try facts.definition(file, at),
                     else => .none,
                 };
@@ -11172,13 +11082,13 @@ pub const accesses = struct {
     /// Distinct roots, fields or constant indexes are no where no step crosses a pointer, which
     /// may reach any memory; a union's fields share theirs. What is not shown either way is
     /// unknown, never read by its spelling.
-    pub fn samePlace(facts: *Facts, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Facts.Is {
+    pub fn samePlace(facts: *Facts, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Is {
         const left = try pathOf(facts, file, a);
         const right = try pathOf(facts, file, b);
         var crosses = false;
         for (left.steps) |step| crosses = crosses or step.crosses;
         for (right.steps) |step| crosses = crosses or step.crosses;
-        const differ: Facts.Is = if (crosses) .{ .unknown = .unsupported } else .no;
+        const differ: Is = if (crosses) .{ .unknown = .unsupported } else .no;
         const left_root = switch (left.root) {
             .decl => |d| d,
             .none => return .{ .unknown = .unsupported },
@@ -11191,7 +11101,7 @@ pub const accesses = struct {
         };
         if (!std.meta.eql(left_root, right_root)) return differ;
         if (left.steps.len != right.steps.len) return differ;
-        var verdict: Facts.Is = .yes;
+        var verdict: Is = .yes;
         // From the root out: the step below each is the same place.
         var k = left.steps.len - 1;
         while (k > 0) {
@@ -11238,7 +11148,7 @@ pub const accesses = struct {
 
     /// Whether two indexes are one value: two integer literals' values, or one parameter or
     /// constant named by both; unknown otherwise.
-    fn sameIndex(facts: *Facts, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Facts.Is {
+    fn sameIndex(facts: *Facts, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Is {
         const tree = &facts.project.at(file).file.tree;
         const x = Facts.ungrouped(tree, a);
         const y = Facts.ungrouped(tree, b);
@@ -11273,9 +11183,9 @@ pub const accesses = struct {
 
     pub const Place = union(enum) {
         /// A variable, a parameter or a capture.
-        declaration: Facts.Decl,
+        declaration: Decl,
         /// A container's field, in every value of the container.
-        field: Facts.Decl,
+        field: Decl,
     };
 
     pub const Kind = enum {
@@ -11340,7 +11250,7 @@ pub const accesses = struct {
 
     /// What an update stores: the place's value combined with the site's by one operation, or
     /// one that does not resolve (an `@atomicRmw` operation it does not name).
-    pub const Update = union(enum) { op: Operator, unknown: Facts.Unknown };
+    pub const Update = union(enum) { op: Operator, unknown: Unknown };
     pub const Operator = struct {
         op: enum { add, sub, mul, div, mod, shl, shr, bit_and, bit_or, bit_xor, nand, exchange, max, min },
         /// What an integer past its type's range does: is illegal (`+=`), wraps (`+%=`, an
@@ -11565,7 +11475,7 @@ pub const accesses = struct {
     };
 
     /// Whether a declaration lives outside any function: in a file's or a container's scope.
-    pub fn global(facts: *Facts, decl: Facts.Decl) bool {
+    pub fn global(facts: *Facts, decl: Decl) bool {
         const model = &facts.project.at(decl.file).model;
         const record = model.declarations[@backingInt(decl.index)];
         return switch (model.scopes[@backingInt(record.scope)].kind) {
@@ -11586,7 +11496,7 @@ pub const accesses = struct {
     /// or with the pointer itself handed on, stored, returned, ranged over or its address taken.
     /// A value read out of the memory (`b[i]`, `p.f` copied, `b.len`) writes nothing, nor the
     /// parameter compared or tested.
-    pub fn writtenThrough(facts: *Facts, param: Facts.Decl) Error!bool {
+    pub fn writtenThrough(facts: *Facts, param: Decl) Error!bool {
         const tree = &facts.project.at(param.file).file.tree;
         const model = &facts.project.at(param.file).model;
         for (tree.nodes.items(.tag), 0..) |tag, i| {
@@ -11663,7 +11573,7 @@ pub const accesses = struct {
     /// destructure's target, its address or a part's (but dropped, `_ = &x`), a slice of its own
     /// memory, a method called on it or a part of it, a capture by pointer of it, an `asm`
     /// operand, a use not read.
-    pub fn givenByName(facts: *Facts, decl: Facts.Decl) Error!?[]const Facts.Key {
+    pub fn givenByName(facts: *Facts, decl: Decl) Error!?[]const Facts.Key {
         const kept_by = try facts.memo(GivenByName);
         if (kept_by.found.get(decl)) |kept| return kept;
         const found = try storedFrom(facts, decl);
@@ -11673,7 +11583,7 @@ pub const accesses = struct {
     }
 
     const GivenByName = struct {
-        found: std.AutoHashMapUnmanaged(Facts.Decl, ?[]const Facts.Key) = .empty,
+        found: std.AutoHashMapUnmanaged(Decl, ?[]const Facts.Key) = .empty,
         /// Each file's mentions by the declaration they name, built once.
         mentions: std.AutoHashMapUnmanaged(Project.FileId, std.AutoHashMapUnmanaged(Model.Declaration.Id, std.ArrayList(Ast.Node.Index))) = .empty,
     };
@@ -11693,7 +11603,7 @@ pub const accesses = struct {
         return entry.value_ptr;
     }
 
-    fn storedFrom(facts: *Facts, decl: Facts.Decl) Error!?[]const Facts.Key {
+    fn storedFrom(facts: *Facts, decl: Decl) Error!?[]const Facts.Key {
         const tree = &facts.project.at(decl.file).file.tree;
         const model = &facts.project.at(decl.file).model;
         var out: std.ArrayList(Facts.Key) = .empty;
@@ -11924,7 +11834,7 @@ pub const accesses = struct {
             .known => |each| each,
             .unknown => return null,
         };
-        const functions: []const Facts.Decl = switch (call.callee) {
+        const functions: []const Decl = switch (call.callee) {
             .function => |function| &.{function},
             .choice => |each| each,
             .any => return null,
@@ -12194,7 +12104,7 @@ pub const accesses = struct {
     }
 
     /// The parameter each of `functions` is a view of, where it is the same one.
-    fn sameView(facts: *Facts, functions: []const Facts.Decl) Error!?usize {
+    fn sameView(facts: *Facts, functions: []const Decl) Error!?usize {
         var position: ?usize = null;
         for (functions) |function| {
             const here = try facts.viewOf(function) orelse return null;
@@ -12463,7 +12373,7 @@ pub const accesses = struct {
         }
 
         /// The declaration a declaring node makes: a variable's, a field's.
-        fn declared(w: *const Walk, node: Ast.Node.Index) ?Facts.Decl {
+        fn declared(w: *const Walk, node: Ast.Node.Index) ?Decl {
             return .{ .file = w.file, .index = w.declarations.get(node) orelse return null };
         }
 
@@ -12893,7 +12803,7 @@ pub const accesses = struct {
                 .known => |each| each,
                 .unknown => return,
             };
-            const functions: []const Facts.Decl = switch (made.callee) {
+            const functions: []const Decl = switch (made.callee) {
                 .function => |*one| one[0..1],
                 .choice => |each| each,
                 .any => return,
@@ -13162,11 +13072,11 @@ pub const accesses = struct {
 /// calls, and reads `any` as undecided, never as a call of none.
 pub const calls = struct {
     pub const Callee = union(enum) {
-        function: Facts.Decl,
+        function: Decl,
         /// One of these, each known: a function pointer's every store, a mutable local's.
-        choice: []const Facts.Decl,
+        choice: []const Decl,
         /// It may call any function: why its callee is not known.
-        any: Facts.Unknown,
+        any: Unknown,
     };
 
     /// Whether a call binds a value as its callee's first parameter.
@@ -13176,7 +13086,7 @@ pub const calls = struct {
         /// `x` of `x.f(a)`, bound as the first parameter.
         bound: Ast.Node.Index,
         /// It may bind one or not: why the holder or its member is not known.
-        unknown: Facts.Unknown,
+        unknown: Unknown,
     };
 
     /// What a call passes.
@@ -13185,7 +13095,7 @@ pub const calls = struct {
         known: []const Ast.Node.Index,
         /// Why which argument a parameter takes is not known: a receiver that may bind or not,
         /// `@call` given no tuple literal.
-        unknown: Facts.Unknown,
+        unknown: Unknown,
     };
 
     pub const Call = struct {
@@ -13360,7 +13270,7 @@ pub const calls = struct {
 
     /// Whether a member is a method: a function, or a constant whose value is one or a choice of
     /// them only (aegis's `pub const deinit = if (with_io) deinitIo else deinitPlain`).
-    fn method(facts: *Facts, decl: Facts.Decl) Error!bool {
+    fn method(facts: *Facts, decl: Decl) Error!bool {
         switch (facts.project.at(decl.file).model.declarations[@backingInt(decl.index)].kind) {
             .function => return true,
             .variable => {},
@@ -13417,7 +13327,7 @@ pub const calls = struct {
     /// The declaration `x.name` or `@field(x, "name")` names; under `env`, the member so named
     /// of the container `holder`, the value of `x` there, is (`ctx.hash` of the context an
     /// instantiation is given), where it is one.
-    fn memberNamed(facts: *Facts, env: ?*const Facts.Env, file: Project.FileId, node: Ast.Node.Index, holder: Facts.Value) Error!Facts.Named {
+    fn memberNamed(facts: *Facts, env: ?*const Facts.Env, file: Project.FileId, node: Ast.Node.Index, holder: Facts.Value) Error!Named {
         const tree = &facts.project.at(file).file.tree;
         if (env != null and tree.nodeTag(node) == .field_access) {
             const container: ?Facts.Container = switch (holder) {
@@ -13449,7 +13359,7 @@ pub const calls = struct {
     /// any where it names a function's type alone or does not resolve.
     fn calleeOf(facts: *Facts, env: ?*const Facts.Env, file: Project.FileId, node: Ast.Node.Index) Error!Callee {
         // Most calls call one function: the list goes with the answer, kept only for a choice.
-        var found: std.ArrayList(Facts.Decl) = .empty;
+        var found: std.ArrayList(Decl) = .empty;
         defer found.deinit(std.heap.smp_allocator);
         // A cast that keeps an address calls what it points at (`@as(*const fn () void, &f)()`).
         const callee = try facts.throughCasts(file, node);
@@ -13466,7 +13376,7 @@ pub const calls = struct {
             found.clearRetainingCapacity();
             if (why == .unresolved and try storedCallees(facts, file, callee, &found, 0)) return switch (found.items.len) {
                 1 => .{ .function = found.items[0] },
-                else => .{ .choice = try facts.gpa.dupe(Facts.Decl, found.items) },
+                else => .{ .choice = try facts.gpa.dupe(Decl, found.items) },
             };
             if (why == .unresolved and try erasedCallee(facts, file, callee, 0)) return .{ .any = .erased_callee };
             return .{ .any = why };
@@ -13475,7 +13385,7 @@ pub const calls = struct {
             // No source gives it a function: nothing it calls is known.
             0 => .{ .any = .unresolved },
             1 => .{ .function = found.items[0] },
-            else => .{ .choice = try facts.gpa.dupe(Facts.Decl, found.items) },
+            else => .{ .choice = try facts.gpa.dupe(Decl, found.items) },
         };
     }
 
@@ -13528,7 +13438,7 @@ pub const calls = struct {
     /// literal or a call given one (`.initComptime(.{ .{ "text", text }, ... })`). What the
     /// literal names, read part by part, and what the call itself is given, are the functions
     /// the call can give: a `const` holds nothing its initializer does not give it.
-    fn storedCallees(facts: *Facts, file: Project.FileId, node: Ast.Node.Index, found: *std.ArrayList(Facts.Decl), depth: usize) Error!bool {
+    fn storedCallees(facts: *Facts, file: Project.FileId, node: Ast.Node.Index, found: *std.ArrayList(Decl), depth: usize) Error!bool {
         if (depth == 16) return false;
         const tree = &facts.project.at(file).file.tree;
         var callee = node;
@@ -13560,7 +13470,7 @@ pub const calls = struct {
 
     /// Whether a call is to a function each of whose own `return`s names functions (`return
     /// &a;`), the functions added to `found`: those are the ones its result can be.
-    fn returnedCallees(facts: *Facts, file: Project.FileId, call: Ast.full.Call, found: *std.ArrayList(Facts.Decl)) Error!bool {
+    fn returnedCallees(facts: *Facts, file: Project.FileId, call: Ast.full.Call, found: *std.ArrayList(Decl)) Error!bool {
         const decl = switch (try facts.resolve(file, call.ast.fn_expr)) {
             .function => |decl| decl,
             else => return false,
@@ -13594,7 +13504,7 @@ pub const calls = struct {
 
     /// The functions a stored value names: itself, what it points at, a literal's parts.
     /// How many it names, each added once to `found`.
-    fn heldFunctions(facts: *Facts, value: Facts.Value, found: *std.ArrayList(Facts.Decl), depth: usize) Error!usize {
+    fn heldFunctions(facts: *Facts, value: Facts.Value, found: *std.ArrayList(Decl), depth: usize) Error!usize {
         if (depth == 8) return 0;
         switch (value) {
             .function => |decl| {
@@ -13660,7 +13570,7 @@ pub const calls = struct {
     }
 
     /// Adds each function `value` names to `found`; why not, where it may be any.
-    fn functionsIn(value: Facts.Value, found: *std.ArrayList(Facts.Decl)) Error!?Facts.Unknown {
+    fn functionsIn(value: Facts.Value, found: *std.ArrayList(Decl)) Error!?Unknown {
         switch (value) {
             .function => |decl| try add(found, decl),
             .pointer => |inner| return functionsIn(inner.child.*, found),
@@ -13676,7 +13586,7 @@ pub const calls = struct {
         return null;
     }
 
-    fn add(found: *std.ArrayList(Facts.Decl), one: Facts.Decl) Error!void {
+    fn add(found: *std.ArrayList(Decl), one: Decl) Error!void {
         for (found.items) |seen| if (std.meta.eql(seen, one)) return;
         try found.append(std.heap.smp_allocator, one);
     }

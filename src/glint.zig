@@ -26,6 +26,7 @@ pub const suppression_keyword = @import("Suppression.zig").keyword;
 test {
     _ = @import("File.zig");
     _ = @import("Model.zig");
+    _ = @import("binding.zig");
     _ = Project;
     _ = Completion;
     _ = Constructs;
@@ -68,9 +69,9 @@ pub const FileConfig = @import("Runner.zig").FileConfig;
 pub const parseRule = @import("Rule.zig").parseConfigured;
 
 /// Immutable declaration identity and conservative value shape exposed to project rules.
-pub const Symbol = @import("Facts.zig").Decl;
+pub const Symbol = @import("binding.zig").Decl;
 pub const Value = @import("Facts.zig").Value;
-pub const Unknown = @import("Facts.zig").Unknown;
+pub const Unknown = @import("binding.zig").Unknown;
 pub const Declaration = @import("Model.zig").Declaration;
 pub const Scope = @import("Model.zig").Scope;
 pub const Reference = @import("Model.zig").Reference;

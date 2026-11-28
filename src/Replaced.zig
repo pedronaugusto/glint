@@ -7,6 +7,7 @@
 //! it cannot resolve where the reference spells a target's name; a hygiene rule reports only
 //! what it resolves.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
@@ -68,7 +69,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
                 .target = .{ .declaration = declName(c.project, decl), .production = true },
                 .index = i,
                 .name = declName(c.project, decl),
-                .decls = try c.allocator.dupe(Facts.Decl, &.{decl}),
+                .decls = try c.allocator.dupe(binding.Decl, &.{decl}),
                 .symbol = null,
             }),
             .symbol => |symbol| try governed.append(c.allocator, .{ .target = .{ .declaration = symbol, .production = true }, .index = i, .name = symbol, .decls = &.{}, .symbol = symbol }),
@@ -158,7 +159,7 @@ fn answerArgument(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error
     var buffer: [1]Ast.Node.Index = undefined;
     const call = tree.fullCall(&buffer, parent) orelse return false;
     if (std.mem.findScalar(Ast.Node.Index, call.ast.params, at) == null) return false;
-    const callees: []const Facts.Decl = switch ((try c.callAt(c.file, parent) orelse return false).callee) {
+    const callees: []const binding.Decl = switch ((try c.callAt(c.file, parent) orelse return false).callee) {
         .function => |one| &.{one},
         .choice => |each| each,
         .any => return false,
@@ -168,7 +169,7 @@ fn answerArgument(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error
 }
 
 /// Whether `decl` is one of `entry`'s answers.
-fn isAnswer(entry: Entry, decl: Facts.Decl) bool {
+fn isAnswer(entry: Entry, decl: binding.Decl) bool {
     for (entry.replacement.with) |answer| for (answer.declarations()) |each| {
         if (std.meta.eql(each, decl)) return true;
     };
@@ -256,7 +257,7 @@ fn atComptime(c: *Context, node: Ast.Node.Index) bool {
 }
 
 /// The function, or else the container-level declaration, that holds `node`.
-fn holderOf(c: *Context, node: Ast.Node.Index) ?Facts.Decl {
+fn holderOf(c: *Context, node: Ast.Node.Index) ?binding.Decl {
     if (c.functionHolding(c.file, node)) |function| return function;
     const model = &c.project.at(c.file).model;
     var at: ?Ast.Node.Index = node;
@@ -333,7 +334,7 @@ fn inStruct(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
 /// Whether a field's type `value` holds `target`'s type by value: it, or an optional, array or
 /// error union of it, through any number of them (`[2]?std.Io.File`). Unknown where the type, or
 /// what it holds by value, is.
-fn heldBy(c: *Context, value: Facts.Value, target: Facts.Decl) Context.Error!Facts.Is {
+fn heldBy(c: *Context, value: Facts.Value, target: binding.Decl) Context.Error!binding.Is {
     const made = try c.declaration(target);
     const want = switch (made) {
         .container, .instance => |container| container,
@@ -445,7 +446,7 @@ fn wholeLine(tree: *const Ast, node: Ast.Node.Index) Report.Edit {
 /// the import the fix adds where the file makes none.
 const Spelled = struct { path: []const u8, import: ?Report.Edit };
 
-fn answerSpelling(c: *Context, entry: Entry, answer: Facts.Decl) Context.Error!?Spelled {
+fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error!?Spelled {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     const root = c.rootOf(c.file);
@@ -511,11 +512,11 @@ fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Facts.
 
 /// The public path from `container` to `answer`, through public declarations whose value is a
 /// container, at most three deep: `assert.invariant`.
-fn pathTo(c: *Context, container: Facts.Container, answer: Facts.Decl, depth: u8) Context.Error!?[]const u8 {
+fn pathTo(c: *Context, container: Facts.Container, answer: binding.Decl, depth: u8) Context.Error!?[]const u8 {
     const model = &c.project.at(container.file).model;
     for (model.declarations, 0..) |record, i| {
         if (record.scope != container.scope or !record.public) continue;
-        const decl: Facts.Decl = .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) };
+        const decl: binding.Decl = .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) };
         if (std.meta.eql(decl, answer)) return record.name;
     }
     if (depth == 2) return null;
@@ -605,7 +606,7 @@ fn messageArgument(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.
     return .{ .start = end, .end = end, .text = try c.allocator.print(", \"{s}\"", .{text.items}) };
 }
 
-fn declName(project: *const Project, decl: Facts.Decl) []const u8 {
+fn declName(project: *const Project, decl: binding.Decl) []const u8 {
     return project.at(decl.file).model.declarations[@backingInt(decl.index)].name;
 }
 
@@ -623,10 +624,10 @@ pub fn debugPrints(c: *Context) Context.Error!void {
 
 /// Each declaration a package names in place of std's `debug.assert`: every `.with` of an entry,
 /// under any rule, whose target is it. Assertion metrics count calls of them (Metrics.zig).
-pub fn assertions(c: *Context) Context.Error![]const Facts.Decl {
+pub fn assertions(c: *Context) Context.Error![]const binding.Decl {
     _ = try entries(c, "");
     const all = try c.memo(Entries);
-    var found: std.ArrayList(Facts.Decl) = .empty;
+    var found: std.ArrayList(binding.Decl) = .empty;
     for (all.all.items) |entry| {
         const replaced = for (entry.replacement.declarations()) |decl| {
             if (try Governed.isStd(c, decl, "debug.assert") == .yes) break true;

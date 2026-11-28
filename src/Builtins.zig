@@ -1,5 +1,6 @@
 //! Built-in code rules use the public rule context, like project-owned rules.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Facts = @import("Facts.zig");
 const rules = @import("Rule.zig");
 const Model = @import("Model.zig");
@@ -543,7 +544,7 @@ fn encloses(model: *const Model, outer: Model.Scope.Id, inner: Model.Scope.Id) b
     return false;
 }
 
-fn deprecated(self: *const Context, definition: Facts.Decl) bool {
+fn deprecated(self: *const Context, definition: binding.Decl) bool {
     const tree = &self.project.at(definition.file).file.tree;
     const decl = self.project.at(definition.file).model.declarations[@backingInt(definition.index)];
     var token = tree.firstToken(decl.node);

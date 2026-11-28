@@ -17,6 +17,7 @@
 //! is read, and only that certain shape: straight, or through a const local it initializes and the
 //! const locals that alias it; a var or a call's argument takes the value out of the reading.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
@@ -70,12 +71,12 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     var fields: std.ArrayList(Governed.Governed) = .empty;
     var types: std.ArrayList(Facts.Container) = .empty;
     for (all, 0..) |entry, i| {
-        try types.appendSlice(c.allocator, entry.governance.containers);
+        for (entry.governance.containers) |one| try types.append(c.allocator, .{ .file = one.file, .scope = one.scope });
         for (entry.governance.internal) |decl| try fields.append(c.allocator, .{
             .target = .{ .declaration = declName(c.project, decl), .production = true },
             .index = i,
             .name = declName(c.project, decl),
-            .decls = try c.allocator.dupe(Facts.Decl, &.{decl}),
+            .decls = try c.allocator.dupe(binding.Decl, &.{decl}),
             .symbol = null,
         });
     }
@@ -171,7 +172,7 @@ fn among(names: []const []const u8, name: []const u8) bool {
 
 /// The governed type a cast's operand or result is, or a reflective builtin reads: found, none,
 /// or unknown where what it reads is unknown and none it reads is governed.
-const In = union(enum) { found: Facts.Container, none, unknown: Facts.Unknown };
+const In = union(enum) { found: Facts.Container, none, unknown: binding.Unknown };
 fn governedIn(c: *Context, node: Ast.Node.Index, name: []const u8, cast: bool, types: []const Facts.Container) Context.Error!In {
     const tree = &c.project.at(c.file).file.tree;
     var buffer: [2]Ast.Node.Index = undefined;
@@ -180,7 +181,7 @@ fn governedIn(c: *Context, node: Ast.Node.Index, name: []const u8, cast: bool, t
     // `@fieldParentPtr`'s holder is the type its result points at; every other one reads its
     // first operand (`@field(h, n)`, `@typeInfo(T)`, `@offsetOf(T, n)`), a cast its last.
     const operand = if (std.mem.eql(u8, name, "@fieldParentPtr")) null else if (cast) innermost(tree, args[args.len - 1]) else args[0];
-    var unknown: ?Facts.Unknown = null;
+    var unknown: ?binding.Unknown = null;
     if (operand) |each| {
         const value = try c.resolveIn(c.file, each);
         if (madeType(value, types)) |found| return .{ .found = found };
@@ -391,12 +392,12 @@ fn ofContainer(all: []const Entry, container: Facts.Container) ?Entry {
 }
 
 /// The entry `exit` is an exit of.
-fn ofExit(all: []const Entry, exit: Facts.Decl) ?Entry {
+fn ofExit(all: []const Entry, exit: binding.Decl) ?Entry {
     for (all) |each| for (each.governance.exits) |one| if (std.meta.eql(one, exit)) return each;
     return null;
 }
 
-fn declName(project: *const Project, decl: Facts.Decl) []const u8 {
+fn declName(project: *const Project, decl: binding.Decl) []const u8 {
     return project.at(decl.file).model.declarations[@backingInt(decl.index)].name;
 }
 

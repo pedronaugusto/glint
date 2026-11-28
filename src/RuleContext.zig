@@ -1,5 +1,6 @@
 //! Shared contract used by built-in and compiled project rules.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Project = @import("Project.zig");
 const Ast = std.zig.Ast;
 const Facts = @import("Facts.zig");
@@ -58,11 +59,11 @@ pub const Sink = struct {
     /// a suppression: a rule that leaves a finding to another (D001's container for what it
     /// holds) leaves it only where that one is reported. A sink that suppresses nothing says no.
     suppresses: *const fn (*Sink, rules.Rule, u32) bool = suppressesNothing,
-    /// A site of the rule at the offset that is outside its language (`Facts.Unknown.meaning`):
+    /// A site of the rule at the offset that is outside its language (`binding.Unknown.meaning`):
     /// counted per rule, never a finding. A sink that counts nothing drops it.
     outside: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
     /// A site of the rule at the offset in code no compiled root holds
-    /// (`Facts.Unknown.not_reached`): counted per rule apart from `outside`, never a finding.
+    /// (`binding.Unknown.not_reached`): counted per rule apart from `outside`, never a finding.
     /// A sink that counts nothing drops it.
     not_reached: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
 
@@ -78,7 +79,7 @@ pub fn source(self: *const RuleContext) Project.QueryError!Project.Handle {
     return self.project.handle(self.file);
 }
 /// Same-run declaration/type resolver. Unknown values carry their missing fact. With compiled
-/// roots, a site in code none of them holds is not reached (`Facts.Unknown.not_reached`): the
+/// roots, a site in code none of them holds is not reached (`binding.Unknown.not_reached`): the
 /// compiler established nothing there, and the source does not stand in for it. A syntactic
 /// rule asks no such question, so it reads every file, reached or not.
 pub fn resolve(self: *RuleContext, node: Project.NodeId) Error!Facts.Value {
@@ -113,18 +114,18 @@ fn reached(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index)
 // Facts does, its site having been asked first.
 
 /// The declaration a name or member access at `node` refers to (`Facts.definition`).
-pub fn definition(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.Named {
+pub fn definition(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!binding.Named {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
     return self.facts().definition(file, node);
 }
 /// The declaration a reflective builtin at `node` names (`Facts.reflected`).
-pub fn reflected(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.Named {
+pub fn reflected(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!binding.Named {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
     return self.facts().reflected(file, node);
 }
 /// The declarations a literal's `name` may be, by the type its place gives it
 /// (`Facts.literalDeclarations`).
-pub fn literalDeclarations(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!Facts.Definitions {
+pub fn literalDeclarations(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!binding.Definitions {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
     return self.facts().literalDeclarations(file, node, name);
 }
@@ -164,31 +165,31 @@ pub fn comptimeParameter(self: *const RuleContext, file: Project.FileId, node: A
     return self.facts().comptimeParameter(file, node);
 }
 /// The function whose body holds `node` (`Facts.functionHolding`).
-pub fn functionHolding(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) ?Facts.Decl {
+pub fn functionHolding(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) ?binding.Decl {
     return self.facts().functionHolding(file, node);
 }
 /// The value a declaration gives (`Facts.declaration`).
-pub fn declaration(self: *const RuleContext, decl: Facts.Decl) Error!Facts.Value {
+pub fn declaration(self: *const RuleContext, decl: binding.Decl) Error!Facts.Value {
     return self.facts().declaration(decl);
 }
 /// The declaration an alias chain from `decl` ends at (`Facts.origin`).
-pub fn origin(self: *const RuleContext, decl: Facts.Decl) Error!Facts.Named {
+pub fn origin(self: *const RuleContext, decl: binding.Decl) Error!binding.Named {
     return self.facts().origin(decl);
 }
 /// Every declaration an alias chain from `decl` may end at (`Facts.origins`).
-pub fn origins(self: *const RuleContext, decl: Facts.Decl) Error!Facts.Definitions {
+pub fn origins(self: *const RuleContext, decl: binding.Decl) Error!binding.Definitions {
     return self.facts().origins(decl);
 }
 /// The value a function returns, as a template of its result (`Facts.template`).
-pub fn template(self: *const RuleContext, decl: Facts.Decl) Error!?Facts.Value {
+pub fn template(self: *const RuleContext, decl: binding.Decl) Error!?Facts.Value {
     return self.facts().template(decl);
 }
 /// The expressions a function returns (`Facts.returnedValues`).
-pub fn returnedValues(self: *const RuleContext, function: Facts.Decl) Error!?[]const Ast.Node.Index {
+pub fn returnedValues(self: *const RuleContext, function: binding.Decl) Error!?[]const Ast.Node.Index {
     return self.facts().returnedValues(function);
 }
 /// The member `name` of a container (`Facts.member`).
-pub fn member(self: *const RuleContext, container: Facts.Container, name: []const u8) ?Facts.Decl {
+pub fn member(self: *const RuleContext, container: Facts.Container, name: []const u8) ?binding.Decl {
     return self.facts().member(container, name);
 }
 /// A file's root container (`Facts.rootOf`).
@@ -245,18 +246,19 @@ pub fn pathOf(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Ind
     return Facts.accesses.pathOf(self.facts(), file, node);
 }
 /// Whether two expressions are the same place (`Facts.accesses.samePlace`).
-pub fn samePlace(self: *const RuleContext, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Facts.Is {
+pub fn samePlace(self: *const RuleContext, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!binding.Is {
     return Facts.accesses.samePlace(self.facts(), file, a, b);
 }
 /// The rules a package root declares (`PackageRules.of`).
 pub fn packageRules(self: *const RuleContext, root: Project.FileId) Error!*const PackageRules.Rules {
-    return PackageRules.of(self.facts(), root);
+    const run = self.facts();
+    return PackageRules.of(run.gpa, self.project, try run.memo(PackageRules.Memo), root);
 }
 /// Whether `decl`'s parameters, past the first `skip` (a method's receiver), can take the
 /// arguments of `call` (written in the checked file), by what Zig allows: as many, none a
 /// literal where a struct is taken, and none a type where a value of a struct, a pointer or a
 /// number is taken (a type goes only to a `type` or `anytype` parameter).
-pub fn accepts(self: *RuleContext, decl: Facts.Decl, call: Ast.full.Call, skip: usize) Error!bool {
+pub fn accepts(self: *RuleContext, decl: binding.Decl, call: Ast.full.Call, skip: usize) Error!bool {
     const target = &self.project.at(decl.file).file.tree;
     const tree = &self.project.at(self.file).file.tree;
     var buffer: [1]Ast.Node.Index = undefined;
@@ -396,10 +398,10 @@ pub fn refuse(self: *RuleContext, why: []const u8) Error!void {
 /// A ban's site where a fact it reads is unknown (`why`), never a pass and never a finding. Where
 /// the unknown is glint's own failure the run is incomplete: a run error names the rule, the
 /// place and the reason, so the gate fails by name. Where it is outside the ban's language (a
-/// generic position, `Facts.Unknown.meaning`) the site is counted for the rule in the report, and
+/// generic position, `binding.Unknown.meaning`) the site is counted for the rule in the report, and
 /// a site in code no compiled root holds is counted apart, as not reached. Hygiene stays silent
 /// on an unknown and never calls this.
-pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, why: Facts.Unknown) Error!void {
+pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, why: binding.Unknown) Error!void {
     const tree = try self.project.syntax(try self.source());
     if (token >= tree.tokens.len) return error.InvalidHandle;
     const start = tree.tokenStart(token);
@@ -444,11 +446,11 @@ pub fn spanOf(self: *const RuleContext, file: Project.FileId, token: std.zig.Ast
     const line = held.line(named.start);
     return .{ .file = file, .start = named.start, .end = named.end, .line = line + 1, .column = held.column(named.start) };
 }
-pub fn atDefinition(self: *RuleContext, rule: rules.Rule, token: std.zig.Ast.TokenIndex, message: []const u8, target: Facts.Decl) Error!void {
+pub fn atDefinition(self: *RuleContext, rule: rules.Rule, token: std.zig.Ast.TokenIndex, message: []const u8, target: binding.Decl) Error!void {
     return self.atDefinitionFixed(rule, token, message, target, &.{});
 }
 /// A site at `token` naming `target`, with its deterministic fix.
-pub fn atDefinitionFixed(self: *RuleContext, rule: rules.Rule, token: std.zig.Ast.TokenIndex, message: []const u8, target: Facts.Decl, fix: []const Report.Edit) Error!void {
+pub fn atDefinitionFixed(self: *RuleContext, rule: rules.Rule, token: std.zig.Ast.TokenIndex, message: []const u8, target: binding.Decl, fix: []const Report.Edit) Error!void {
     const named = self.project.at(target.file).model.declarations[@backingInt(target.index)].token;
     const related = [_]Report.Span{self.spanOf(target.file, named)};
     const site_tree = try self.project.syntax(try self.source());

@@ -13,6 +13,7 @@
 //! receiver whose value is unknown, or past the eight calls, is silent. Test code is read too: a
 //! test's child program writes its streams as any other.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Project = @import("Project.zig");
@@ -52,7 +53,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const Stream = union(enum) { stdout, stderr, none, unknown: Facts.Unknown };
+const Stream = union(enum) { stdout, stderr, none, unknown: binding.Unknown };
 
 /// The standard stream the value at `node`, in `file`, may be: one where any of its values may
 /// be (a stream is what is reported), none where none is, unknown where one is unknown and none
@@ -95,7 +96,7 @@ fn callStream(c: *Context, file: Project.FileId, at: Ast.Node.Index, depth: u8) 
         .unknown => |why| found = .{ .unknown = why },
     };
     const call = (try c.callAt(file, at)) orelse return found;
-    const callees: []const Facts.Decl = switch (call.callee) {
+    const callees: []const binding.Decl = switch (call.callee) {
         .function => |function| &.{function},
         .choice => |each| each,
         // Already unknown above, or a call std's two cannot be: what it may call is not read.
@@ -126,7 +127,7 @@ fn mayCallStdIn(c: *Context, file: Project.FileId, at: Ast.Node.Index, path: []c
         .none => return .no,
         .unknown => |why| return .{ .unknown = why },
     };
-    const callees: []const Facts.Decl = switch (call.callee) {
+    const callees: []const binding.Decl = switch (call.callee) {
         .function => |function| &.{function},
         .choice => |each| each,
         .any => |why| return .{ .unknown = why },

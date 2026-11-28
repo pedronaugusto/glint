@@ -1,6 +1,7 @@
 //! The construct matrix of `Facts.calls`: each way a program calls a function, the callee each
 //! call is read to call, and where it cannot be known, `any`, never none.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Facts = @import("Facts.zig");
 const Project = @import("Project.zig");
 const calls = Facts.calls;
@@ -83,7 +84,7 @@ const rows = [_]Row{
     .{ .name = "a decl literal, its place a generic's parameter, which gives it no type", .source = typed ++ "fn put(t: anytype) void {\n    _ = t;\n}\nfn w() void {\n    put(.init(1));\n}\n", .expected = &.{ "15 any comptime_dependent 1", "15 put 1" } },
 };
 
-fn name(project: *const Project, decl: Facts.Decl) []const u8 {
+fn name(project: *const Project, decl: binding.Decl) []const u8 {
     return project.at(decl.file).model.declarations[@backingInt(decl.index)].name;
 }
 

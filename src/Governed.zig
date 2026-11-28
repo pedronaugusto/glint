@@ -7,6 +7,7 @@
 //! the caller's to judge, never passed. P006 reads a project's policy through it; the aegis pack's danger
 //! rules read the std declarations their predicates name.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const Facts = @import("Facts.zig");
 const Model = @import("Model.zig");
@@ -31,7 +32,7 @@ pub const Governed = struct {
     index: usize,
     /// The last name of its path, or its symbol: what every reference to it spells.
     name: []const u8,
-    decls: []const Facts.Decl,
+    decls: []const binding.Decl,
     symbol: ?[]const u8,
 };
 
@@ -41,7 +42,7 @@ pub const Site = struct {
     node: Ast.Node.Index,
     /// The target's index in what the caller gave.
     index: usize,
-    decl: Facts.Decl,
+    decl: binding.Decl,
     /// Reached through an alias the program declares: the alias is a site where it is made.
     through_alias: bool,
     /// The alias is a container's declaration, evaluated as the program compiles: it is no
@@ -90,9 +91,9 @@ pub fn resolve(self: *Context, rule: Rule, targets: []const Target, indexes: []c
 /// What `declarations` finds: the declarations, none (no root imports the module, or the path
 /// names nothing), or unknown (the fact budget ran out on the walk, which may have missed one).
 pub const Declared = union(enum) {
-    decls: []const Facts.Decl,
+    decls: []const binding.Decl,
     none,
-    unknown: Facts.Unknown,
+    unknown: binding.Unknown,
 };
 
 /// The declarations `path` names from module `source`, without reporting. For facts that
@@ -145,7 +146,7 @@ fn moduleRoots(self: *Context, source: []const u8) Context.Error![]const Project
 }
 
 /// A reference spelling a governed name that does not resolve, and why.
-pub const Unread = struct { node: Ast.Node.Index, why: Facts.Unknown };
+pub const Unread = struct { node: Ast.Node.Index, why: binding.Unknown };
 
 /// Every reference in the checked file that reaches a governed declaration, into `out`; a
 /// reference spelling a governed name that does not resolve (a member access, a decl literal, a
@@ -231,7 +232,7 @@ pub fn sitesLeaving(self: *Context, governed: []const Governed, out: *std.ArrayL
 }
 
 /// A reference that does not resolve, for the caller to judge.
-fn leave(self: *Context, unread: *std.ArrayList(Unread), node: Ast.Node.Index, why: Facts.Unknown) Context.Error!void {
+fn leave(self: *Context, unread: *std.ArrayList(Unread), node: Ast.Node.Index, why: binding.Unknown) Context.Error!void {
     return unread.append(self.allocator, .{ .node = node, .why = why });
 }
 
@@ -244,7 +245,7 @@ fn literalSite(self: *Context, governed: []const Governed, renamed: []const []co
         .unknown => |why| try leave(self, unread, value, why),
         // One per part of a place a build picks, each with its origin: one site at most.
         .decls => |found| {
-            var pairs: std.ArrayList(Facts.Decl) = .empty;
+            var pairs: std.ArrayList(binding.Decl) = .empty;
             for (found) |decl| switch (try paired(self, decl)) {
                 .pair => |pair| try pairs.appendSlice(self.allocator, &pair),
                 .unknown => |why| return leave(self, unread, value, why),
@@ -330,7 +331,7 @@ fn isField(self: *Context, g: Governed) bool {
 /// address) is read by none of std's code (main, 2026-11-23). Any other std call is none: an allocator's `free`, a
 /// list's `append`, `ArrayList(T)`. Nothing in the callee's body is read. The callee is given;
 /// unknown where such a call is handed an argument whose type is unknown.
-pub const Reflected = union(enum) { no, yes: Facts.Decl, unknown: Facts.Unknown };
+pub const Reflected = union(enum) { no, yes: binding.Decl, unknown: binding.Unknown };
 pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Facts.Container) Context.Error!Reflected {
     if (types.len == 0) return .no;
     const tree = &self.project.at(self.file).file.tree;
@@ -447,7 +448,7 @@ const Format = struct {
 /// Whether arguments name a governed value or type, or one whose type is unknown.
 const Seen = struct {
     governed: bool = false,
-    unknown: ?Facts.Unknown = null,
+    unknown: ?binding.Unknown = null,
     fn join(seen: *Seen, other: Seen) void {
         seen.governed = seen.governed or other.governed;
         if (other.unknown) |why| seen.unknown = why;
@@ -523,7 +524,7 @@ fn madeType(value: Facts.Value, types: []const Facts.Container) ?Facts.Container
 
 /// Why a value is unknown, read through pointers, optionals and error unions as `madeType` reads
 /// it: null where it is known (a choice holds no unknown).
-pub fn unknownIn(value: Facts.Value) ?Facts.Unknown {
+pub fn unknownIn(value: Facts.Value) ?binding.Unknown {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
@@ -542,7 +543,7 @@ fn spelledAny(self: *Context, governed: []const Governed, renamed: []const []con
 
 /// The site at `site` for the first governed declaration among `decls`, a definition and its
 /// origin in pairs (`reach`).
-fn append(self: *Context, governed: []const Governed, renamed: []const []const []const u8, site: Ast.TokenIndex, node: Ast.Node.Index, spelled: []const u8, decls: []const Facts.Decl, out: *std.ArrayList(Site)) Context.Error!void {
+fn append(self: *Context, governed: []const Governed, renamed: []const []const []const u8, site: Ast.TokenIndex, node: Ast.Node.Index, spelled: []const u8, decls: []const binding.Decl, out: *std.ArrayList(Site)) Context.Error!void {
     const testing = self.inTest(site);
     for (decls, 0..) |decl, d| for (governed, renamed) |g, names| {
         if (!spells(g, names, spelled) or (testing and g.target.production) or !matches(self, g, decl)) continue;
@@ -576,7 +577,7 @@ pub const AliasScope = enum { unreported, program };
 /// whose value does not resolve reaches what the name it spells last may (`h.sync`, `T.sync`):
 /// it is also called so where that name is a declaration's or its aliases' (a use of it is
 /// then unknown, `paired`); a name `@field` computes may be any.
-pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const Facts.Decl, symbol: ?[]const u8, out: *std.ArrayList([]const u8)) Context.Error!void {
+pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const binding.Decl, symbol: ?[]const u8, out: *std.ArrayList([]const u8)) Context.Error!void {
     // What it keeps in its memo stays for the run.
     const rule_memory = self.keep();
     defer self.allocator = rule_memory;
@@ -660,7 +661,7 @@ fn aliasesIn(self: *Context, comptime among: AliasScope, found: *Aliases(among),
             name.* = if (last.kind == .field) last.name else try Model.identifier(self.allocator, tree.tokenSlice(tree.nodeMainToken(last.node)));
         }
         if (!named) continue;
-        const decl: Facts.Decl = .{ .file = source.id, .index = @fromBackingInt(@intCast(i)) };
+        const decl: binding.Decl = .{ .file = source.id, .index = @fromBackingInt(@intCast(i)) };
         // A function the value is, or one a comptime choice may give in the build that
         // takes it, is what the alias calls; any other declaration it names (a type's, a
         // constant's) is reached by its origin.
@@ -694,7 +695,7 @@ fn stdAliasesIn(self: *Context, comptime among: AliasScope, found: *Aliases(amon
 }
 
 /// `name`, an alias `decl` declares, as a name of `reached`.
-fn aliasOf(self: *Context, found: anytype, reached: Facts.Decl, decl: Facts.Decl, name: []const u8) Context.Error!void {
+fn aliasOf(self: *Context, found: anytype, reached: binding.Decl, decl: binding.Decl, name: []const u8) Context.Error!void {
     if (std.meta.eql(reached, decl)) return;
     const entry = try found.by_origin.getOrPut(self.allocator, reached);
     if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -705,7 +706,7 @@ fn Aliases(comptime among: AliasScope) type {
         /// Which files' aliases: one memo per scope.
         pub const scope = among;
         built: bool = false,
-        by_origin: std.AutoHashMapUnmanaged(Facts.Decl, std.ArrayList([]const u8)) = .empty,
+        by_origin: std.AutoHashMapUnmanaged(binding.Decl, std.ArrayList([]const u8)) = .empty,
         /// The aliases whose value does not resolve: each name, and the name its value spells
         /// last (null for `@field`'s, which may be any).
         unknown: std.ArrayList(struct { name: []const u8, spells: ?[]const u8 }) = .empty,
@@ -738,7 +739,7 @@ fn methodCall(self: *Context, member: Ast.Node.Index) bool {
     return call.ast.fn_expr == member;
 }
 
-fn matches(self: *Context, g: Governed, decl: Facts.Decl) bool {
+fn matches(self: *Context, g: Governed, decl: binding.Decl) bool {
     for (g.decls) |target| if (std.meta.eql(target, decl)) return true;
     const symbol = g.symbol orelse return false;
     const own = externSymbol(self.project, decl) orelse return false;
@@ -752,7 +753,7 @@ fn matches(self: *Context, g: Governed, decl: Facts.Decl) bool {
 fn walk(self: *Context, roots: []const Project.FileId, path: []const u8, public_only: bool) Context.Error!Declared {
     var current: std.ArrayList(Facts.Container) = .empty;
     for (roots) |root| try current.append(self.allocator, self.rootOf(root));
-    var found: std.ArrayList(Facts.Decl) = .empty;
+    var found: std.ArrayList(binding.Decl) = .empty;
     var names = std.mem.splitScalar(u8, path, '.');
     while (names.next()) |name| {
         found.clearRetainingCapacity();
@@ -786,7 +787,7 @@ fn containers(self: *Context, value: Facts.Value, out: *std.ArrayList(Facts.Cont
     }
 }
 
-const Reached = union(enum) { decls: []const Facts.Decl, unknown: Facts.Unknown };
+const Reached = union(enum) { decls: []const binding.Decl, unknown: binding.Unknown };
 
 /// What a site refers to: its declaration through aliases, or the member of each container its
 /// receiver may be.
@@ -795,7 +796,7 @@ fn reach(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []con
         .unknown => |why| return .{ .unknown = why },
         // One per part of a place a build picks, each with its origin.
         .decls => |found| {
-            var decls: std.ArrayList(Facts.Decl) = .empty;
+            var decls: std.ArrayList(binding.Decl) = .empty;
             for (found) |decl| switch (try paired(self, decl)) {
                 .pair => |pair| try decls.appendSlice(self.allocator, &pair),
                 .unknown => |why| return .{ .unknown = why },
@@ -806,7 +807,7 @@ fn reach(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []con
     const definition = if (tag == .identifier or tag == .field_access) try self.definition(self.file, node) else try self.reflected(self.file, node);
     switch (definition) {
         .decl => |decl| return switch (try paired(self, decl)) {
-            .pair => |pair| .{ .decls = try self.allocator.dupe(Facts.Decl, &pair) },
+            .pair => |pair| .{ .decls = try self.allocator.dupe(binding.Decl, &pair) },
             .unknown => |why| .{ .unknown = why },
         },
         // Named by no declaration, or by one not known: read by the value and the receiver below.
@@ -825,7 +826,7 @@ fn reach(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []con
     if (receiver == .unknown) return if (try refuted(self, node, tag, spelled, governed)) .{ .decls = &.{} } else .{ .unknown = receiver.unknown };
     var options: std.ArrayList(Facts.Container) = .empty;
     try containers(self, receiver, &options);
-    var decls: std.ArrayList(Facts.Decl) = .empty;
+    var decls: std.ArrayList(binding.Decl) = .empty;
     for (options.items) |container| {
         const decl = self.member(container, spelled) orelse continue;
         switch (try paired(self, decl)) {
@@ -839,7 +840,7 @@ fn reach(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []con
 /// A declaration and its origin, the pair `append` reads. An alias in a selected file whose
 /// value does not resolve is its own site: its value is a site of its own where it is written.
 /// One in a file the run does not check is unknown: what it names is checked nowhere.
-fn paired(self: *Context, decl: Facts.Decl) Context.Error!union(enum) { pair: [2]Facts.Decl, unknown: Facts.Unknown } {
+fn paired(self: *Context, decl: binding.Decl) Context.Error!union(enum) { pair: [2]binding.Decl, unknown: binding.Unknown } {
     return switch (try self.origin(decl)) {
         .decl => |origin| .{ .pair = .{ decl, origin } },
         .none => .{ .pair = .{ decl, decl } },
@@ -848,7 +849,7 @@ fn paired(self: *Context, decl: Facts.Decl) Context.Error!union(enum) { pair: [2
 }
 
 /// The symbol an `extern` function binds: its name.
-fn externSymbol(project: *const Project, decl: Facts.Decl) ?[]const u8 {
+fn externSymbol(project: *const Project, decl: binding.Decl) ?[]const u8 {
     const record = project.at(decl.file).model.declarations[@backingInt(decl.index)];
     if (record.kind != .function) return null;
     const tree = &project.at(decl.file).file.tree;
@@ -907,11 +908,11 @@ fn usedAsReceiver(self: *Context, parent: Ast.Node.Index, node: Ast.Node.Index) 
     return false;
 }
 
-/// Whether something is so: yes, no, or unknown and why (`Facts.Is`).
-pub const Is = Facts.Is;
+/// Whether something is so: yes, no, or unknown and why (`binding.Is`).
+pub const Is = binding.Is;
 
 /// Whether `function` is std's declaration at `path` (`mem.Allocator.free`), through aliases.
-pub fn isStd(c: *Context, function: Facts.Decl, path: []const u8) Context.Error!Is {
+pub fn isStd(c: *Context, function: binding.Decl, path: []const u8) Context.Error!Is {
     const decls = switch (try declarations(c, "std", path)) {
         .decls => |decls| decls,
         .none => return .no,
@@ -948,7 +949,7 @@ pub fn mayCallStd(c: *Context, node: Ast.Node.Index, path: []const u8) Context.E
 }
 
 /// How many of the functions the call at `node` may call are std's declaration at `path`.
-const Callees = union(enum) { none, some, every, unknown: Facts.Unknown };
+const Callees = union(enum) { none, some, every, unknown: binding.Unknown };
 
 fn stdCallees(c: *Context, node: Ast.Node.Index, path: []const u8) Context.Error!Callees {
     const call = (try c.callAt(c.file, node)) orelse return .none;
@@ -957,7 +958,7 @@ fn stdCallees(c: *Context, node: Ast.Node.Index, path: []const u8) Context.Error
         .none => return .none,
         .unknown => |why| return .{ .unknown = why },
     };
-    const callees: []const Facts.Decl = switch (call.callee) {
+    const callees: []const binding.Decl = switch (call.callee) {
         .function => |function| &.{function},
         .choice => |each| each,
         .any => |why| return if (try notCalled(c, call, decls, path)) .none else .{ .unknown = why },
@@ -977,7 +978,7 @@ fn stdCallees(c: *Context, node: Ast.Node.Index, path: []const u8) Context.Error
 /// arguments, as a method or as a namespace's function; or it calls a member whose name spells
 /// neither theirs (`path`'s last) nor an alias's in the program (`aliasNames`). A local's name
 /// says nothing: it may hold any of them.
-fn notCalled(c: *Context, call: Facts.calls.Call, decls: []const Facts.Decl, path: []const u8) Context.Error!bool {
+fn notCalled(c: *Context, call: Facts.calls.Call, decls: []const binding.Decl, path: []const u8) Context.Error!bool {
     const tree = &c.project.at(c.file).file.tree;
     var full_buffer: [1]Ast.Node.Index = undefined;
     const full = tree.fullCall(&full_buffer, call.node) orelse return false;

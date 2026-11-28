@@ -28,10 +28,10 @@ seams: []const SeamCount = &.{},
 /// Each test input entry (`Config.test_inputs`), with how many files it holds.
 test_inputs: []const TestInputCount = &.{},
 /// Per ban, the sites outside its language: what it reads there only an instantiation or the
-/// build decides (a generic position, `Facts.Unknown.meaning`). Never a finding and never a
+/// build decides (a generic position, `binding.Unknown.meaning`). Never a finding and never a
 /// pass: the scope its table row states, counted.
 outside: []const RuleSites = &.{},
-/// Per ban, the sites in code no compiled root holds (`Facts.Unknown.not_reached`): a function
+/// Per ban, the sites in code no compiled root holds (`binding.Unknown.not_reached`): a function
 /// no root's build reaches, so the compiler established nothing there. Never a finding and never
 /// a pass, counted apart from `outside`.
 not_reached: []const RuleSites = &.{},

@@ -7,8 +7,8 @@
 //! kind, what it reads, its default), `.governed` (a type, its internal fields, its exits) and
 //! `.replaces` (a declaration, builtin or extern symbol a package's answer stands for).
 const std = @import("std");
+const binding = @import("binding.zig");
 const Ast = std.zig.Ast;
-const Facts = @import("Facts.zig");
 const Project = @import("Project.zig");
 const Inventory = @import("Rule.zig");
 
@@ -37,12 +37,12 @@ pub const Governance = struct {
     type: Reference,
     /// The containers the type is: itself, or each one a type function returns, which every
     /// instance is.
-    containers: []const Facts.Container,
+    containers: []const binding.Namespace,
     /// Each `.internal` field's declaration, in every container.
-    internal: []const Facts.Decl,
+    internal: []const binding.Decl,
     /// Each `.exits` member's declaration, in every container: where a governed value's raw
     /// content leaves it.
-    exits: []const Facts.Decl,
+    exits: []const binding.Decl,
     file: Project.FileId,
     node: Ast.Node.Index,
 };
@@ -67,15 +67,15 @@ pub const Replacement = struct {
     /// An answer that takes the target's place in a call: the target's parameters, as written,
     /// and then at most one `comptime` `[]const u8` one, which the fix fills with the call's
     /// arguments as written (`std.debug.assert(n < 9)` is `assert.invariant(n < 9, "n < 9")`).
-    pub const DropIn = struct { answer: Facts.Decl, message: bool };
+    pub const DropIn = struct { answer: binding.Decl, message: bool };
 
     pub const Form = union(enum) {
         /// `.decl`: the declaration, or the name's declaration in each per-target holder.
-        decl: []const Facts.Decl,
+        decl: []const binding.Decl,
         /// `.members = C, .except = .{...}`: each function declared directly in `C`, less those.
-        members: []const Facts.Decl,
+        members: []const binding.Decl,
         /// `.field = .{ .type = T, .name = .f }`: the field's declaration.
-        field: Facts.Decl,
+        field: binding.Decl,
         /// `.builtin = .@"@name"`, one of the language's builtins, written with its `@`.
         builtin: []const u8,
         /// `.symbol = "name"`: every `extern` bound to that link name.
@@ -85,10 +85,10 @@ pub const Replacement = struct {
     };
 
     /// The declarations a reference, call or field type may resolve into to be the target.
-    pub fn declarations(self: *const Replacement) []const Facts.Decl {
+    pub fn declarations(self: *const Replacement) []const binding.Decl {
         return switch (self.target) {
             .decl, .members => |all| all,
-            .field => |*one| @as(*const [1]Facts.Decl, one),
+            .field => |*one| @as(*const [1]binding.Decl, one),
             .builtin, .symbol, .unresolved => &.{},
         };
     }
@@ -114,26 +114,26 @@ pub const Identity = struct {
 /// A declaration an entry names.
 pub const Reference = union(enum) {
     /// The declaration, a member of a type function's returned container included: a call
-    /// matches it by declaration in any instantiation (`Facts.calls`), never by its name.
-    decl: Facts.Decl,
+    /// matches it by declaration in any instantiation (`RuleContext.callsIn`), never by its name.
+    decl: binding.Decl,
     /// It does not resolve: in a consumer a ban reports what spells its name; in the
     /// declaring package it is drift.
     unresolved,
     /// It resolves outside the declaring package (std's aside for `.std`): a package declares
     /// rules only for what it declares, so the declarer's own lint reports it.
-    foreign: Facts.Decl,
+    foreign: binding.Decl,
     /// A member of std's that each target declares in a holder of its own (`std.c.F.FULLFSYNC`,
     /// `c.F` a different struct per target): that name's declaration in each holder that has one.
-    each_target: []const Facts.Decl,
+    each_target: []const binding.Decl,
 
-    pub fn declaration(self: Reference) ?Facts.Decl {
+    pub fn declaration(self: Reference) ?binding.Decl {
         return if (self == .decl) self.decl else null;
     }
 
     /// Every declaration it names: the one, or each target's.
-    pub fn declarations(self: *const Reference) []const Facts.Decl {
+    pub fn declarations(self: *const Reference) []const binding.Decl {
         return switch (self.*) {
-            .decl => |*one| @as(*const [1]Facts.Decl, one),
+            .decl => |*one| @as(*const [1]binding.Decl, one),
             .each_target => |all| all,
             .unresolved, .foreign => &.{},
         };
@@ -179,7 +179,7 @@ pub const Rules = struct {
     package: Identity,
     root: Project.FileId,
     /// Null where the root declares no `lint_rules`.
-    declared: ?Facts.Decl = null,
+    declared: ?binding.Decl = null,
     /// The vocabulary's version the root declares; 0 where it declares none this reader reads.
     version: u64 = 0,
     rule_table: []const Declared = &.{},
@@ -188,26 +188,30 @@ pub const Rules = struct {
     problems: []const Problem = &.{},
 };
 
-const Memo = struct { roots: std.AutoHashMapUnmanaged(Project.FileId, *const Rules) = .empty };
+/// What the reader keeps for the run: each root's rules, read once, and std's files, found once.
+pub const Memo = struct {
+    roots: std.AutoHashMapUnmanaged(Project.FileId, *const Rules) = .empty,
+    std_files: ?binding.FileSet = null,
+};
 
-/// The rules `root`, a module's root file, declares: read once for the run.
-pub fn of(facts: *Facts, root: Project.FileId) Facts.ResolveError!*const Rules {
-    const memo = try facts.memo(Memo);
+/// The rules `root`, a module's root file, declares: read once for the run, on `gpa`, which
+/// keeps all it gives for the run.
+pub fn of(gpa: std.mem.Allocator, project: *const Project, memo: *Memo, root: Project.FileId) binding.Error!*const Rules {
     if (memo.roots.get(root)) |known| return known;
-    var reader: Reader = .{ .facts = facts, .package = .of(facts.project, root) };
-    const found = try facts.gpa.create(Rules);
+    var reader: Reader = .{ .gpa = gpa, .project = project, .memo = memo, .package = .of(project, root) };
+    const found = try gpa.create(Rules);
     found.* = .{ .package = reader.package, .root = root };
-    if (facts.member(facts.rootOf(root), "lint_rules")) |decl| {
+    if (binding.member(project, binding.rootOf(project, root), "lint_rules")) |decl| {
         found.declared = decl;
         try reader.declaration(decl);
         try reader.settleRules();
         found.version = reader.version;
-        found.rule_table = try reader.rule_table.toOwnedSlice(facts.gpa);
-        found.governance = try reader.governance.toOwnedSlice(facts.gpa);
-        found.replacements = try reader.replacements.toOwnedSlice(facts.gpa);
-        found.problems = try reader.problems.toOwnedSlice(facts.gpa);
+        found.rule_table = try reader.rule_table.toOwnedSlice(gpa);
+        found.governance = try reader.governance.toOwnedSlice(gpa);
+        found.replacements = try reader.replacements.toOwnedSlice(gpa);
+        found.problems = try reader.problems.toOwnedSlice(gpa);
     }
-    try memo.roots.put(facts.gpa, root, found);
+    try memo.roots.put(gpa, root, found);
     return found;
 }
 
@@ -220,29 +224,29 @@ pub const first_package_id: u16 = 2000;
 /// includes reach from two roots counted once, ordered by id and given ids from
 /// `first_package_id`. Two packages declaring one id is `DuplicateRule`: a run reads one rule
 /// under a name; more rules than ids are left is `TooManyRules`.
-pub fn table(facts: *Facts) (Facts.ResolveError || error{ DuplicateRule, TooManyRules })![]const Inventory.Definition {
+pub fn table(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) (binding.Error || error{ DuplicateRule, TooManyRules })![]const Inventory.Definition {
     var found: std.ArrayList(Declared) = .empty;
-    for (facts.project.sources) |*source| {
+    for (project.sources) |*source| {
         if (source.input.kind == .zon) continue;
-        if (facts.member(facts.rootOf(source.id), "lint_rules") == null) continue;
-        for ((try of(facts, source.id)).rule_table) |declared| {
+        if (binding.member(project, binding.rootOf(project, source.id), "lint_rules") == null) continue;
+        for ((try of(gpa, project, memo, source.id)).rule_table) |declared| {
             const same = for (found.items) |known| {
                 if (known.file == declared.file and known.node == declared.node) break true;
             } else false;
             if (same) continue;
             for (found.items) |known| if (std.mem.eql(u8, known.id, declared.id)) return error.DuplicateRule;
-            try found.append(facts.gpa, declared);
+            try found.append(gpa, declared);
         }
     }
     std.mem.sort(Declared, found.items, {}, idLess);
     if (found.items.len > std.math.maxInt(u16) - first_package_id) return error.TooManyRules;
-    const definitions = try facts.gpa.alloc(Inventory.Definition, found.items.len);
+    const definitions = try gpa.alloc(Inventory.Definition, found.items.len);
     for (found.items, definitions, 0..) |declared, *definition, i| definition.* = .{
         .id = @fromBackingInt(first_package_id + @as(u16, @intCast(i))),
         .name = declared.id,
         .group = .family_policy,
         .purpose = declared.purpose,
-        .declared = .{ .package = facts.project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default },
+        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default },
     };
     return definitions;
 }
@@ -251,21 +255,23 @@ fn idLess(_: void, a: Declared, b: Declared) bool {
 }
 
 /// The module roots the program imports by a module's name (not a file's path), each once.
-pub fn roots(facts: *Facts) Facts.ResolveError![]const Project.FileId {
+pub fn roots(gpa: std.mem.Allocator, project: *const Project) binding.Error![]const Project.FileId {
     var found: std.ArrayList(Project.FileId) = .empty;
-    for (facts.project.imports) |mapping| {
+    for (project.imports) |mapping| {
         if (std.mem.endsWith(u8, mapping.spelling, ".zig") or std.mem.endsWith(u8, mapping.spelling, ".zon")) continue;
         if (std.mem.findScalar(Project.FileId, found.items, mapping.target) != null) continue;
-        try found.append(facts.gpa, mapping.target);
+        try found.append(gpa, mapping.target);
     }
-    return found.toOwnedSlice(facts.gpa);
+    return found.toOwnedSlice(gpa);
 }
 
 const Reader = struct {
-    facts: *Facts,
+    gpa: std.mem.Allocator,
+    project: *const Project,
+    memo: *Memo,
     package: Identity,
     /// Each `lint_rules` read, so an `.include` cycle or repeat is read once.
-    seen: std.AutoHashMapUnmanaged(Facts.Decl, void) = .empty,
+    seen: std.AutoHashMapUnmanaged(binding.Decl, void) = .empty,
     /// The part of the rules being read, which a problem found there records.
     part: Problem.Part = .version,
     problems: std.ArrayList(Problem) = .empty,
@@ -277,20 +283,20 @@ const Reader = struct {
     /// Where each replacement names its rule, settled once every `.rules` is read.
     named_rules: std.ArrayList(struct { file: Project.FileId, node: Ast.Node.Index }) = .empty,
 
-    const Error = Facts.ResolveError;
+    const Error = binding.Error;
 
     fn tree(r: *const Reader, file: Project.FileId) *const Ast {
-        return &r.facts.project.at(file).file.tree;
+        return &r.project.at(file).file.tree;
     }
 
     fn problem(r: *Reader, file: Project.FileId, node: Ast.Node.Index, why: Problem.Why) Error!void {
-        try r.problems.append(r.facts.gpa, .{ .file = file, .node = node, .why = why, .part = r.part });
+        try r.problems.append(r.gpa, .{ .file = file, .node = node, .why = why, .part = r.part });
     }
 
     /// Reads one `lint_rules` declaration, once.
-    fn declaration(r: *Reader, decl: Facts.Decl) Error!void {
-        if ((try r.seen.getOrPut(r.facts.gpa, decl)).found_existing) return;
-        const record = r.facts.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    fn declaration(r: *Reader, decl: binding.Decl) Error!void {
+        if ((try r.seen.getOrPut(r.gpa, decl)).found_existing) return;
+        const record = r.project.at(decl.file).model.declarations[@backingInt(decl.index)];
         const t = r.tree(decl.file);
         const init = (t.fullVarDecl(record.node) orelse return r.problem(decl.file, record.node, .malformed)).ast.init_node.unwrap() orelse
             return r.problem(decl.file, record.node, .malformed);
@@ -367,7 +373,7 @@ const Reader = struct {
         if (given.count() != std.enums.values(RuleField).len) try r.problem(file, node, .malformed);
         if (r.problems.items.len != before) return;
         for (r.rule_table.items) |earlier| if (std.mem.eql(u8, earlier.id, entry.id)) return r.problem(file, node, .duplicate_rule);
-        try r.rule_table.append(r.facts.gpa, entry);
+        try r.rule_table.append(r.gpa, entry);
     }
 
     /// `.{ .type = T, .internal = .{ .field, ... }, .exits = .{ .member, ... } }`, both lists
@@ -399,19 +405,19 @@ const Reader = struct {
         }
         entry.internal = try r.namedMembers(file, internal, entry.containers, .field);
         entry.exits = try r.namedMembers(file, exits, entry.containers, .function);
-        try r.governance.append(r.facts.gpa, entry);
+        try r.governance.append(r.gpa, entry);
     }
 
     /// Each enum literal of the list at `node` as a member of each of `containers` that has it, of
     /// the kind asked: a type function's forms differ (SlotPool's keyed form holds fields its
     /// indexed one does not), so a name is governed on every form that has it, unresolved where
     /// none does, and malformed where one has it as another kind.
-    fn namedMembers(r: *Reader, file: Project.FileId, node: ?Ast.Node.Index, containers: []const Facts.Container, kind: enum { field, function }) Error![]const Facts.Decl {
-        var found: std.ArrayList(Facts.Decl) = .empty;
+    fn namedMembers(r: *Reader, file: Project.FileId, node: ?Ast.Node.Index, containers: []const binding.Namespace, kind: enum { field, function }) Error![]const binding.Decl {
+        var found: std.ArrayList(binding.Decl) = .empty;
         for (try r.list(file, node orelse return &.{}) orelse return &.{}) |each| {
             const raw = try r.enumLiteral(file, each);
             if (raw.len == 0) continue;
-            const name = try r.facts.memberName(raw);
+            const name = try binding.memberName(r.gpa, raw);
             // An internal field is named for its package (`aegis_material`): reading B reports a
             // reference that does not resolve where it spells an internal field's name, and a
             // name only the package writes is one no other code spells by accident.
@@ -423,8 +429,8 @@ const Reader = struct {
             if (containers.len == 0) continue;
             const before = found.items.len;
             for (containers) |container| {
-                const decl = r.facts.member(container, name) orelse continue;
-                const record = r.facts.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+                const decl = binding.member(r.project, container, name) orelse continue;
+                const record = r.project.at(decl.file).model.declarations[@backingInt(decl.index)];
                 const fits = switch (kind) {
                     .field => record.kind == .field,
                     .function => record.kind == .function,
@@ -434,30 +440,37 @@ const Reader = struct {
                     try r.problem(file, each, .malformed);
                     break;
                 }
-                try found.append(r.facts.gpa, decl);
+                try found.append(r.gpa, decl);
             } else if (found.items.len == before) try r.problem(file, each, .unresolved);
         }
-        return found.toOwnedSlice(r.facts.gpa);
+        return found.toOwnedSlice(r.gpa);
     }
 
     /// The containers a type declaration is: the type itself, or each one a type function
-    /// returns (`Facts.returnedContainers`), every part of a choice included. Empty where any
-    /// part is none of these.
-    fn containersOf(r: *Reader, decl: Facts.Decl) Error![]const Facts.Container {
-        const value = try r.facts.declaration(decl);
-        var found: std.ArrayList(Facts.Container) = .empty;
-        for (Facts.valueParts(&value)) |part| switch (part) {
-            .container, .instance => |c| try found.append(r.facts.gpa, .{ .file = c.file, .scope = c.scope }),
-            .function => |function| {
-                const returned = (try r.facts.template(function)) orelse return &.{};
-                const made = try Facts.returnedContainers(r.facts.gpa, returned);
-                if (made.len == 0) return &.{};
-                for (made) |c| try found.append(r.facts.gpa, .{ .file = c.file, .scope = c.scope });
-            },
-            .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
-            else => return &.{},
-        };
-        return found.toOwnedSlice(r.facts.gpa);
+    /// returns (`binding.returned`), every part of a choice included. Empty where any part is
+    /// none of these.
+    fn containersOf(r: *Reader, decl: binding.Decl) Error![]const binding.Namespace {
+        var found: std.ArrayList(binding.Namespace) = .empty;
+        for (try r.holders(decl)) |each| if (!try r.namespaces(each, &found)) return &.{};
+        return found.toOwnedSlice(r.gpa);
+    }
+
+    /// What a type declaration holds as a namespace: a `const`'s value, or each value a type
+    /// function returns.
+    fn holders(r: *Reader, decl: binding.Decl) Error![]const binding.Holder {
+        const record = r.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+        if (record.kind == .function) return binding.returned(r.gpa, r.project, decl);
+        return r.gpa.dupe(binding.Holder, &.{try binding.declared(r.gpa, r.project, decl)});
+    }
+
+    /// Adds each namespace `holder` is, each part of a choice; false where a part is none.
+    fn namespaces(r: *Reader, holder: binding.Holder, found: *std.ArrayList(binding.Namespace)) Error!bool {
+        switch (holder) {
+            .namespace => |one| try found.append(r.gpa, one),
+            .choice => |parts| for (parts) |part| if (!try r.namespaces(part, found)) return false,
+            .typed, .none, .unknown => return false,
+        }
+        return true;
     }
 
     /// `.{ .rule = .A0xx, <one target>, .held = .field, .with = D | .{ D, ... }, .why = "...",
@@ -507,8 +520,8 @@ const Reader = struct {
                 entry.why = try r.string(file, field);
             } else if (std.mem.eql(u8, name, "door")) {
                 var doors: std.ArrayList(Reference) = .empty;
-                for (try r.list(file, field) orelse continue) |each| try doors.append(r.facts.gpa, try r.resolved(file, each, .own));
-                entry.door = try doors.toOwnedSlice(r.facts.gpa);
+                for (try r.list(file, field) orelse continue) |each| try doors.append(r.gpa, try r.resolved(file, each, .own));
+                entry.door = try doors.toOwnedSlice(r.gpa);
             } else try r.problem(file, field, .unknown_field);
         }
         // One target, the rule, an answer and why.
@@ -523,8 +536,8 @@ const Reader = struct {
             entry.held = true;
         }
         if (drop_in) |at| entry.drop_in = try r.dropIn(file, at, entry);
-        try r.named_rules.append(r.facts.gpa, .{ .file = file, .node = rule_node.? });
-        try r.replacements.append(r.facts.gpa, entry);
+        try r.named_rules.append(r.gpa, .{ .file = file, .node = rule_node.? });
+        try r.replacements.append(r.gpa, entry);
     }
 
     /// Each replacement's rule, once every `.rules` the root includes is read: one the package
@@ -544,7 +557,7 @@ const Reader = struct {
     fn declTarget(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!Replacement.Form {
         const found = try r.resolved(file, node, .std_or_own);
         return switch (found) {
-            .decl => |one| .{ .decl = try r.facts.gpa.dupe(Facts.Decl, &.{one}) },
+            .decl => |one| .{ .decl = try r.gpa.dupe(binding.Decl, &.{one}) },
             .each_target => |all| .{ .decl = all },
             .unresolved, .foreign => .unresolved,
         };
@@ -558,9 +571,9 @@ const Reader = struct {
             try r.problem(file, node, .malformed);
             return .unresolved;
         };
-        var all: std.ArrayList(Facts.Decl) = .empty;
-        for (r.facts.project.at(container.file).model.declarations, 0..) |one, i| {
-            if (one.kind == .function and one.scope == container.scope) try all.append(r.facts.gpa, .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) });
+        var all: std.ArrayList(binding.Decl) = .empty;
+        for (r.project.at(container.file).model.declarations, 0..) |one, i| {
+            if (one.kind == .function and one.scope == container.scope) try all.append(r.gpa, .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) });
         }
         for (try r.list(file, except orelse return .{ .members = all.items }) orelse &.{}) |each| {
             const left = (try r.resolved(file, each, .std_or_own)).declaration() orelse continue;
@@ -603,11 +616,11 @@ const Reader = struct {
             try r.problem(file, holder.?, .malformed);
             return .unresolved;
         };
-        const found = r.facts.member(container, try r.facts.memberName(raw)) orelse {
+        const found = binding.member(r.project, container, try binding.memberName(r.gpa, raw)) orelse {
             try r.problem(file, name.?, .unresolved);
             return .unresolved;
         };
-        if (r.facts.project.at(found.file).model.declarations[@backingInt(found.index)].kind != .field) {
+        if (r.project.at(found.file).model.declarations[@backingInt(found.index)].kind != .field) {
             try r.problem(file, name.?, .malformed);
             return .unresolved;
         }
@@ -618,7 +631,7 @@ const Reader = struct {
     fn builtinTarget(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!Replacement.Form {
         const raw = try r.enumLiteral(file, node);
         if (raw.len == 0) return .unresolved;
-        const name = try r.facts.memberName(raw);
+        const name = try binding.memberName(r.gpa, raw);
         if (!std.zig.BuiltinFn.list.has(name)) {
             try r.problem(file, node, .unknown_builtin);
             return .unresolved;
@@ -665,8 +678,8 @@ const Reader = struct {
     }
 
     /// The prototype of the function `decl` declares, or null where it declares none.
-    fn functionProto(r: *const Reader, decl: Facts.Decl, buffer: *[1]Ast.Node.Index) ?Ast.full.FnProto {
-        const record = r.facts.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    fn functionProto(r: *const Reader, decl: binding.Decl, buffer: *[1]Ast.Node.Index) ?Ast.full.FnProto {
+        const record = r.project.at(decl.file).model.declarations[@backingInt(decl.index)];
         if (record.kind != .function) return null;
         return r.tree(decl.file).fullFnProto(buffer, record.node);
     }
@@ -698,20 +711,20 @@ const Reader = struct {
     /// `.with = D` or `.with = .{ D, ... }`: the package's answers.
     fn references(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error![]const Reference {
         var buffer: [2]Ast.Node.Index = undefined;
-        const array = r.tree(file).fullArrayInit(&buffer, node) orelse return r.facts.gpa.dupe(Reference, &.{try r.resolved(file, node, .own)});
+        const array = r.tree(file).fullArrayInit(&buffer, node) orelse return r.gpa.dupe(Reference, &.{try r.resolved(file, node, .own)});
         var found: std.ArrayList(Reference) = .empty;
-        for (array.ast.elements) |each| try found.append(r.facts.gpa, try r.resolved(file, each, .own));
-        return found.toOwnedSlice(r.facts.gpa);
+        for (array.ast.elements) |each| try found.append(r.gpa, try r.resolved(file, each, .own));
+        return found.toOwnedSlice(r.gpa);
     }
 
     /// A reference (`reference`) through declaration aliases to the declaration it ends at
-    /// (`Facts.origin`): one a cycle or a computed alias leaves unknown is unresolved.
+    /// (`binding.origin`): one a cycle or a computed alias leaves unknown is unresolved.
     fn resolved(r: *Reader, file: Project.FileId, node: Ast.Node.Index, whose: Whose) Error!Reference {
         const found = try r.reference(file, node, whose);
         switch (found) {
             .decl => |decl| return .{ .decl = (try r.originOf(file, node, decl)) orelse return .unresolved },
             .each_target => |all| {
-                const ends = try r.facts.gpa.alloc(Facts.Decl, all.len);
+                const ends = try r.gpa.alloc(binding.Decl, all.len);
                 for (all, ends) |one, *end| end.* = (try r.originOf(file, node, one)) orelse return .unresolved;
                 return .{ .each_target = ends };
             },
@@ -719,8 +732,8 @@ const Reader = struct {
         }
     }
 
-    fn originOf(r: *Reader, file: Project.FileId, node: Ast.Node.Index, decl: Facts.Decl) Error!?Facts.Decl {
-        return switch (try r.facts.origin(decl)) {
+    fn originOf(r: *Reader, file: Project.FileId, node: Ast.Node.Index, decl: binding.Decl) Error!?binding.Decl {
+        return switch (try binding.origin(r.gpa, r.project, decl)) {
             .decl => |end| end,
             .none, .unknown => {
                 try r.problem(file, node, .unresolved);
@@ -753,57 +766,31 @@ const Reader = struct {
 
     /// `.include = .{ sync.lint_rules, ... }`: each by its declaration.
     fn includes(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!void {
-        for (try r.list(file, node) orelse return) |each| switch (try r.facts.definition(file, each)) {
+        for (try r.list(file, node) orelse return) |each| switch (try binding.definition(r.gpa, r.project, file, each)) {
             .decl => |decl| {
-                const named = r.facts.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+                const named = r.project.at(decl.file).model.declarations[@backingInt(decl.index)];
                 if (!std.mem.eql(u8, named.name, "lint_rules")) {
                     try r.problem(file, each, .malformed);
                     continue;
                 }
-                if (!Identity.of(r.facts.project, decl.file).eql(r.package)) {
+                if (!Identity.of(r.project, decl.file).eql(r.package)) {
                     try r.problem(file, each, .foreign);
                     continue;
                 }
                 try r.declaration(decl);
             },
-            .none, .unknown => try r.problem(file, each, .unresolved),
+            .none, .typed, .unknown => try r.problem(file, each, .unresolved),
         };
     }
 
     /// The container a type declaration names: the type itself, or the one a type function
     /// returns, where every part of a choice names that one. Null where it resolves to neither,
     /// or a choice names different ones.
-    fn containerOf(r: *Reader, decl: Facts.Decl) Error!?Facts.Container {
-        const value = try r.facts.declaration(decl);
-        var found: ?Facts.Container = null;
-        for (Facts.valueParts(&value)) |part| {
-            const one = switch (part) {
-                .container, .instance => |c| c,
-                .function => |function| try r.templateContainer(function) orelse return null,
-                .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
-                else => return null,
-            };
-            if (found) |earlier| if (earlier.file != one.file or earlier.scope != one.scope) return null;
-            found = one;
-        }
-        return found;
-    }
-
-    /// The one container the type function `function` returns, where every part of a choice of
-    /// templates is that one; null otherwise.
-    fn templateContainer(r: *Reader, function: Facts.Decl) Error!?Facts.Container {
-        const returned = (try r.facts.template(function)) orelse return null;
-        var found: ?Facts.Container = null;
-        for (Facts.valueParts(&returned)) |part| {
-            const one = switch (part) {
-                .container, .instance => |c| c,
-                .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
-                else => return null,
-            };
-            if (found) |earlier| if (earlier.file != one.file or earlier.scope != one.scope) return null;
-            found = one;
-        }
-        return found;
+    fn containerOf(r: *Reader, decl: binding.Decl) Error!?binding.Namespace {
+        const all = try r.containersOf(decl);
+        if (all.len == 0) return null;
+        for (all[1..]) |one| if (!std.meta.eql(one, all[0])) return null;
+        return all[0];
     }
 
     /// A reference: an expression naming a declaration, or `.{ .generic = F, .member = .m }`,
@@ -811,15 +798,15 @@ const Reader = struct {
     /// `.std` must name one of std's; any other, one of the declaring package's.
     fn reference(r: *Reader, file: Project.FileId, node: Ast.Node.Index, whose: Whose) Error!Reference {
         if (whose != .own) if (try r.targetMember(file, node, whose)) |each| return each;
-        const found: Facts.Decl = switch (try r.generic(file, node)) {
+        const found: binding.Decl = switch (try r.generic(file, node)) {
             .decl => |decl| decl,
             .unresolved => {
                 try r.problem(file, node, .unresolved);
                 return .unresolved;
             },
-            .not => switch (try r.facts.definition(file, node)) {
+            .not => switch (try binding.definition(r.gpa, r.project, file, node)) {
                 .decl => |decl| decl,
-                .none, .unknown => {
+                .none, .typed, .unknown => {
                     try r.problem(file, node, .unresolved);
                     return .unresolved;
                 },
@@ -835,13 +822,19 @@ const Reader = struct {
     /// Whose declarations a reference may name: std's, the declaring package's, or either.
     const Whose = enum { std, own, std_or_own };
 
-    fn belongs(r: *Reader, decl: Facts.Decl, whose: Whose) Error!bool {
-        const own = Identity.of(r.facts.project, decl.file).eql(r.package);
+    fn belongs(r: *Reader, decl: binding.Decl, whose: Whose) Error!bool {
+        const own = Identity.of(r.project, decl.file).eql(r.package);
         return switch (whose) {
-            .std => try r.facts.standard(decl.file),
+            .std => try r.standard(decl.file),
             .own => own,
-            .std_or_own => own or try r.facts.standard(decl.file),
+            .std_or_own => own or try r.standard(decl.file),
         };
+    }
+
+    /// Whether `file` is one of std's: a file std's import reaches (`binding.stdFiles`).
+    fn standard(r: *Reader, file: Project.FileId) Error!bool {
+        if (r.memo.std_files == null) r.memo.std_files = try binding.stdFiles(r.gpa, r.project);
+        return r.memo.std_files.?.contains(@backingInt(file));
     }
 
     /// What `node` names where it is a member of a choice of holders, as std's per-target
@@ -851,28 +844,30 @@ const Reader = struct {
     /// no member of a choice.
     fn targetMember(r: *Reader, file: Project.FileId, node: Ast.Node.Index, whose: Whose) Error!?Reference {
         const t = r.tree(file);
-        if (Facts.accesses.formOf(t.nodeTag(node)) != .member) return null;
+        if (t.nodeTag(node) != .field_access) return null;
         const holder_node, const name_token = t.nodeData(node).node_and_token;
-        const holder = try r.facts.resolve(file, holder_node);
-        if (holder != .alternatives) return null;
-        const name = try r.facts.memberName(t.tokenSlice(name_token));
-        var found: std.ArrayList(Facts.Decl) = .empty;
-        for (Facts.valueParts(&holder)) |part| switch (part) {
-            .container, .instance => |container| if (r.facts.member(container, name)) |decl| {
+        const parts = switch (try binding.holder(r.gpa, r.project, file, holder_node)) {
+            .choice => |parts| parts,
+            else => return null,
+        };
+        const name = try binding.memberName(r.gpa, t.tokenSlice(name_token));
+        var found: std.ArrayList(binding.Decl) = .empty;
+        for (parts) |part| switch (part) {
+            .namespace => |container| if (binding.member(r.project, container, name)) |decl| {
                 if (!try r.belongs(decl, whose)) {
                     try r.problem(file, node, .foreign);
                     return .{ .foreign = decl };
                 }
                 for (found.items) |known| {
                     if (std.meta.eql(known, decl)) break;
-                } else try found.append(r.facts.gpa, decl);
+                } else try found.append(r.gpa, decl);
             },
-            .unknown => {
+            .typed, .unknown => {
                 try r.problem(file, node, .unresolved);
                 return .unresolved;
             },
-            .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
-            else => {},
+            .none => {},
+            .choice => unreachable, // unreachable: a choice's parts are never choices
         };
         if (found.items.len == 0) {
             try r.problem(file, node, .unresolved);
@@ -883,7 +878,7 @@ const Reader = struct {
 
     /// What a `.{ .generic = F, .member = .m }` names: the member `m` of the container the type
     /// function `F` returns; `.not` where `node` is no such literal.
-    fn generic(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!union(enum) { not, decl: Facts.Decl, unresolved } {
+    fn generic(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!union(enum) { not, decl: binding.Decl, unresolved } {
         const t = r.tree(file);
         var buffer: [2]Ast.Node.Index = undefined;
         const literal = t.fullStructInit(&buffer, node) orelse return .not;
@@ -897,29 +892,26 @@ const Reader = struct {
                 member = t.tokenSlice(t.nodeMainToken(field));
             } else return .not;
         }
-        const named = switch (try r.facts.definition(file, function orelse return .not)) {
+        const named = switch (try binding.definition(r.gpa, r.project, file, function orelse return .not)) {
             .decl => |decl| decl,
-            .none, .unknown => return .unresolved,
+            .none, .typed, .unknown => return .unresolved,
         };
         // Through aliases to the type function (`pub const Guarded = sync.Guarded;`).
-        const made_by = switch (try r.facts.origin(named)) {
+        const made_by = switch (try binding.origin(r.gpa, r.project, named)) {
             .decl => |decl| decl,
             .none, .unknown => return .unresolved,
         };
-        const container = switch ((try r.facts.template(made_by)) orelse return .unresolved) {
-            .container, .instance => |c| c,
-            // A template chosen per build is no one container to read a member of.
-            .alternatives => return .unresolved,
-            else => return .unresolved,
-        };
-        return if (r.facts.member(container, member orelse return .not)) |decl| .{ .decl = decl } else .unresolved;
+        // A type function returning one container per build is no one container to read a
+        // member of.
+        const container = (try r.containerOf(made_by)) orelse return .unresolved;
+        return if (binding.member(r.project, container, member orelse return .not)) |decl| .{ .decl = decl } else .unresolved;
     }
 
     /// The elements of a list literal (`.{ a, b }`, `.{}`), or null, a problem, for anything else.
     fn list(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!?[]const Ast.Node.Index {
         const t = r.tree(file);
         var buffer: [2]Ast.Node.Index = undefined;
-        if (t.fullArrayInit(&buffer, node)) |array| return try r.facts.gpa.dupe(Ast.Node.Index, array.ast.elements);
+        if (t.fullArrayInit(&buffer, node)) |array| return try r.gpa.dupe(Ast.Node.Index, array.ast.elements);
         if (t.fullStructInit(&buffer, node)) |empty| if (empty.ast.fields.len == 0) return &.{};
         try r.problem(file, node, .malformed);
         return null;
@@ -953,16 +945,15 @@ fn fieldName(t: *const Ast, init: Ast.Node.Index) []const u8 {
 const Fixture = struct {
     project: Project,
     arena: std.heap.ArenaAllocator,
-    facts: Facts,
+    memo: Memo = .{},
 
     fn init(f: *Fixture, inputs: []const Project.Input, imports: []const Project.Import) !void {
         f.project = try Project.init(std.testing.allocator, inputs, imports, .{});
         f.arena = .init(std.testing.allocator);
-        f.facts = .{ .project = &f.project, .gpa = f.arena.allocator() };
+        f.memo = .{};
     }
 
     fn deinit(f: *Fixture) void {
-        f.facts.deinit();
         f.arena.deinit();
         f.project.deinit();
     }
@@ -971,7 +962,7 @@ const Fixture = struct {
         return f.declName(reference.declaration() orelse return "");
     }
 
-    fn declName(f: *Fixture, decl: Facts.Decl) []const u8 {
+    fn declName(f: *Fixture, decl: binding.Decl) []const u8 {
         return f.project.at(decl.file).model.declarations[@backingInt(decl.index)].name;
     }
 };
@@ -1039,7 +1030,7 @@ test "a version 2 root is read by declaration: its rules, a type function govern
         .{ .from = 0, .spelling = "own.zig", .target = 1 },
     });
     defer f.deinit();
-    const rules = try of(&f.facts, f.project.sources[0].id);
+    const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
     try std.testing.expectEqual(@as(usize, 0), rules.problems.len);
     try std.testing.expectEqual(version, rules.version);
     try std.testing.expectEqual(@as(usize, 2), rules.rule_table.len);
@@ -1115,7 +1106,7 @@ test "what a version 2 root cannot name is a problem where it is written, one ea
             .{ .name = "std", .bytes = fake_std_v2, .selected = false },
         }, &.{.{ .from = 0, .spelling = "std", .target = 1 }});
         defer f.deinit();
-        const rules = try of(&f.facts, f.project.sources[0].id);
+        const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
         std.testing.expectEqual(@as(usize, 1), rules.problems.len) catch |err| {
             std.debug.print("case: {s}\n", .{case[0]});
             return err;
@@ -1154,7 +1145,7 @@ test "a type function's governed name is one at least one of its forms has, gove
         var f: Fixture = undefined;
         try f.init(&.{.{ .name = "pkg/root.zig", .package = "pkg", .fingerprint = 7, .bytes = source }}, &.{});
         defer f.deinit();
-        const rules = try of(&f.facts, f.project.sources[0].id);
+        const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
         errdefer std.debug.print("case: {s}\n", .{case[0]});
         try std.testing.expectEqual(@as(usize, if (case[1] == null) 0 else 1), rules.problems.len);
         if (case[1]) |why| try std.testing.expectEqual(why, rules.problems[0].why);
@@ -1182,7 +1173,7 @@ test "a drop-in answer is read with whether it takes the call's arguments as its
         .{ .name = "std", .bytes = fake_std_v2, .selected = false },
     }, &.{.{ .from = 0, .spelling = "std", .target = 1 }});
     defer f.deinit();
-    const rules = try of(&f.facts, f.project.sources[0].id);
+    const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
     try std.testing.expectEqual(@as(usize, 0), rules.problems.len);
     try std.testing.expectEqual(@as(usize, 3), rules.replacements.len);
     try std.testing.expect(rules.replacements[0].drop_in.?.message);
@@ -1201,7 +1192,7 @@ test "the run's rule table: every package's declared rules once, ordered by id, 
     }, &.{.{ .from = 0, .spelling = "inner.zig", .target = 1 }});
     defer f.deinit();
     // `.ID` stands in the first root for a rule whose id sorts last.
-    const found = table(&f.facts) catch |err| return err;
+    const found = table(f.arena.allocator(), &f.project, &f.memo) catch |err| return err;
     try std.testing.expectEqual(@as(usize, 3), found.len);
     try std.testing.expectEqualStrings("A002", found[0].name);
     try std.testing.expectEqualStrings("B001", found[1].name);
@@ -1218,5 +1209,5 @@ test "the run's rule table: every package's declared rules once, ordered by id, 
         .{ .name = "b/root.zig", .package = "b", .fingerprint = 2, .bytes = "pub const lint_rules = .{ .version = 2, .rules = .{" ++ rule ++ "} };\n" },
     }, &.{});
     defer twice.deinit();
-    try std.testing.expectError(error.DuplicateRule, table(&twice.facts));
+    try std.testing.expectError(error.DuplicateRule, table(twice.arena.allocator(), &twice.project, &twice.memo));
 }

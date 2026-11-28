@@ -10,7 +10,6 @@ const std = @import("std");
 const shakedown = @import("shakedown");
 const Suppression = @import("Suppression.zig");
 const Project = @import("Project.zig");
-const Facts = @import("Facts.zig");
 const PackageRules = @import("PackageRules.zig");
 const Runner = @import("Runner.zig");
 const Rule = @import("Rule.zig");
@@ -65,9 +64,8 @@ fn lintRules(bytes: []const u8) anyerror!bool {
     defer project.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var facts: Facts = .{ .project = &project, .gpa = arena.allocator(), .backing = gpa };
-    defer facts.deinit();
-    _ = try PackageRules.of(&facts, project.sources[0].id);
+    var memo: PackageRules.Memo = .{};
+    _ = try PackageRules.of(arena.allocator(), &project, &memo, project.sources[0].id);
     return true;
 }
 

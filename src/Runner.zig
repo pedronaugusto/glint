@@ -1,5 +1,6 @@
 //! Selected rules share one frozen project and one fact resolver.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Compiled = @import("Compiled.zig");
 const Project = @import("Project.zig");
 const Facts = @import("Facts.zig");
@@ -48,7 +49,7 @@ seam_sites: std.AutoHashMapUnmanaged(struct { usize, rules.Rule }, usize) = .emp
 /// Each site a rule found outside its language (`Context.unknownAt`), once, and how many each
 /// rule found.
 outside: Sites = .{},
-/// Each site a rule read in code no compiled root holds (`Facts.Unknown.not_reached`), once, and
+/// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), once, and
 /// how many each rule found.
 not_reached: Sites = .{},
 
@@ -260,8 +261,8 @@ pub fn packageRules(a: std.mem.Allocator, project: *const Project) RunError![]co
 /// declaring package's own run is incomplete, so its lint catches what would leave its rules
 /// unread in the programs that import it.
 fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
-    if (runner.facts.member(runner.facts.rootOf(runner.file), "lint_rules") == null) return;
-    const declared = try PackageRules.of(&runner.facts, runner.file);
+    if (binding.member(runner.project, binding.rootOf(runner.project, runner.file), "lint_rules") == null) return;
+    const declared = try PackageRules.of(runner.facts.gpa, runner.project, try runner.facts.memo(PackageRules.Memo), runner.file);
     const tree = &file.tree;
     for (declared.problems) |problem| if (problem.file == runner.file) {
         const start = tree.tokenStart(tree.firstToken(problem.node));
@@ -276,7 +277,7 @@ fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
 
 /// Two packages declaring one rule id, or more rules than ids, is no selection a run can make.
 fn declaredRules(facts: *Facts) RunError![]const rules.Definition {
-    return PackageRules.table(facts) catch |err| switch (err) {
+    return PackageRules.table(facts.gpa, facts.project, try facts.memo(PackageRules.Memo)) catch |err| switch (err) {
         error.DuplicateRule, error.TooManyRules => error.InvalidSelection,
         else => |other| other,
     };

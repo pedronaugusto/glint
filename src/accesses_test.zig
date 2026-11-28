@@ -1,6 +1,7 @@
 //! The construct matrix of `Facts.accesses`: each way a program writes or reads a place, an
 //! unsafe probe whose site the query must find and a safe twin it must not.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Facts = @import("Facts.zig");
 const Project = @import("Project.zig");
 const accesses = Facts.accesses;
@@ -149,7 +150,7 @@ test "accesses: each construct's probe is found and its twin is not" {
             failed = true;
             continue;
         };
-        const decl: Facts.Decl = .{ .file = file, .index = @fromBackingInt(@intCast(index)) };
+        const decl: binding.Decl = .{ .file = file, .index = @fromBackingInt(@intCast(index)) };
         const place: accesses.Place = if (row.decl) .{ .declaration = decl } else .{ .field = decl };
         const in_file = [_]Project.FileId{file};
         var sites = switch (row.query) {
@@ -215,7 +216,7 @@ test "accesses: a function copies memory between its parameters, or a value into
     var facts: Facts = .{ .project = &project, .gpa = arena.allocator() };
     defer facts.deinit();
     const function = struct {
-        fn named(p: *const Project, name: []const u8) Facts.Decl {
+        fn named(p: *const Project, name: []const u8) binding.Decl {
             for (p.sources[0].model.declarations, 0..) |d, i| {
                 if (d.kind == .function and std.mem.eql(u8, d.name, name)) return .{ .file = p.sources[0].id, .index = @fromBackingInt(@intCast(i)) };
             }
@@ -492,9 +493,9 @@ test "Facts.literalType: a switch case's item is of what the switch tests, its b
     const r = (try facts.declaration(facts.member(facts.rootOf(file), "R").?)).container;
     const tag = facts.member(u, "compare").?;
     // A statement's switch: the item names the tested union's tag.
-    try std.testing.expectEqual(Facts.Named{ .decl = tag }, try facts.literalDeclaration(file, spelledNode(tree, ".compare", 0).?, "compare"));
+    try std.testing.expectEqual(binding.Named{ .decl = tag }, try facts.literalDeclaration(file, spelledNode(tree, ".compare", 0).?, "compare"));
     // A switch giving an `R`: its item is still the union's tag; its body's literal is an `R`.
-    try std.testing.expectEqual(Facts.Named{ .decl = tag }, try facts.literalDeclaration(file, spelledNode(tree, ".compare", 1).?, "compare"));
+    try std.testing.expectEqual(binding.Named{ .decl = tag }, try facts.literalDeclaration(file, spelledNode(tree, ".compare", 1).?, "compare"));
     const made = try facts.literalType(file, spelledNode(tree, ".{ .compare = 1 }", 0).?);
     try std.testing.expect(made == .container and std.meta.eql(made.container.scope, r.scope));
 }
@@ -627,18 +628,18 @@ test "Facts.literalType: a compared enum literal is of the other operand's type,
     const pointer = (try facts.declaration(facts.member(t, "Pointer").?)).container;
     const size = (try facts.declaration(facts.member(pointer, "Size").?)).container;
     // `size != .slice`: the tag of the information's `Size`, never another `slice`.
-    try std.testing.expectEqual(Facts.Named{ .decl = facts.member(size, "slice").? }, try facts.literalDeclaration(file, spelledNode(tree, ".slice", 0).?, "slice"));
+    try std.testing.expectEqual(binding.Named{ .decl = facts.member(size, "slice").? }, try facts.literalDeclaration(file, spelledNode(tree, ".slice", 0).?, "slice"));
     // `sign == .neg`: the tag of `sign`'s own enum.
     const named = try facts.literalDeclaration(file, spelledNode(tree, ".neg", 1).?, "neg");
     try std.testing.expect(named == .decl and named.decl.file == file and !std.meta.eql(named.decl, facts.member((try facts.declaration(facts.member(facts.rootOf(file), "Other").?)).container, "neg").?));
     // `opt == .neg`, `opt` a `?Sign`: Zig coerces the literal to the optional, whose payload's
     // tag it names.
     const sign = (try facts.declaration(facts.member(facts.rootOf(file), "Sign").?)).container;
-    try std.testing.expectEqual(Facts.Named{ .decl = facts.member(sign, "neg").? }, try facts.literalDeclaration(file, spelledNode(tree, ".neg", 2).?, "neg"));
+    try std.testing.expectEqual(binding.Named{ .decl = facts.member(sign, "neg").? }, try facts.literalDeclaration(file, spelledNode(tree, ".neg", 2).?, "neg"));
     // `u == .slice`, `u` a tagged union: the union's tag, a field Zig gives no declaration
     // the same name.
     const u = (try facts.declaration(facts.member(facts.rootOf(file), "U").?)).container;
-    try std.testing.expectEqual(Facts.Named{ .decl = facts.member(u, "slice").? }, try facts.literalDeclaration(file, spelledNode(tree, ".slice", 1).?, "slice"));
+    try std.testing.expectEqual(binding.Named{ .decl = facts.member(u, "slice").? }, try facts.literalDeclaration(file, spelledNode(tree, ".slice", 1).?, "slice"));
 }
 
 test "Facts.resolve: a builtin's value of the type its first argument names (an atomic load, a read-modify-write, @unionInit; a compare-and-exchange's optional)" {

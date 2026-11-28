@@ -213,7 +213,7 @@ const Loader = struct {
     /// A `--module` names a module of the program's and a `--build-module` a dependency's build
     /// script: the build runner binds a name to the second, the program to the first. A build
     /// script's import of a name only `--module` gives reaches nothing
-    /// (`Facts.Unknown.missing_mapping`), never the library's root.
+    /// (`binding.Unknown.missing_mapping`), never the library's root.
     fn compile(self: *Loader) !void {
         const count = self.inputs.items.len;
         const build = try self.a.alloc(bool, count);

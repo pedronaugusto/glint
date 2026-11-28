@@ -23,6 +23,7 @@
 //! item, how std.mem.Allocator's `ptr`, std.Io's `userdata` and every hand-written vtable recover
 //! their owner. A `@ptrCast` from `*anyopaque` to a slice or a many-item pointer stays a finding.
 const std = @import("std");
+const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
 const Facts = @import("Facts.zig");
@@ -65,7 +66,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             var buffer: [2]Ast.Node.Index = undefined;
             const args = Facts.builtinArgs(tree, node, &buffer);
             if (args.len == 2) switch (try namespaceBinding(c, try c.resolveIn(c.file, args[0]))) {
-                .binding => |binding| try c.at(rule, token, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{binding})),
+                .binding => |raw| try c.at(rule, token, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{raw})),
                 .none => {},
                 .unknown => |why| try c.unknownAt(rule, token, why),
             };
@@ -317,7 +318,7 @@ fn rawBindings(c: *Context, rule: Rule) Context.Error!void {
         const member = tree.nodeData(node).node_and_token[1];
         if (c.inTest(member)) continue;
         switch (try namespaceBinding(c, try c.resolveIn(c.file, tree.nodeData(node).node_and_token[0]))) {
-            .binding => |binding| try c.at(rule, member, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{binding})),
+            .binding => |name| try c.at(rule, member, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{name})),
             .none => {},
             .unknown => |why| try c.unknownAt(rule, member, why),
         }
@@ -327,12 +328,12 @@ fn rawBindings(c: *Context, rule: Rule) Context.Error!void {
 /// The raw binding a holder is, or any build's choice of it is: a binding's namespace, the file
 /// itself (or a file of its directory), never a type it declares, so a constant std's portable
 /// layer takes from it (`std.posix.E.AGAIN`) is none. Unknown where the holder is.
-const Binding = union(enum) { binding: []const u8, none, unknown: Facts.Unknown };
+const Binding = union(enum) { binding: []const u8, none, unknown: binding.Unknown };
 fn namespaceBinding(c: *Context, value: Facts.Value) Context.Error!Binding {
     for (Facts.valueParts(&value)) |part| switch (part) {
         .container => |container| {
             if (container.scope != c.rootOf(container.file).scope) continue;
-            if (try bindingOf(c, container.file)) |binding| return .{ .binding = binding };
+            if (try bindingOf(c, container.file)) |raw| return .{ .binding = raw };
         },
         .unknown => |why| return .{ .unknown = why },
         else => {},
