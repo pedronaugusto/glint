@@ -366,8 +366,8 @@ pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Conta
         .function => |function| function,
         .choice => |each| if (each.len != 0) each[0] else return .no,
         // A callee not known may be one of std's readers: a governed argument handed to it is
-        // counted, never passed.
-        .any => |why| return .{ .unknown = why },
+        // counted, never passed; an argument whose type is unknown is counted for its own.
+        .any => |why| return .{ .unknown = if (all.governed) why else all.unknown.? }, // unreachable: not governed, so an argument is unknown (above)
     };
     for ([_][]const Named{ &readers, &makers }) |table| for (table) |entry| switch (try mayCallStd(self, node, entry[0])) {
         .yes => {

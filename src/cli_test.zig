@@ -521,6 +521,7 @@ test "publishing aegis's API turns the pack on and nothing more: a program file 
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two.zig", .data = "const old = @import(\"aegis_old\");\nconst Index = old.id.Id(struct {}, u16);\npub fn f(i: Index) u16 {\n    return i.raw() + 1;\n}\n" });
     const second = try runOn(a, &tmp, &.{ "--only", "A004", "--module", "aegis_old=old/src/root.zig" }, "two.zig", &status);
     defer a.free(second);
-    // A plain run types no `i`: A004's site is counted not reached, never missed.
-    try std.testing.expect(std.mem.find(u8, second, "not reached: sites in code no compiled root holds: A004") != null);
+    // A004 is hygiene: a plain run types no `i`, and hygiene says nothing where the type is
+    // not known.
+    try std.testing.expectEqual(null, std.mem.find(u8, second, "A004"));
 }

@@ -425,11 +425,11 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
                     .none => if (variable.ast.init_node.unwrap()) |init| {
                         const at = syntax.ungrouped(tree, init);
                         if (tree.nodeTag(at) == .identifier and std.zig.primitives.isPrimitive(tree.tokenSlice(tree.nodeMainToken(at)))) return .{ .primitive = tree.tokenSlice(tree.nodeMainToken(at)) };
-                        // A literal: the language's own type for it.
-                        switch (tree.nodeTag(at)) {
+                        // A literal with no type written: the language's own type for it.
+                        if (variable.ast.type_node == .none) switch (tree.nodeTag(at)) {
                             .number_literal, .char_literal, .string_literal, .multiline_string_literal => return self.resolveAt(decl.file, at, depth + 1),
                             else => {},
-                        }
+                        };
                     },
                     .typed => {},
                 }
