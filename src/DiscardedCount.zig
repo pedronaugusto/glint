@@ -8,7 +8,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 const Written = @import("Written.zig");
 
@@ -40,7 +40,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (tree.nodeTag(target) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "_")) continue;
         var call = Written.ungrouped(tree, value);
         if (tree.nodeTag(call) == .@"try") call = Written.ungrouped(tree, tree.nodeData(call).node);
-        if (!Facts.calls.written(tree, call)) continue;
+        if (!syntax.written(tree, call)) continue;
         for (counted) |path| {
             if (try Governed.stdCall(c, call, path) != .yes) continue;
             try c.at(rule, tree.nodeMainToken(node), try c.allocator.print("the count std.{s} returns is discarded: it may have moved fewer bytes than asked; use the count, or the function's *All form", .{path}));

@@ -2,7 +2,7 @@
 //! struct, where nothing keeps one from standing for the other, read from the shape alone.
 const std = @import("std");
 const Context = @import("RuleContext.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
 const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const Ast = std.zig.Ast;
@@ -92,10 +92,9 @@ fn kindOf(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!?Ki
     const last = tree.lastToken(node);
     const spelled = tree.source[tree.tokenStart(first) .. tree.tokenStart(last) + tree.tokenSlice(last).len];
     // An optional id is the id's integer where it is one (`parent_id: ?u32, child_id: ?u32`).
-    var value = try c.resolveIn(c.file, node);
-    while (value == .optional) value = value.optional.*;
+    const value = try c.resolveIn(c.file, node);
     switch (value) {
-        .unknown, .reflected => return .{ .spelled = spelled, .unknown = true },
+        .unknown => return .{ .spelled = spelled, .unknown = true },
         // `@Int` of a width computed as the program compiles: an integer, which one unread.
         .primitive => |name| return if (std.mem.eql(u8, name, "@Int")) .{ .spelled = spelled, .all = true, .unknown = true } else .{ .spelled = spelled, .integers = try c.allocator.dupe([]const u8, &.{integer(value) orelse return null}), .all = true },
         .alternatives => |each| {
@@ -242,16 +241,16 @@ fn upper(word: []const u8) bool {
 }
 
 /// The integer type a resolved value names, by its spelling in Zig (`u32`, `usize`, `c_uint`).
-fn integer(value: Facts.Value) ?[]const u8 {
+fn integer(value: Typed.Value) ?[]const u8 {
     const name = switch (value) {
         .primitive => |name| name,
         // Its callers read a choice part by part: a choice is no one integer type.
         .alternatives => return null,
         else => return null,
     };
-    // By `Facts.integerType`, the one reading of a primitive integer: Zig's `uN`, `iN`,
+    // By `Typed.integerType`, the one reading of a primitive integer: Zig's `uN`, `iN`,
     // `usize`, `isize` and C's (`c_uint`); `comptime_int` is no type a value is held in.
-    return switch (Facts.integerType(value, 64)) {
+    return switch (Typed.integerType(value, 64)) {
         .int => name,
         .literal, .unknown => null,
     };

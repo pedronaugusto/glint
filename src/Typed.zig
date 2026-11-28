@@ -1,0 +1,1346 @@
+//! The run's types: what the compiler gave the program (`compiled/Answers.zig`, read from the
+//! DWARF of its compiled roots) at what the source binds by spelling (`binding.zig`). Glint infers
+//! no type. A name is bound by the AST; a local's, a parameter's, a field's, a global's or a
+//! result's type is the compilation's; anything else is unknown and why: `untyped` where the
+//! compilation gives no type for the site (an expression's own type, a value fixed at compile
+//! time), `not_reached` where no compiled root holds it or none is given. A ban counts an unknown,
+//! hygiene says nothing of it. The run owns one, for every file it checks.
+const std = @import("std");
+const Ast = std.zig.Ast;
+const Project = @import("Project.zig");
+const Model = @import("Model.zig");
+const Compiled = @import("Compiled.zig");
+const answers = @import("compiled/Answers.zig");
+const binding = @import("binding.zig");
+const syntax = @import("syntax.zig");
+const Decl = binding.Decl;
+const Unknown = binding.Unknown;
+const Named = binding.Named;
+const Is = binding.Is;
+const Typed = @This();
+
+project: *const Project,
+/// The run's allocator: what it answers, and what a `memo` holds, lives until the run ends.
+gpa: std.mem.Allocator,
+/// The program's compiled roots; none: no type is the compiler's, and each is not reached.
+compiled: []const *const Compiled = &.{},
+memos: std.AutoHashMapUnmanaged(u64, *anyopaque) = .empty,
+/// The handle a rule's context holds (`RuleContext.hold`).
+door: Door = .{},
+
+pub const Error = binding.Error;
+/// The handle a rule's context holds: the run is reached from it only by the context, which gets
+/// it back from the field (`@fieldParentPtr`); it carries nothing a rule can read.
+pub const Door = struct { mark: u8 = 0 };
+
+/// A container: a file's own structure or one the source writes. `made`: a type function's
+/// instance, the compilation's entry for it, whose fields' and methods' types carry the
+/// arguments it was made with. Identity is `file` and `scope`.
+pub const Container = struct {
+    file: Project.FileId,
+    scope: Model.Scope.Id,
+    made: ?answers.Instance = null,
+};
+pub const Size = std.builtin.Type.Pointer.Size;
+/// A pointer to a value of `child`'s type, of the size its type gives.
+pub const Pointer = struct { child: *const Value, size: Size };
+
+/// What an expression is: a type (`container`, or a `primitive` named), a value of one (an
+/// `instance` of a container, a `primitive`'s, a `pointer`), a function, one of several the
+/// compiled instances give (`alternatives`, never nested, never holding an unknown), or unknown.
+pub const Value = union(enum) {
+    unknown: Unknown,
+    primitive: []const u8,
+    container: Container,
+    instance: Container,
+    function: Decl,
+    pointer: Pointer,
+    alternatives: []const Value,
+
+    pub fn known(self: Value) bool {
+        return self != .unknown;
+    }
+};
+
+pub fn deinit(self: *Typed) void {
+    self.memos.deinit(self.gpa);
+    self.* = undefined;
+}
+
+/// The run's one `T`, made empty the first time it is asked: what a rule keeps across files.
+pub fn memo(self: *Typed, comptime T: type) Error!*T {
+    const key = comptime std.hash.Wyhash.hash(0, @typeName(T));
+    const entry = try self.memos.getOrPut(self.gpa, key);
+    if (!entry.found_existing) {
+        const made = try self.gpa.create(T);
+        made.* = .{};
+        entry.value_ptr.* = made;
+    }
+    return @ptrCast(@alignCast(entry.value_ptr.*));
+}
+
+/// What the compilation leaves unanswered at a site it should type: `not_reached` without
+/// roots, `untyped` with them.
+fn missing(self: *const Typed) Value {
+    return .{ .unknown = if (self.compiled.len == 0) .not_reached else .untyped };
+}
+
+fn boxed(self: *Typed, value: Value) Error!*const Value {
+    const held = try self.gpa.create(Value);
+    held.* = value;
+    return held;
+}
+
+/// One of `parts`: the one where all are the same, unknown where one is, a choice otherwise.
+fn choose(self: *Typed, parts: []const Value) Error!Value {
+    var found: std.ArrayList(Value) = .empty;
+    for (parts) |part| {
+        for (valueParts(&part)) |one| {
+            if (one == .unknown) return one;
+            for (found.items) |seen| {
+                if (same(seen, one)) break;
+            } else try found.append(self.gpa, one);
+        }
+    }
+    return switch (found.items.len) {
+        0 => self.missing(),
+        1 => found.items[0],
+        else => .{ .alternatives = found.items },
+    };
+}
+
+/// Whether two values are one: the same container, primitive, function, or pointer to one.
+pub fn same(a: Value, b: Value) bool {
+    return switch (a) {
+        .unknown => false,
+        .primitive => |name| b == .primitive and std.mem.eql(u8, name, b.primitive),
+        .container => |c| b == .container and c.file == b.container.file and c.scope == b.container.scope and sameMade(c, b.container),
+        .instance => |c| b == .instance and c.file == b.instance.file and c.scope == b.instance.scope and sameMade(c, b.instance),
+        .function => |d| b == .function and std.meta.eql(d, b.function),
+        .pointer => |p| b == .pointer and p.size == b.pointer.size and same(p.child.*, b.pointer.child.*),
+        .alternatives => false,
+    };
+}
+
+fn sameMade(a: Container, b: Container) bool {
+    const x = a.made orelse return b.made == null;
+    const y = b.made orelse return false;
+    return x.compiled == y.compiled and x.entry == y.entry;
+}
+
+/// The value of a type the compilation gives: a value of it.
+fn valueOf(self: *Typed, t: answers.Type) Error!Value {
+    return switch (t) {
+        .primitive => |name| .{ .primitive = name },
+        .pointer => |p| .{ .pointer = .{ .child = try self.boxed(try self.valueOf(p.child.*)), .size = p.size } },
+        .container => |c| .{ .instance = .{ .file = c.file, .scope = c.scope } },
+        .instance => |i| .{ .instance = .{ .file = i.file, .scope = i.scope, .made = i } },
+    };
+}
+
+/// Whether a node of `file` is in code a compiled root holds, or there are none.
+pub fn reached(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    if (self.compiled.len == 0) return true;
+    const tree = &self.project.at(file).file.tree;
+    const reach = try answers.site(self.project, self.compiled, file, tree.firstToken(node)) orelse return true;
+    return reach != .not_reached;
+}
+
+/// What `node` of `file` is (`Value`).
+pub fn resolve(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
+    return self.resolveAt(file, node, 0);
+}
+
+fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
+    const source = self.project.at(file);
+    if (source.file.status != .parsed) return .{ .unknown = .invalid_front_end };
+    const tree = &source.file.tree;
+    const at = syntax.ungrouped(tree, node);
+    switch (tree.nodeTag(at)) {
+        .identifier, .field_access => return switch (try binding.definition(self.gpa, self.project, file, at)) {
+            .decl => |decl| self.declarationAt(decl, depth + 1),
+            .none => blk: {
+                const name = tree.tokenSlice(tree.nodeMainToken(at));
+                break :blk if (tree.nodeTag(at) == .identifier and std.zig.primitives.isPrimitive(name)) .{ .primitive = name } else .{ .unknown = .unresolved };
+            },
+            .typed => self.memberOfValue(file, at, depth + 1),
+            .unknown => |why| .{ .unknown = why },
+        },
+        .address_of => {
+            const operand = try self.resolveAt(file, tree.nodeData(at).node, depth + 1);
+            if (operand == .unknown) return operand;
+            return .{ .pointer = .{ .child = try self.boxed(operand), .size = .one } };
+        },
+        .deref => {
+            const operand = try self.resolveAt(file, tree.nodeData(at).node, depth + 1);
+            return switch (operand) {
+                .pointer => |p| if (p.size == .one or p.size == .c) p.child.* else .{ .unknown = .untyped },
+                .unknown => operand,
+                else => .{ .unknown = .untyped },
+            };
+        },
+        .array_access => {
+            const holder = try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1);
+            return switch (holder) {
+                .pointer => |p| if (p.size != .one) p.child.* else .{ .unknown = .untyped },
+                .unknown => holder,
+                else => .{ .unknown = .untyped },
+            };
+        },
+        .call_one, .call_one_comma, .call, .call_comma => return self.resultOf(file, at, depth + 1),
+        .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => return self.builtinValue(file, at, depth + 1),
+        .container_decl, .container_decl_trailing, .container_decl_two, .container_decl_two_trailing, .container_decl_arg, .container_decl_arg_trailing, .tagged_union, .tagged_union_trailing, .tagged_union_two, .tagged_union_two_trailing, .tagged_union_enum_tag, .tagged_union_enum_tag_trailing => {
+            return switch (try binding.holder(self.gpa, self.project, file, at)) {
+                .namespace => |ns| .{ .container = .{ .file = ns.file, .scope = ns.scope } },
+                .unknown => |why| .{ .unknown = why },
+                else => .{ .unknown = .unsupported },
+            };
+        },
+        .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range => return .{ .primitive = "type" },
+        .@"switch", .switch_comma => {
+            var parts: std.ArrayList(Value) = .empty;
+            for (tree.fullSwitch(at).?.ast.cases) |case_node| { // unreachable: the tag is a switch's
+                const target = tree.fullSwitchCase(case_node).?.ast.target_expr; // unreachable: a switch's cases are prongs
+                if (noValue(tree, target)) continue;
+                try parts.append(self.gpa, try self.resolveAt(file, target, depth + 1));
+            }
+            return self.choose(parts.items);
+        },
+        .@"if", .if_simple => {
+            const branch = tree.fullIf(at).?; // unreachable: the tag is an if's
+            const otherwise = branch.ast.else_expr.unwrap() orelse return .{ .unknown = .untyped };
+            var parts: std.ArrayList(Value) = .empty;
+            for ([_]Ast.Node.Index{ branch.ast.then_expr, otherwise }) |target| {
+                if (noValue(tree, target)) continue;
+                try parts.append(self.gpa, try self.resolveAt(file, target, depth + 1));
+            }
+            return self.choose(parts.items);
+        },
+        else => return .{ .unknown = .untyped },
+    }
+}
+
+/// Whether a branch gives no value: `@compileError`, `unreachable`, which no build that takes
+/// another branch reads.
+fn noValue(tree: *const Ast, node: Ast.Node.Index) bool {
+    const at = syntax.ungrouped(tree, node);
+    return tree.nodeTag(at) == .unreachable_literal or syntax.isBuiltin(tree, at, "@compileError");
+}
+
+/// What a builtin call gives: an import's root, the container `@This()` is in, a cast's type
+/// where `@as` writes it; any other's result is untyped.
+fn builtinValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    const tree = &self.project.at(file).file.tree;
+    const name = syntax.builtinName(tree, node) orelse return .{ .unknown = .untyped };
+    var buffer: [2]Ast.Node.Index = undefined;
+    const args = syntax.builtinArgs(tree, node, &buffer);
+    if (std.mem.eql(u8, name, "@import") and args.len == 1 and tree.nodeTag(args[0]) == .string_literal) {
+        // A name two compilations map apart: each one's root.
+        const spelling = std.zig.string_literal.parseAlloc(self.gpa, tree.tokenSlice(tree.nodeMainToken(args[0]))) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidLiteral => return .{ .unknown = .computed_import },
+        };
+        const targets = try self.project.importedAll(self.gpa, file, spelling);
+        if (targets.len > 1) {
+            var parts: std.ArrayList(Value) = .empty;
+            for (targets) |target| {
+                if (self.project.at(target).input.external) return .{ .unknown = .external };
+                if (self.project.at(target).file.tree.mode != .zig) return .{ .unknown = .untyped };
+                try parts.append(self.gpa, .{ .container = self.rootOf(target) });
+            }
+            return self.choose(parts.items);
+        }
+    }
+    if (std.mem.eql(u8, name, "@import") or std.mem.eql(u8, name, "@This")) {
+        return switch (try binding.holder(self.gpa, self.project, file, node)) {
+            .namespace => |ns| .{ .container = .{ .file = ns.file, .scope = ns.scope } },
+            .unknown => |why| .{ .unknown = why },
+            .typed => .{ .unknown = .untyped },
+            else => .{ .unknown = .unsupported },
+        };
+    }
+    if (std.mem.eql(u8, name, "@as") and args.len == 2) return self.typeValue(file, args[0], depth);
+    if (std.mem.eql(u8, name, "@field") and args.len == 2) {
+        return switch (try self.reflected(file, node)) {
+            .decl => |decl| self.declarationAt(decl, depth),
+            .none => .{ .unknown = .unresolved },
+            .unknown => |why| .{ .unknown = why },
+        };
+    }
+    return .{ .unknown = .untyped };
+}
+
+/// The value a type written at `node` gives values of: a container's instance, a primitive's,
+/// a pointer to one. Bound by spelling: the type is the one the source writes in place.
+pub fn typeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
+    const tree = &self.project.at(file).file.tree;
+    const at = syntax.ungrouped(tree, node);
+    if (tree.fullPtrType(at)) |ptr| {
+        const child = try self.typeValue(file, ptr.ast.child_type, depth + 1);
+        if (child == .unknown) return child;
+        return .{ .pointer = .{ .child = try self.boxed(child), .size = ptr.size } };
+    }
+    const written = try self.resolveAt(file, at, depth + 1);
+    return switch (written) {
+        .container => |c| .{ .instance = c },
+        .primitive => written,
+        .unknown => written,
+        .alternatives => |each| blk: {
+            var parts: std.ArrayList(Value) = .empty;
+            for (each) |one| try parts.append(self.gpa, switch (one) {
+                .container => |c| .{ .instance = c },
+                .primitive => one,
+                else => break :blk .{ .unknown = .untyped },
+            });
+            break :blk self.choose(parts.items);
+        },
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// What the declaration `decl` gives (`Value`).
+pub fn declaration(self: *Typed, decl: Decl) Error!Value {
+    return self.declarationAt(decl, 0);
+}
+
+fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
+    if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
+    const source = self.project.at(decl.file);
+    const model = &source.model;
+    const record = model.declarations[@backingInt(decl.index)];
+    switch (record.kind) {
+        .function => return .{ .function = decl },
+        .parameter, .capture => return self.local(decl),
+        .field => {
+            const container: Container = .{ .file = decl.file, .scope = record.scope };
+            if (self.kindOf(container) == .keyword_enum) return .{ .instance = container };
+            return self.declaredType(container, record.name, .field);
+        },
+        .variable => {
+            const tree = &source.file.tree;
+            const variable = tree.fullVarDecl(record.node) orelse return .{ .unknown = .invalid_front_end };
+            if (tree.tokenTag(variable.ast.mut_token) == .keyword_const) {
+                switch (try binding.declared(self.gpa, self.project, decl)) {
+                    .namespace => |ns| return .{ .container = .{ .file = ns.file, .scope = ns.scope } },
+                    // A per-target choice: each branch's.
+                    .choice => if (variable.ast.init_node.unwrap()) |init| return self.resolveAt(decl.file, init, depth + 1),
+                    .unknown => |why| return .{ .unknown = why },
+                    .none => if (variable.ast.init_node.unwrap()) |init| {
+                        const at = syntax.ungrouped(tree, init);
+                        if (tree.nodeTag(at) == .identifier and std.zig.primitives.isPrimitive(tree.tokenSlice(tree.nodeMainToken(at)))) return .{ .primitive = tree.tokenSlice(tree.nodeMainToken(at)) };
+                    },
+                    .typed => {},
+                }
+            }
+            return switch (model.scopes[@backingInt(record.scope)].kind) {
+                .file, .container => self.declaredType(.{ .file = decl.file, .scope = record.scope }, record.name, .global),
+                else => self.local(decl),
+            };
+        },
+    }
+}
+
+/// The type the compiled roots give a local, a parameter or a capture: a value of each type
+/// their instances give it.
+fn local(self: *Typed, decl: Decl) Error!Value {
+    const answer = (try answers.local(self.gpa, self.project, self.compiled, decl.file, decl.index)) orelse return self.missing();
+    const types = switch (answer) {
+        .not_reached => return .{ .unknown = .not_reached },
+        .types => |types| types,
+    };
+    var values: std.ArrayList(Value) = .empty;
+    for (types) |t| try values.append(self.gpa, try self.valueOf(t));
+    return self.choose(values.items);
+}
+
+/// A value of the type the compiled roots give `container`'s declaration `name` (`Answers.Of`).
+fn declaredType(self: *Typed, container: Container, name: []const u8, of: answers.Of) Error!Value {
+    if (container.made) |made| {
+        const t = switch (of) {
+            .field => try answers.member(self.gpa, self.project, made, name),
+            .result => try answers.result(self.gpa, self.project, made, name),
+            .global => null,
+        };
+        return if (t) |found| self.valueOf(found) else self.missing();
+    }
+    const t = (try answers.declaredType(self.gpa, self.project, self.compiled, container.file, container.scope, name, of)) orelse return self.missing();
+    return self.valueOf(t);
+}
+
+/// What `x.name` is where `x` is a value (`binding.Bound.typed`).
+fn memberOfValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    const tree = &self.project.at(file).file.tree;
+    const lhs, const name_token = tree.nodeData(node).node_and_token;
+    const name = try binding.memberName(self.gpa, tree.tokenSlice(name_token));
+    return self.memberOf(try self.resolveAt(file, lhs, depth + 1), name, depth + 1);
+}
+
+/// What the member `name` of `holder` is.
+pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Error!Value {
+    if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
+    return switch (holder) {
+        .unknown => holder,
+        .pointer => |p| switch (p.size) {
+            .one => self.memberOf(p.child.*, name, depth + 1),
+            .slice => if (std.mem.eql(u8, name, "len"))
+                .{ .primitive = "usize" }
+            else if (std.mem.eql(u8, name, "ptr"))
+                .{ .pointer = .{ .child = p.child, .size = .many } }
+            else
+                .{ .unknown = .unresolved },
+            else => .{ .unknown = .untyped },
+        },
+        .instance => |c| self.fieldOf(c, name, depth + 1),
+        .container => |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |decl| self.declarationAt(decl, depth + 1) else .{ .unknown = .unresolved },
+        .alternatives => |each| blk: {
+            var parts: std.ArrayList(Value) = .empty;
+            for (each) |one| try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
+            break :blk self.choose(parts.items);
+        },
+        .primitive, .function => .{ .unknown = .untyped },
+    };
+}
+
+/// What `name` of a value of `c` is: its field's type, its method, or its container's own
+/// declaration.
+fn fieldOf(self: *Typed, c: Container, name: []const u8, depth: usize) Error!Value {
+    const decl = binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) orelse {
+        // A type function's instance may hold a field its written container computes.
+        if (c.made != null) return self.declaredType(c, name, .field);
+        return .{ .unknown = .unresolved };
+    };
+    const record = self.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    return switch (record.kind) {
+        .function => .{ .function = decl },
+        .field => self.declaredType(c, name, .field),
+        else => self.declarationAt(decl, depth + 1),
+    };
+}
+
+/// What a call at `node` gives: the compiled result of the function it calls, where it is a
+/// written container's or an instance's.
+fn resultOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    const call = (try calls.at(self, file, node)) orelse return .{ .unknown = .untyped };
+    const function = switch (call.callee) {
+        .function => |decl| decl,
+        .choice => return .{ .unknown = .untyped },
+        .any => |why| return .{ .unknown = why },
+    };
+    _ = depth;
+    const record = self.project.at(function.file).model.declarations[@backingInt(function.index)];
+    // A type function's call: the container it returns, as the source writes it.
+    const returned = try binding.returned(self.gpa, self.project, function);
+    if (returned.len > 0) {
+        var parts: std.ArrayList(Value) = .empty;
+        var all_namespaces = true;
+        for (returned) |one| switch (one) {
+            .namespace => |ns| try parts.append(self.gpa, .{ .container = .{ .file = ns.file, .scope = ns.scope } }),
+            else => all_namespaces = false,
+        };
+        if (all_namespaces) return self.choose(parts.items);
+    }
+    // A method of an instance: its result with the instance's arguments.
+    if (call.receiver == .bound) {
+        const holder = try self.resolve(file, call.receiver.bound);
+        const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
+        if (inner == .instance) return self.declaredType(inner.instance, record.name, .result);
+    }
+    return self.declaredType(.{ .file = function.file, .scope = record.scope }, record.name, .result);
+}
+
+/// The keyword a container is declared with; a file is a struct.
+pub fn kindOf(self: *const Typed, container: Container) ?std.zig.Token.Tag {
+    const node = self.project.at(container.file).model.scopes[@backingInt(container.scope)].node;
+    if (node == .root) return .keyword_struct;
+    const tree = &self.project.at(container.file).file.tree;
+    var buffer: [2]Ast.Node.Index = undefined;
+    const decl = tree.fullContainerDecl(&buffer, node) orelse return null;
+    return tree.tokenTag(decl.ast.main_token);
+}
+
+/// The containers a value is of or is, through pointers and choices; empty where it is none.
+pub fn containersOf(self: *Typed, value: Value, out: *std.ArrayList(Container)) Error!void {
+    switch (value) {
+        .container, .instance => |c| try out.append(self.gpa, c),
+        .pointer => |p| try self.containersOf(p.child.*, out),
+        .alternatives => |each| for (each) |one| try self.containersOf(one, out),
+        else => {},
+    }
+}
+
+/// The declaration a name or member access at `node` refers to: bound by spelling, or a member
+/// of the value's compiled type.
+pub fn definition(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Named {
+    return switch (try binding.definition(self.gpa, self.project, file, node)) {
+        .decl => |decl| .{ .decl = decl },
+        .none => .none,
+        .unknown => |why| .{ .unknown = why },
+        .typed => blk: {
+            const tree = &self.project.at(file).file.tree;
+            const lhs, const name_token = tree.nodeData(node).node_and_token;
+            const name = try binding.memberName(self.gpa, tree.tokenSlice(name_token));
+            break :blk self.memberDecl(try self.resolve(file, lhs), name);
+        },
+    };
+}
+
+/// The one declaration `name` names on what `holder` is or holds.
+fn memberDecl(self: *Typed, holder: Value, name: []const u8) Error!Named {
+    if (holder == .unknown) return .{ .unknown = holder.unknown };
+    var found: std.ArrayList(Container) = .empty;
+    try self.containersOf(holder, &found);
+    if (found.items.len == 0) return switch (holder) {
+        .primitive => .none,
+        else => .{ .unknown = .untyped },
+    };
+    var one: ?Decl = null;
+    for (found.items) |c| {
+        const decl = binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) orelse return .{ .unknown = .unresolved };
+        if (one) |seen| {
+            if (!std.meta.eql(seen, decl)) return .{ .unknown = .unsupported };
+        } else one = decl;
+    }
+    return .of(one);
+}
+
+/// The declaration a reflective builtin at `node` names: `@field(x, "name")` on a container or
+/// a value of one.
+pub fn reflected(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Named {
+    const tree = &self.project.at(file).file.tree;
+    var buffer: [2]Ast.Node.Index = undefined;
+    const args = syntax.builtinArgs(tree, node, &buffer);
+    if (args.len != 2) return .none;
+    const name = switch (try self.fieldName(file, args[1])) {
+        .name => |name| name,
+        .each_of, .names, .computed => return .{ .unknown = .comptime_dependent },
+    };
+    return self.memberDecl(try self.resolve(file, args[0]), name);
+}
+
+/// The declarations a literal's `name` (`.init`) may be, by the compiled type of the place it
+/// is written to: a declared local's or global's. Untyped at any other place.
+pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!binding.Definitions {
+    const model = &self.project.at(file).model;
+    const tree = &self.project.at(file).file.tree;
+    var at = node;
+    // `.init(...)`: the call is what the place holds.
+    if (model.parentOf(at)) |parent| {
+        var buffer: [1]Ast.Node.Index = undefined;
+        if (tree.fullCall(&buffer, parent)) |call| if (call.ast.fn_expr == at) {
+            at = parent;
+        };
+    }
+    const place = model.parentOf(at) orelse return .{ .unknown = .untyped };
+    const variable = tree.fullVarDecl(place) orelse return .{ .unknown = .untyped };
+    if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
+    const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
+    const value = try self.declaration(decl);
+    if (value == .unknown) return .{ .unknown = value.unknown };
+    var found: std.ArrayList(Container) = .empty;
+    try self.containersOf(value, &found);
+    if (found.items.len == 0) return .{ .unknown = .untyped };
+    var decls: std.ArrayList(Decl) = .empty;
+    for (found.items) |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |one| try decls.append(self.gpa, one);
+    return .{ .decls = decls.items };
+}
+
+fn declarationOfVar(model: *const Model, file: Project.FileId, node: Ast.Node.Index) ?Decl {
+    for (model.declarations, 0..) |record, i| {
+        if (record.kind == .variable and record.node == node) return .{ .file = file, .index = @fromBackingInt(@intCast(i)) };
+    }
+    return null;
+}
+
+/// The type a cast at `node` makes: the compiled type of the declaration it initializes, or
+/// the type `@as` writes around it. Untyped at any other place: the result location's.
+pub fn castType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
+    const model = &self.project.at(file).model;
+    const tree = &self.project.at(file).file.tree;
+    var at = node;
+    var place = model.parentOf(at) orelse return .{ .unknown = .untyped };
+    while (tree.nodeTag(place) == .grouped_expression) {
+        at = place;
+        place = model.parentOf(at) orelse return .{ .unknown = .untyped };
+    }
+    if (tree.fullVarDecl(place)) |variable| {
+        if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
+        const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
+        return self.declaration(decl);
+    }
+    if (syntax.isBuiltin(tree, place, "@as")) {
+        var buffer: [2]Ast.Node.Index = undefined;
+        const args = syntax.builtinArgs(tree, place, &buffer);
+        if (args.len == 2 and args[1] == at) return self.typeValue(file, args[0], 0);
+    }
+    return .{ .unknown = .untyped };
+}
+
+/// A value fixed at compile time, as written in place: a `bool`, an integer, an enum literal.
+pub const Comptime = union(enum) {
+    boolean: bool,
+    integer: i128,
+    tag: struct { name: []const u8, of: ?Container },
+};
+
+/// The value `node` writes in place where it is one fixed at compile time; null for any other,
+/// which only the compilation fixes.
+pub fn comptimeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?Comptime {
+    const tree = &self.project.at(file).file.tree;
+    const at = syntax.ungrouped(tree, node);
+    const token = tree.nodeMainToken(at);
+    return switch (tree.nodeTag(at)) {
+        .identifier => if (std.mem.eql(u8, tree.tokenSlice(token), "true")) .{ .boolean = true } else if (std.mem.eql(u8, tree.tokenSlice(token), "false")) .{ .boolean = false } else null,
+        .number_literal => switch (std.zig.parseNumberLiteral(tree.tokenSlice(token))) {
+            .int => |n| .{ .integer = n },
+            .big_int => null,
+            else => null,
+        },
+        .enum_literal => .{ .tag = .{ .name = try binding.memberName(self.gpa, tree.tokenSlice(token)), .of = null } },
+        else => null,
+    };
+}
+
+/// The field name a builtin's argument spells: a string written in place; any other is one the
+/// program computes.
+pub const FieldName = union(enum) { name: []const u8, each_of: Container, names: []const []const u8, computed };
+
+pub fn fieldName(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!FieldName {
+    const tree = &self.project.at(file).file.tree;
+    const at = syntax.ungrouped(tree, node);
+    if (tree.nodeTag(at) != .string_literal) return .computed;
+    const text = std.zig.string_literal.parseAlloc(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidLiteral => return .computed,
+    };
+    return .{ .name = text };
+}
+
+/// Whether `name` is a field `holder`'s container declares, read on its own type.
+pub fn fieldNameOwn(self: *Typed, file: Project.FileId, holder: Ast.Node.Index, name: Ast.Node.Index) Error!bool {
+    const spelled = switch (try self.fieldName(file, name)) {
+        .name => |one| one,
+        else => return false,
+    };
+    var found: std.ArrayList(Container) = .empty;
+    try self.containersOf(try self.resolve(file, holder), &found);
+    if (found.items.len == 0) return false;
+    for (found.items) |c| if (!self.hasField(c, spelled)) return false;
+    return true;
+}
+
+fn hasField(self: *const Typed, c: Container, name: []const u8) bool {
+    const model = &self.project.at(c.file).model;
+    for (model.declarations) |decl| if (decl.kind == .field and decl.scope == c.scope and std.mem.eql(u8, decl.name, name)) return true;
+    return false;
+}
+
+/// Whether a field name may be `name`.
+pub fn mayName(self: *const Typed, field_name: FieldName, name: []const u8) bool {
+    return switch (field_name) {
+        .name => |spelled| std.mem.eql(u8, spelled, name),
+        .each_of => |container| self.hasField(container, name),
+        .names => |each| for (each) |one| {
+            if (std.mem.eql(u8, one, name)) break true;
+        } else false,
+        .computed => true,
+    };
+}
+
+/// Whether `node` is a value, never a type: an address, a dereference, a slice or a literal; a
+/// `var`; a parameter neither `comptime` nor `anytype`; a name whose compiled type is a value's.
+pub fn isValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    const tree = &self.project.at(file).file.tree;
+    const model = &self.project.at(file).model;
+    const at = syntax.ungrouped(tree, node);
+    switch (tree.nodeTag(at)) {
+        .address_of, .deref, .slice, .slice_open, .slice_sentinel, .string_literal, .multiline_string_literal, .number_literal, .char_literal => return true,
+        .array_init_dot, .array_init_dot_comma, .array_init_dot_two, .array_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma, .struct_init_dot_two, .struct_init_dot_two_comma => return true,
+        .identifier => {
+            const index = (model.reference(at) orelse return false).declaration orelse return false;
+            const record = model.declarations[@backingInt(index)];
+            switch (record.kind) {
+                .parameter => {
+                    if (record.token > 0 and tree.tokenTag(record.token - 1) == .keyword_comptime) return false;
+                    var buffer: [1]Ast.Node.Index = undefined;
+                    _ = &buffer;
+                    const value = try self.declaration(.{ .file = file, .index = index });
+                    return value == .instance or value == .pointer or (value == .primitive and !std.mem.eql(u8, value.primitive, "type"));
+                },
+                .variable => {
+                    const variable = tree.fullVarDecl(record.node) orelse return false;
+                    if (tree.tokenTag(variable.ast.mut_token) == .keyword_var) return true;
+                },
+                else => {},
+            }
+            const value = try self.declaration(.{ .file = file, .index = index });
+            return value == .instance or value == .pointer;
+        },
+        else => {
+            const value = try self.resolve(file, at);
+            return value == .instance or value == .pointer;
+        },
+    }
+}
+
+/// Whether the type written at `node` is `type`.
+pub fn typeIsType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    const value = try self.resolve(file, node);
+    return value == .primitive and std.mem.eql(u8, value.primitive, "type");
+}
+
+/// Whether `node` names a `comptime` parameter.
+pub fn comptimeParameter(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) bool {
+    const t = &self.project.at(file).file.tree;
+    if (t.nodeTag(node) != .identifier) return false;
+    const model = &self.project.at(file).model;
+    const index = (model.reference(node) orelse return false).declaration orelse return false;
+    const record = model.declarations[@backingInt(index)];
+    return record.kind == .parameter and record.token > 0 and t.tokenTag(record.token - 1) == .keyword_comptime;
+}
+
+/// The function whose body holds `node`.
+pub fn functionHolding(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) ?Decl {
+    const model = &self.project.at(file).model;
+    const tree = &self.project.at(file).file.tree;
+    var at = model.parentOf(node);
+    while (at) |parent| : (at = model.parentOf(parent)) {
+        if (tree.nodeTag(parent) != .fn_decl) continue;
+        for (model.declarations, 0..) |decl, i| {
+            if (decl.kind != .function) continue;
+            if (decl.node == parent or model.parentOf(decl.node) == parent) return .{ .file = file, .index = @fromBackingInt(@intCast(i)) };
+        }
+        return null;
+    }
+    return null;
+}
+
+/// The declaration an alias chain from `decl` ends at (`binding.origin`).
+pub fn origin(self: *Typed, decl: Decl) Error!Named {
+    return binding.origin(self.gpa, self.project, decl);
+}
+
+/// The declarations an alias chain from `decl` may end at: the one it ends at.
+pub fn origins(self: *Typed, decl: Decl) Error!binding.Definitions {
+    return switch (try self.origin(decl)) {
+        .decl => |one| .{ .decls = try self.gpa.dupe(Decl, &.{one}) },
+        .none => .{ .decls = &.{} },
+        .unknown => |why| .{ .unknown = why },
+    };
+}
+
+/// What a type function returns, as the source writes it: the container, or the choice of
+/// containers; null where it returns anything else.
+pub fn template(self: *Typed, decl: Decl) Error!?Value {
+    const returned = try binding.returned(self.gpa, self.project, decl);
+    if (returned.len == 0) return null;
+    var parts: std.ArrayList(Value) = .empty;
+    for (returned) |one| switch (one) {
+        .namespace => |ns| try parts.append(self.gpa, .{ .container = .{ .file = ns.file, .scope = ns.scope } }),
+        .choice => |each| for (each) |inner| switch (inner) {
+            .namespace => |ns| try parts.append(self.gpa, .{ .container = .{ .file = ns.file, .scope = ns.scope } }),
+            else => return null,
+        },
+        else => return null,
+    };
+    return try self.choose(parts.items);
+}
+
+/// The node a function's scope is recorded at: its declaration with a body, else its prototype.
+fn scopeNode(self: *const Typed, function: Decl) Ast.Node.Index {
+    const model = &self.project.at(function.file).model;
+    const proto = model.declarations[@backingInt(function.index)].node;
+    const tree = &self.project.at(function.file).file.tree;
+    if (model.parentOf(proto)) |parent| if (tree.nodeTag(parent) == .fn_decl) return parent;
+    return proto;
+}
+
+/// Whether `node` is in `body` of the function `whole`, not of one declared inside it.
+fn ownStatement(self: *const Typed, file: Project.FileId, whole: Ast.Node.Index, body: Ast.Node.Index, node: Ast.Node.Index) bool {
+    const tree = &self.project.at(file).file.tree;
+    const model = &self.project.at(file).model;
+    const token = tree.nodeMainToken(node);
+    if (token < tree.firstToken(body) or token > tree.lastToken(body)) return false;
+    var parent = model.parentOf(node);
+    while (parent) |p| : (parent = model.parentOf(p)) if (tree.nodeTag(p) == .fn_decl) break;
+    return parent == whole;
+}
+
+/// What each `return` of `function`'s own body gives (not a function's declared inside it);
+/// null where it has no body glint reads (an `extern`, a prototype).
+pub fn returnedValues(self: *Typed, function: Decl) Error!?[]const Ast.Node.Index {
+    const tree = &self.project.at(function.file).file.tree;
+    const whole = self.scopeNode(function);
+    if (tree.nodeTag(whole) != .fn_decl) return null;
+    const body = tree.nodeData(whole).node_and_node[1];
+    var found: std.ArrayList(Ast.Node.Index) = .empty;
+    for (tree.nodes.items(.tag), 0..) |tag, i| {
+        if (tag != .@"return") continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (!self.ownStatement(function.file, whole, body, node)) continue;
+        try found.append(self.gpa, tree.nodeData(node).opt_node.unwrap() orelse continue);
+    }
+    return found.items;
+}
+
+/// The member `name` of a container (`binding.member`).
+pub fn member(self: *const Typed, container: Container, name: []const u8) ?Decl {
+    return binding.member(self.project, .{ .file = container.file, .scope = container.scope }, name);
+}
+
+/// A file's own container.
+pub fn rootOf(self: *const Typed, file: Project.FileId) Container {
+    return .{ .file = file, .scope = self.project.at(file).model.root() };
+}
+
+const Outside = struct { built: bool = false, std_files: binding.FileSet = .empty };
+
+fn outside(self: *Typed) Error!*const Outside {
+    const found = try self.memo(Outside);
+    if (found.built) return found;
+    found.built = true;
+    found.std_files = try binding.stdFiles(self.gpa, self.project);
+    return found;
+}
+
+/// Whether `file` is one of std's: a file std's import reaches.
+pub fn standard(self: *Typed, file: Project.FileId) Error!bool {
+    return (try self.outside()).std_files.contains(@backingInt(file));
+}
+
+/// Whether `file` is the program's: every loaded file but std's.
+pub fn program(self: *Typed, file: Project.FileId) Error!bool {
+    return !try self.standard(file);
+}
+
+/// Whether a caller outside the file can name what is declared in `scope`, as Z012 reads the
+/// package's surface: `Model.surfaceReachable`, or a container a private declaration holds that
+/// a public constant the surface reaches names (`pub const Api = Impl;`).
+pub fn onSurface(self: *Typed, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
+    const model = &self.project.at(file).model;
+    const tree = &self.project.at(file).file.tree;
+    var inner: ?Model.Scope.Id = null;
+    var at: ?Model.Scope.Id = scope;
+    while (at) |s| : (at = model.scopes[@backingInt(s)].parent) switch (model.scopes[@backingInt(s)].kind) {
+        .container => {
+            if (inner == null) inner = s;
+            const holder = model.containerHolder(model.scopes[@backingInt(s)].node) orelse continue;
+            const decl = model.declarations[@backingInt(holder)];
+            if (decl.public or decl.exported) continue;
+            return self.aliasedOnSurface(file, s);
+        },
+        // A container a function makes is the function's: off the surface where the function
+        // is private, but where a public constant holds it.
+        .function => {
+            const decl = functionOfScope(model, tree, model.scopes[@backingInt(s)].node) orelse continue;
+            if (decl.public or decl.exported) continue;
+            return if (inner) |container| self.aliasedOnSurface(file, container) else false;
+        },
+        else => {},
+    };
+    return true;
+}
+
+fn functionOfScope(model: *const Model, tree: *const Ast, node: Ast.Node.Index) ?Model.Declaration {
+    var at = node;
+    while (tree.nodeTag(at) != .fn_decl) at = model.parentOf(at) orelse return null;
+    const proto = tree.nodeData(at).node_and_node[0];
+    for (model.declarations) |decl| if (decl.kind == .function and decl.node == proto) return decl;
+    return null;
+}
+
+/// The container a public constant declares by spelling, if it declares one.
+fn heldContainer(self: *Typed, decl: Decl) Error!?Container {
+    return switch (try binding.declared(self.gpa, self.project, decl)) {
+        .namespace => |ns| .{ .file = ns.file, .scope = ns.scope },
+        else => null,
+    };
+}
+
+/// Whether a declaration in `scope` of `file` is on the package's public surface for a
+/// consumer: on the surface as written, and in a file the exported roots reach through `pub`
+/// declarations, or in a container a public alias in one of those files holds. With no root
+/// stated nothing is known to be a consumer's: false.
+pub fn exportedSurface(self: *Typed, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
+    if (!try self.onSurface(file, scope)) return false;
+    const exported = try self.exportedReach();
+    if (exported.files.contains(@backingInt(file))) return true;
+    const model = &self.project.at(file).model;
+    var at: ?Model.Scope.Id = scope;
+    while (at) |s| : (at = model.scopes[@backingInt(s)].parent) {
+        if (model.scopes[@backingInt(s)].kind == .container and exported.containers.contains(.{ @backingInt(file), @backingInt(s) })) return true;
+    }
+    return false;
+}
+
+const Exported = struct {
+    built: bool = false,
+    files: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    containers: std.AutoHashMapUnmanaged(struct { u32, u32 }, void) = .empty,
+};
+
+fn exportedReach(self: *Typed) Error!*const Exported {
+    const exported = try self.memo(Exported);
+    if (exported.built) return exported;
+    exported.built = true;
+    var queue: std.ArrayList(Project.FileId) = .empty;
+    for (self.project.sources) |*source| if (source.input.exported) {
+        if ((try exported.files.getOrPut(self.gpa, @backingInt(source.id))).found_existing) continue;
+        try queue.append(self.gpa, source.id);
+    };
+    var next: usize = 0;
+    while (next < queue.items.len) : (next += 1) {
+        const file = queue.items[next];
+        const model = &self.project.at(file).model;
+        for (model.declarations, 0..) |decl, i| {
+            if (decl.kind != .variable or !decl.public or !model.surfaceReachable(decl.scope)) continue;
+            const held = (try self.heldContainer(.{ .file = file, .index = @fromBackingInt(@intCast(i)) })) orelse continue;
+            if (self.project.at(held.file).model.scopes[@backingInt(held.scope)].kind == .file) {
+                if ((try exported.files.getOrPut(self.gpa, @backingInt(held.file))).found_existing) continue;
+                try queue.append(self.gpa, held.file);
+            } else try exported.containers.put(self.gpa, .{ @backingInt(held.file), @backingInt(held.scope) }, {});
+        }
+    }
+    return exported;
+}
+
+/// Whether a public constant the surface reaches holds the container whose scope is `scope`.
+pub fn aliasedOnSurface(self: *Typed, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
+    const model = &self.project.at(file).model;
+    for (model.declarations, 0..) |alias, i| {
+        if (!alias.public or alias.kind != .variable or !model.surfaceReachable(alias.scope)) continue;
+        const held = (try self.heldContainer(.{ .file = file, .index = @fromBackingInt(@intCast(i)) })) orelse continue;
+        if (held.file == file and held.scope == scope) return true;
+    }
+    return false;
+}
+
+/// The parts of a value: each of a choice, or the value itself.
+pub fn valueParts(value: *const Value) []const Value {
+    if (value.* != .alternatives) return value[0..1];
+    return value.alternatives;
+}
+
+fn anyOf(a: ?bool, b: ?bool) ?bool {
+    if (a == true or b == true) return true;
+    if (a == false and b == false) return false;
+    return null;
+}
+
+fn bothOf(a: ?bool, b: ?bool) ?bool {
+    if (a == false or b == false) return false;
+    if (a == true and b == true) return true;
+    return null;
+}
+
+/// The answers a reader gives each part of a value (`valueParts`), joined as one: whether any
+/// part is so (`any`), every part (`all`), or what every part agrees on (`agreed`). An unknown
+/// part and a part the reader cannot decide (null) decide neither yes nor no.
+pub const Join = struct {
+    some: ?bool = false,
+    every: ?bool = true,
+    parts: usize = 0,
+
+    pub fn add(self: *Join, part: Value, answer: ?bool) void {
+        const given: ?bool = if (part == .unknown or part == .alternatives) null else answer;
+        self.some = anyOf(self.some, given);
+        self.every = bothOf(self.every, given);
+        self.parts += 1;
+    }
+
+    /// Yes where a part is so, no where every part is not, null otherwise.
+    pub fn any(self: Join) ?bool {
+        return if (self.parts == 0) null else self.some;
+    }
+
+    /// No where a part is not so, yes where every part is, null otherwise.
+    pub fn all(self: Join) ?bool {
+        return if (self.parts == 0) null else self.every;
+    }
+
+    /// Yes where every part is so, no where none is, null where they differ or one is unknown.
+    pub fn agreed(self: Join) ?bool {
+        if (self.all() == true) return true;
+        if (self.any() == false) return false;
+        return null;
+    }
+};
+
+/// An integer type's width and sign across the targets of one pointer width.
+pub const IntegerType = union(enum) {
+    int: struct { bits: u16, signed: bool, wide: ?u16 = null, either: bool = false },
+    literal,
+    unknown,
+};
+
+/// The integer type `value` is, at pointer width `pointer`: `uN`, `iN`, `usize`, `isize`, and
+/// C's integers as Zig's C ABI gives them. Where `wide` is set the width is the target's.
+pub fn integerType(value: Value, pointer: u16) IntegerType {
+    switch (value) {
+        .primitive => |name| {
+            const C = enum { c_char, c_short, c_ushort, c_int, c_uint, c_long, c_ulong, c_longlong, c_ulonglong, comptime_int, usize, isize };
+            const named = std.StaticStringMap(C).initComptime(.{
+                .{ "c_char", .c_char },             .{ "c_short", .c_short },       .{ "c_ushort", .c_ushort },
+                .{ "c_int", .c_int },               .{ "c_uint", .c_uint },         .{ "c_long", .c_long },
+                .{ "c_ulong", .c_ulong },           .{ "c_longlong", .c_longlong }, .{ "c_ulonglong", .c_ulonglong },
+                .{ "comptime_int", .comptime_int }, .{ "usize", .usize },           .{ "isize", .isize },
+            });
+            if (named.get(name)) |known| return switch (known) {
+                .comptime_int => .literal,
+                .usize => .{ .int = .{ .bits = pointer, .signed = false } },
+                .isize => .{ .int = .{ .bits = pointer, .signed = true } },
+                .c_char => .{ .int = .{ .bits = 8, .signed = true, .either = true } },
+                .c_short, .c_ushort => .{ .int = .{ .bits = 16, .signed = known == .c_short } },
+                .c_int, .c_uint => .{ .int = .{ .bits = if (pointer == 16) 16 else 32, .signed = known == .c_int } },
+                .c_long, .c_ulong => .{ .int = .{ .bits = 32, .signed = known == .c_long, .wide = @max(pointer, 32) } },
+                .c_longlong, .c_ulonglong => .{ .int = .{ .bits = 64, .signed = known == .c_longlong } },
+            };
+            if (name.len < 2 or (name[0] != 'u' and name[0] != 'i')) return .unknown;
+            const bits = std.fmt.parseUnsigned(u16, name[1..], 10) catch return .unknown;
+            return .{ .int = .{ .bits = bits, .signed = name[0] == 'i' } };
+        },
+        else => return .unknown,
+    }
+}
+
+/// The calls a file makes, each by its written form, with its callee bound by spelling or
+/// through the receiver's compiled type.
+pub const calls = struct {
+    pub const Callee = union(enum) {
+        function: Decl,
+        /// One of these, each known: a method of each container a receiver's compiled
+        /// instances give it.
+        choice: []const Decl,
+        /// It may call any function: why its callee is not known.
+        any: Unknown,
+    };
+    /// Whether a call binds a value as its callee's first parameter.
+    pub const Receiver = union(enum) {
+        /// It binds none: `f(a)`, `T.f(a)`, `@call`, a call through a function-pointer field.
+        none,
+        /// `x` of `x.f(a)`, bound as the first parameter.
+        bound: Ast.Node.Index,
+        /// It may bind one or not: why the holder or its member is not known.
+        unknown: Unknown,
+    };
+    /// What a call passes.
+    pub const Args = union(enum) {
+        /// In the callee's parameter order, a bound receiver first.
+        known: []const Ast.Node.Index,
+        /// Why which argument a parameter takes is not known.
+        unknown: Unknown,
+    };
+    pub const Call = struct {
+        file: Project.FileId,
+        /// The call: `f(a)`'s node, or `@call`'s.
+        node: Ast.Node.Index,
+        /// What it calls, as written: `f(a)`'s `f`, `@call`'s second argument.
+        callee_expr: Ast.Node.Index,
+        receiver: Receiver = .none,
+        args: Args,
+        /// `@call`'s modifier.
+        modifier: ?Ast.Node.Index = null,
+        callee: Callee,
+    };
+
+    const Bound = struct { receiver: Receiver, callee: Callee };
+
+    /// The call `node` makes, or null where it makes none.
+    pub fn at(typed: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?Call {
+        const tree = &typed.project.at(file).file.tree;
+        var call_buffer: [1]Ast.Node.Index = undefined;
+        if (tree.fullCall(&call_buffer, node)) |call| {
+            const fn_expr = call.ast.fn_expr;
+            const found = try bind(typed, file, fn_expr);
+            const args: Args = switch (found.receiver) {
+                .none => .{ .known = try typed.gpa.dupe(Ast.Node.Index, call.ast.params) },
+                .bound => |holder| .{ .known = try std.mem.concat(typed.gpa, Ast.Node.Index, &.{ &.{holder}, call.ast.params }) },
+                .unknown => |why| .{ .unknown = why },
+            };
+            return .{ .file = file, .node = node, .callee_expr = fn_expr, .receiver = found.receiver, .args = args, .callee = found.callee };
+        }
+        if (!syntax.isBuiltin(tree, node, "@call")) return null;
+        var buffer: [2]Ast.Node.Index = undefined;
+        const operands = syntax.builtinArgs(tree, node, &buffer);
+        if (operands.len != 3) return null;
+        // `@call` binds no receiver: a method is named through its type, the value in the tuple.
+        const found = try bind(typed, file, operands[1]);
+        const callee: Callee = if (found.receiver == .none) found.callee else .{ .any = .unsupported };
+        return .{ .file = file, .node = node, .callee_expr = operands[1], .args = try tupleArgs(typed, tree, operands[2]), .modifier = operands[0], .callee = callee };
+    }
+
+    /// What a tuple handed as a call's arguments passes: a literal's elements, in order.
+    fn tupleArgs(typed: *Typed, tree: *const Ast, node: Ast.Node.Index) Error!Args {
+        var buffer: [2]Ast.Node.Index = undefined;
+        if (tree.fullArrayInit(&buffer, node)) |literal|
+            return if (literal.ast.type_expr == .none) .{ .known = try typed.gpa.dupe(Ast.Node.Index, literal.ast.elements) } else .{ .unknown = .unsupported };
+        // `.{}` parses as a struct literal: an empty tuple.
+        if (tree.fullStructInit(&buffer, node)) |empty|
+            return if (empty.ast.type_expr == .none and empty.ast.fields.len == 0) .{ .known = &.{} } else .{ .unknown = .unsupported };
+        return .{ .unknown = .unsupported };
+    }
+
+    const State = struct { files: std.AutoHashMapUnmanaged(Project.FileId, []const Call) = .empty };
+
+    /// Every call `file` makes, as `at` reads each. Found once.
+    pub fn in(typed: *Typed, file: Project.FileId) Error![]const Call {
+        const state = try typed.memo(State);
+        if (state.files.get(file)) |kept| return kept;
+        var found: std.ArrayList(Call) = .empty;
+        const tree = &typed.project.at(file).file.tree;
+        for (0..tree.nodes.len) |i| {
+            if (try at(typed, file, @fromBackingInt(@intCast(i)))) |call| try found.append(typed.gpa, call);
+        }
+        try state.files.put(typed.gpa, file, found.items);
+        return found.items;
+    }
+
+    /// The receiver and callee of what `fn_expr` names.
+    fn bind(typed: *Typed, file: Project.FileId, fn_expr: Ast.Node.Index) Error!Bound {
+        const tree = &typed.project.at(file).file.tree;
+        const callee_node = syntax.ungrouped(tree, fn_expr);
+        switch (tree.nodeTag(callee_node)) {
+            .identifier, .field_access => {},
+            else => return .{ .receiver = .none, .callee = .{ .any = .untyped } },
+        }
+        switch (try binding.definition(typed.gpa, typed.project, file, callee_node)) {
+            .decl => |decl| return .{ .receiver = .none, .callee = try calleeOf(typed, decl) },
+            .none => return .{ .receiver = .none, .callee = .{ .any = .unresolved } },
+            .unknown => |why| return .{ .receiver = .{ .unknown = why }, .callee = .{ .any = why } },
+            .typed => {},
+        }
+        // `x.f`: a method of `x`'s compiled type, or a function value its field holds.
+        const lhs, const name_token = tree.nodeData(callee_node).node_and_token;
+        const name = try binding.memberName(typed.gpa, tree.tokenSlice(name_token));
+        const holder = try typed.resolve(file, lhs);
+        if (holder == .unknown) return .{ .receiver = .{ .unknown = holder.unknown }, .callee = .{ .any = holder.unknown } };
+        var containers: std.ArrayList(Container) = .empty;
+        try typed.containersOf(holder, &containers);
+        if (containers.items.len == 0) return .{ .receiver = .{ .unknown = .untyped }, .callee = .{ .any = .untyped } };
+        var methods: std.ArrayList(Decl) = .empty;
+        var fields = false;
+        for (containers.items) |c| {
+            const decl = typed.member(c, name) orelse return .{ .receiver = .{ .unknown = .unresolved }, .callee = .{ .any = .unresolved } };
+            const record = typed.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+            if (record.kind == .function) {
+                for (methods.items) |seen| {
+                    if (std.meta.eql(seen, decl)) break;
+                } else try methods.append(typed.gpa, decl);
+            } else fields = true;
+        }
+        if (fields and methods.items.len > 0) return .{ .receiver = .{ .unknown = .unsupported }, .callee = .{ .any = .unsupported } };
+        // A function value a field holds: called with no receiver, its callee erased.
+        if (fields) return .{ .receiver = .none, .callee = .{ .any = .erased_callee } };
+        if (methods.items.len == 1) return .{ .receiver = .{ .bound = lhs }, .callee = .{ .function = methods.items[0] } };
+        return .{ .receiver = .{ .bound = lhs }, .callee = .{ .choice = methods.items } };
+    }
+
+    /// What calling the declaration `decl` calls: the function an alias chain ends at; a
+    /// function value a `var`, a parameter, a capture or a field holds is erased.
+    fn calleeOf(typed: *Typed, decl: Decl) Error!Callee {
+        const end = switch (try typed.origin(decl)) {
+            .decl => |one| one,
+            .none => return .{ .any = .unresolved },
+            .unknown => |why| return .{ .any = why },
+        };
+        const record = typed.project.at(end.file).model.declarations[@backingInt(end.index)];
+        return switch (record.kind) {
+            .function => .{ .function = end },
+            .variable, .parameter, .capture, .field => .{ .any = .erased_callee },
+        };
+    }
+};
+
+/// One step of a place's path (`pathOf`), from the place in toward its root.
+pub const Step = struct {
+    node: Ast.Node.Index,
+    kind: enum { field, index, slice, unwrap, deref, root },
+    /// A member's holder's value (`field`).
+    holder: ?Value = null,
+    /// A member's holder, the expression it is read on (`field`).
+    receiver: ?Ast.Node.Index = null,
+    /// A member's name (`field`); null for `@field` with a name it computes.
+    name: ?[]const u8 = null,
+    /// The index an element is read at (`index`).
+    index: ?Ast.Node.Index = null,
+    /// Whether reaching this step's place from the one below crosses a pointer.
+    crosses: bool = false,
+};
+
+/// The places a place expression names, from itself in to the root it starts at.
+pub const Path = struct {
+    /// The place first, the root last (`.root`).
+    steps: []const Step,
+    /// The declaration the root names; none where the path starts at a value of its own.
+    root: Named,
+};
+
+fn pointing(value: Value) bool {
+    return switch (value) {
+        .pointer => true,
+        .instance, .container, .primitive, .function => false,
+        .unknown, .alternatives => true,
+    };
+}
+
+/// Whether `name` on a pointer `value` is a slice's own `len` or `ptr`.
+fn header(name: []const u8, value: Value) bool {
+    if (!std.mem.eql(u8, name, "len") and !std.mem.eql(u8, name, "ptr")) return false;
+    return value == .pointer and value.pointer.size == .slice;
+}
+
+/// The member read `node` is: `x.f`, or `@field(x, name)`. Null for any other node.
+pub fn memberRead(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?Step {
+    const tree = &self.project.at(file).file.tree;
+    if (tree.nodeTag(node) == .field_access) {
+        const holder = tree.nodeData(node).node_and_token[0];
+        const value = try self.resolve(file, holder);
+        const name = try binding.memberName(self.gpa, tree.tokenSlice(tree.nodeData(node).node_and_token[1]));
+        return .{ .node = node, .kind = .field, .holder = value, .receiver = holder, .name = name, .crosses = pointing(value) and !header(name, value) };
+    }
+    if (!syntax.isBuiltin(tree, node, "@field")) return null;
+    var buffer: [2]Ast.Node.Index = undefined;
+    const args = syntax.builtinArgs(tree, node, &buffer);
+    if (args.len != 2) return null;
+    const value = try self.resolve(file, args[0]);
+    const name: ?[]const u8 = switch (try self.fieldName(file, args[1])) {
+        .name => |spelled| spelled,
+        .each_of, .names, .computed => null,
+    };
+    return .{ .node = node, .kind = .field, .holder = value, .receiver = args[0], .name = name, .crosses = pointing(value) and !header(name orelse "", value) };
+}
+
+/// The path of the place `node` names, through parentheses, member reads, `@field`, elements,
+/// slices, `.?` and `.*`, to the expression it starts at.
+pub fn pathOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Path {
+    const tree = &self.project.at(file).file.tree;
+    var steps: std.ArrayList(Step) = .empty;
+    var at = node;
+    while (true) switch (tree.nodeTag(at)) {
+        .grouped_expression => at = tree.nodeData(at).node_and_token[0],
+        .array_access => {
+            const holder, const index = tree.nodeData(at).node_and_node;
+            try steps.append(self.gpa, .{ .node = at, .kind = .index, .index = index, .crosses = pointing(try self.resolve(file, holder)) });
+            at = holder;
+        },
+        .slice_open, .slice, .slice_sentinel => {
+            const holder = tree.fullSlice(at).?.ast.sliced; // unreachable: the tag is a slice's
+            try steps.append(self.gpa, .{ .node = at, .kind = .slice, .crosses = pointing(try self.resolve(file, holder)) });
+            at = holder;
+        },
+        .unwrap_optional => {
+            try steps.append(self.gpa, .{ .node = at, .kind = .unwrap });
+            at = tree.nodeData(at).node_and_token[0];
+        },
+        .deref => {
+            try steps.append(self.gpa, .{ .node = at, .kind = .deref, .crosses = true });
+            at = tree.nodeData(at).node;
+        },
+        else => {
+            if (try self.memberRead(file, at)) |step| {
+                try steps.append(self.gpa, step);
+                at = step.receiver.?; // unreachable: a member's step has its holder
+                continue;
+            }
+            try steps.append(self.gpa, .{ .node = at, .kind = .root });
+            const root: Named = if (tree.nodeTag(at) == .identifier and syntax.discard(tree, at)) .none else switch (tree.nodeTag(at)) {
+                .identifier => try self.definition(file, at),
+                else => .none,
+            };
+            return .{ .steps = steps.items, .root = root };
+        },
+    };
+}
+
+/// Whether `a` and `b` name the same place: one root declaration, and step by step the same
+/// field, the same index (one literal's value, or one name that does not change), `.?` and
+/// `.*` alike. What is not shown either way is unknown.
+pub fn samePlace(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Is {
+    const left = try self.pathOf(file, a);
+    const right = try self.pathOf(file, b);
+    var crosses = false;
+    for (left.steps) |step| crosses = crosses or step.crosses;
+    for (right.steps) |step| crosses = crosses or step.crosses;
+    const differ: Is = if (crosses) .{ .unknown = .unsupported } else .no;
+    const left_root = switch (left.root) {
+        .decl => |d| d,
+        .none => return .{ .unknown = .unsupported },
+        .unknown => |why| return .{ .unknown = why },
+    };
+    const right_root = switch (right.root) {
+        .decl => |d| d,
+        .none => return .{ .unknown = .unsupported },
+        .unknown => |why| return .{ .unknown = why },
+    };
+    if (!std.meta.eql(left_root, right_root)) return differ;
+    if (left.steps.len != right.steps.len) return differ;
+    var verdict: Is = .yes;
+    var k = left.steps.len - 1;
+    while (k > 0) {
+        k -= 1;
+        const x = left.steps[k];
+        const y = right.steps[k];
+        if (x.kind != y.kind) return differ;
+        switch (x.kind) {
+            .root, .unwrap, .deref => {},
+            .slice => verdict = .{ .unknown = .unsupported },
+            .field => {
+                const x_name = x.name orelse return .{ .unknown = .unsupported };
+                const y_name = y.name orelse return .{ .unknown = .unsupported };
+                var holders: std.ArrayList(Container) = .empty;
+                try self.containersOf(x.holder.?, &holders);
+                const holder: ?Container = if (holders.items.len == 1) holders.items[0] else null;
+                if (std.mem.eql(u8, x_name, y_name)) {
+                    if (holder == null or self.member(holder.?, x_name) == null) verdict = .{ .unknown = .unresolved };
+                    continue;
+                }
+                // Two fields of a union share its memory; of a type not known, may.
+                if (self.kindOf(holder orelse return .{ .unknown = .unresolved }) != .keyword_struct) return .{ .unknown = .unsupported };
+                if (crosses) return differ;
+                return .no;
+            },
+            .index => switch (try self.sameIndex(file, x.index.?, y.index.?)) {
+                .yes => {},
+                .no => return differ,
+                .unknown => |why| verdict = .{ .unknown = why },
+            },
+        }
+    }
+    return verdict;
+}
+
+/// Whether two indexes are one value: two integer literals' values, or one parameter or
+/// constant named by both; unknown otherwise.
+fn sameIndex(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!Is {
+    const tree = &self.project.at(file).file.tree;
+    const x = syntax.ungrouped(tree, a);
+    const y = syntax.ungrouped(tree, b);
+    if (tree.nodeTag(x) == .number_literal and tree.nodeTag(y) == .number_literal) {
+        const left = std.zig.parseNumberLiteral(tree.tokenSlice(tree.nodeMainToken(x)));
+        const right = std.zig.parseNumberLiteral(tree.tokenSlice(tree.nodeMainToken(y)));
+        if (left == .int and right == .int) return if (left.int == right.int) .yes else .no;
+        return .{ .unknown = .unsupported };
+    }
+    const left = switch (try self.definition(file, x)) {
+        .decl => |d| d,
+        .none => return .{ .unknown = .unsupported },
+        .unknown => |why| return .{ .unknown = why },
+    };
+    const right = switch (try self.definition(file, y)) {
+        .decl => |d| d,
+        .none => return .{ .unknown = .unsupported },
+        .unknown => |why| return .{ .unknown = why },
+    };
+    if (!std.meta.eql(left, right)) return .{ .unknown = .unsupported };
+    const record = self.project.at(left.file).model.declarations[@backingInt(left.index)];
+    return switch (record.kind) {
+        .parameter => .yes,
+        .variable => blk: {
+            const declaring = &self.project.at(left.file).file.tree;
+            const variable = declaring.fullVarDecl(record.node) orelse break :blk .{ .unknown = .unsupported };
+            break :blk if (declaring.tokenTag(variable.ast.mut_token) == .keyword_const) .yes else .{ .unknown = .unsupported };
+        },
+        else => .{ .unknown = .unsupported },
+    };
+}

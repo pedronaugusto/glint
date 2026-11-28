@@ -3,7 +3,7 @@ const std = @import("std");
 const binding = @import("binding.zig");
 const Compiled = @import("Compiled.zig");
 const Project = @import("Project.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
 const rules = @import("Rule.zig");
 const Report = @import("Report.zig");
 const Suppression = @import("Suppression.zig");
@@ -22,7 +22,7 @@ project: *const Project,
 config: rules.Config,
 /// The configuration given for every file no `files` entry names.
 base: rules.Config = .{},
-facts: Facts,
+typed: Typed,
 diagnostics: std.ArrayList(Report.Diagnostic) = .empty,
 /// Each finding made, by its rule, span and message: the index of its diagnostic, or null where
 /// a suppression took it. A finding is one however many times its rule reaches it (a generic's
@@ -76,8 +76,8 @@ pub const Options = struct {
     /// a canceled run is `Canceled`. Null: none is asked, and a canceller
     /// waits for the whole project.
     io: ?std.Io = null,
-    /// What the program's compiled roots established (`Facts.compiled`); none: the types are read
-    /// from the source.
+    /// What the program's compiled roots established (`Typed.compiled`); none: no type is the
+    /// compiler's, and a site that needs one is not reached.
     compiled: []const *const Compiled = &.{},
 };
 pub const FileConfig = struct { file: Project.FileId, config: rules.Config };
@@ -95,10 +95,10 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         if (@backingInt(setting.file) >= project.count()) return error.InvalidHandle;
         for (options.files[0..i]) |earlier| if (setting.file == earlier.file) return error.InvalidSelection;
     }
-    var runner: Runner = .{ .a = a, .project = project, .config = config, .base = config, .files = options.files, .facts = .{ .project = project, .gpa = a, .backing = gpa, .remaining = config.fact_budget, .compiled = options.compiled } };
-    defer runner.facts.deinit();
+    var runner: Runner = .{ .a = a, .project = project, .config = config, .base = config, .files = options.files, .typed = .{ .project = project, .gpa = a, .compiled = options.compiled } };
+    defer runner.typed.deinit();
     // The caller's rules, then those the project's packages declare (`PackageRules.table`).
-    const declared = try declaredRules(&runner.facts);
+    const declared = try declaredRules(&runner.typed);
     const definitions = try a.alloc(rules.Definition, options.project_rules.len + declared.len);
     for (options.project_rules, 0..) |rule, i| definitions[i] = rule.definition;
     @memcpy(definitions[options.project_rules.len..], declared);
@@ -114,8 +114,8 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     var metrics: std.ArrayList(Report.Metrics.File) = .empty;
     var total: Report.Metrics.Counts = .{};
     // A rule's own memory for one file (`Context.allocator`), given back when the rule is done
-    // with the file: what a rule keeps past that is on the run's arena, a `Facts.memo` and what
-    // it holds on `Facts.gpa`, a finding copied by the sink. Its pages are unmapped when it is
+    // with the file: what a rule keeps past that is on the run's arena, a `Typed.memo` and what
+    // it holds on `Typed.gpa`, a finding copied by the sink. Its pages are unmapped when it is
     // reset, so what a rule kept by mistake faults where it is read again, not reads memory
     // given to another.
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -130,9 +130,6 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         for (options.files) |setting| if (setting.file == runner.file) {
             runner.config = try withDefaults(a, setting.config, definitions);
         };
-        // Each file's analysis has its own budget: work a scan of the program did for an
-        // earlier file is kept, and charged to that file, unless that file's budget ran out.
-        runner.facts.remaining = runner.config.fact_budget;
         try runner.config.validate();
         try validateRules(runner.config, definitions);
         const file = source.file;
@@ -154,7 +151,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         }
         if (file.status == .parsed and source.model.lowered_coverage == .budget_exhausted) try runner.runError("its lowering ran out of budget, so no rule read all of it");
         if (file.status == .parsed and file.zir == null) try runner.runError("its semantic lowering was not asked for, so the rules that read it did not run");
-        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .held = Context.hold(&runner.facts), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
+        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
         try Builtins.check(&context);
         if (config.metrics) {
             const counts = try Metrics.count(&context);
@@ -180,13 +177,6 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         };
         if (file.status != .parsed) runner.complete = false;
         try runner.judgeSuppressions(file, known);
-        if (runner.facts.remaining == 0) {
-            try runner.exhausted();
-        } else if (runner.facts.short) {
-            // A unit of solving in the file's work ran short of its own budget (`Facts.enter`):
-            // it reports what it left undecided; what it built, no later file reads.
-            runner.facts.forget();
-        }
     }
     if (config.strict_suppressions and runner.stale.items.len != 0) runner.complete = false;
     std.mem.sort(Report.Diagnostic, runner.diagnostics.items, project, diagnosticLess);
@@ -252,9 +242,9 @@ fn withDefaults(a: std.mem.Allocator, config: rules.Config, definitions: []const
 /// The rules the project's packages declare (`PackageRules.table`), with the ids the run gives
 /// them, for a caller that resolves rule names before the run (glint's command line).
 pub fn packageRules(a: std.mem.Allocator, project: *const Project) RunError![]const rules.Definition {
-    var facts: Facts = .{ .project = project, .gpa = a };
-    defer facts.deinit();
-    return declaredRules(&facts);
+    var typed: Typed = .{ .project = project, .gpa = a };
+    defer typed.deinit();
+    return declaredRules(&typed);
 }
 /// Each part of a `lint_rules` this file declares that glint cannot read (PackageRules.Problem: a
 /// reference that does not resolve, a rule no entry may name, ...), where it is written: the
@@ -262,7 +252,7 @@ pub fn packageRules(a: std.mem.Allocator, project: *const Project) RunError![]co
 /// unread in the programs that import it.
 fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
     if (binding.member(runner.project, binding.rootOf(runner.project, runner.file), "lint_rules") == null) return;
-    const declared = try PackageRules.of(runner.facts.gpa, runner.project, try runner.facts.memo(PackageRules.Memo), runner.file);
+    const declared = try PackageRules.of(runner.typed.gpa, runner.project, try runner.typed.memo(PackageRules.Memo), runner.file);
     const tree = &file.tree;
     for (declared.problems) |problem| if (problem.file == runner.file) {
         const start = tree.tokenStart(tree.firstToken(problem.node));
@@ -276,8 +266,8 @@ fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
 }
 
 /// Two packages declaring one rule id, or more rules than ids, is no selection a run can make.
-fn declaredRules(facts: *Facts) RunError![]const rules.Definition {
-    return PackageRules.table(facts.gpa, facts.project, try facts.memo(PackageRules.Memo)) catch |err| switch (err) {
+fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
+    return PackageRules.table(typed.gpa, typed.project, try typed.memo(PackageRules.Memo)) catch |err| switch (err) {
         error.DuplicateRule, error.TooManyRules => error.InvalidSelection,
         else => |other| other,
     };
@@ -297,14 +287,6 @@ fn judgeSuppressions(runner: *Runner, file: *const File, known: []const rules.De
             try runner.stale.append(runner.a, .{ .name = (rules.definition(rule, known) orelse return error.InvalidSelection).name, .span = span });
         }
     }
-}
-
-/// The file's fact budget ran out: the run is incomplete, and what its analysis kept, computed
-/// short of the budget, no later file reads (`Facts.forget`).
-fn exhausted(runner: *Runner) error{OutOfMemory}!void {
-    runner.complete = false;
-    try runner.runError("its analysis ran out of the fact budget (`fact_budget`): raise it, or split the file");
-    runner.facts.forget();
 }
 
 fn diagnosticLess(project: *const Project, lhs: Report.Diagnostic, rhs: Report.Diagnostic) bool {

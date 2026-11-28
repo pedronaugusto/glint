@@ -1,5 +1,5 @@
 //! RULE_READERS: a rule of glint's that reads a value, a write, a call or a type around the
-//! shared queries (Facts.resolve, Facts.accesses, Facts.calls, Governed), by a name it spells or
+//! shared queries (Typed.resolve, Typed.calls, Typed.pathOf, Governed), by a name it spells or
 //! by the syntax it is written in, misses what the queries see: an alias, a per-build choice, a
 //! value parenthesized or held in a local. glint's own lint runs it over its rule files; the
 //! shared queries' files are where reading syntax belongs, and are not given to it.
@@ -97,11 +97,11 @@ fn checkSwitches(context: *glint.RuleContext, list: []const Allowed) glint.RuleC
     };
 }
 
-/// Facts.Value's container, by its declaration in the run's src/Facts.zig; null where the run
+/// Typed.Value's container, by its declaration in the run's src/Typed.zig; null where the run
 /// holds no such file (a project that is not glint).
 fn valueType(context: *glint.RuleContext) glint.RuleContext.Error!?ValueContainer {
     for (context.project.sources) |*source| {
-        if (!inFile(source.input.name, "src/Facts.zig")) continue;
+        if (!inFile(source.input.name, "src/Typed.zig")) continue;
         const decl = context.member(context.rootOf(source.id), "Value") orelse return null;
         return switch (try context.declaration(decl)) {
             .container => |container| container,
@@ -111,7 +111,7 @@ fn valueType(context: *glint.RuleContext) glint.RuleContext.Error!?ValueContaine
     return null;
 }
 
-/// Whether a resolved operand is a Facts.Value: an instance of its container, in each part of a
+/// Whether a resolved operand is a Typed.Value: an instance of its container, in each part of a
 /// choice; not known where a part does not resolve.
 fn isValue(context: *glint.RuleContext, value: glint.Value, value_type: ValueContainer) glint.RuleContext.Error!union(enum) { yes, no, unknown: glint.Unknown } {
     _ = context;
@@ -139,7 +139,7 @@ fn namesAlternatives(tree: *const std.zig.Ast, full: std.zig.Ast.full.Switch) bo
 /// declaration found by its spelling in one misses what resolution sees, as a rule's comparison
 /// does (`copiesBy`, a table of generics by name, answered a call through a parameter by any
 /// function so spelled). A table of text that names no declaration (a path, a rule's id) is
-/// allowed with its reason; one of declarations is keyed by the declaration (`Facts.Decl`).
+/// allowed with its reason; one of declarations is keyed by the declaration (`binding.Decl`).
 const name_tables: glint.Rule = @fromBackingInt(1001); // safe: this linter owns extension ID 1001, validated by glint.
 fn tabled(comptime list: []const Allowed) [1]glint.ProjectRule {
     return .{.{ .definition = .{ .id = name_tables, .name = "NAME_TABLES", .group = .family_policy, .purpose = "glint finds a declaration by what it resolves to, never by a table of its spelling" }, .check = struct {
@@ -163,12 +163,6 @@ const tables = [_]Allowed{
     .{ .file = "src/Token.zig", .function = "recoverShaped", .reason = "import spellings: the token-level import walk before any model exists" },
     .{ .file = "src/Token.zig", .function = "classify", .reason = "import spellings: the token-level import walk before any model exists" },
     .{ .file = "src/Governed.zig", .function = "Lookups.found", .reason = "a configured declaration path is the query, its answer a resolved declaration; program uses match by the declaration it resolves to" },
-    .{ .file = "src/Facts.zig", .function = "Analysis.named", .reason = "Zig's member lookup on an unknown holder: the name is all the holder gives, as the compiler looks it up" },
-    .{ .file = "src/Facts.zig", .function = "Analysis.Sites.by_name", .reason = "the sites a name is spelled at, an index only: each is read by resolution (reachedFromSite), none answered by its spelling" },
-    .{ .file = "src/Facts.zig", .function = "member_uses", .reason = "the member accesses spelling a name, an index only: no consumer answers from the spelling, each reads every site by resolution (its receiver, definition or callee) before counting it" },
-    .{ .file = "src/Facts.zig", .function = "comptime_fields", .reason = "a member of a holder of no known type: candidates by name, each read by declaration, joined over all of them: runtime, the answer that clears (scanCallSites, Facts.zig:11032), only where no field so named is comptime (comptimeField, 11638); a member that resolves is read by its declaration, and a holder whose type may be outside the run (holderOutside: a file it cannot parse, an unmapped or computed import, a handed-out generic's parameter) answers comptime" },
-    .{ .file = "src/Facts.zig", .function = "OutsideCalls.by_name", .reason = "outside code's calls through a member on a receiver of no known type: candidates by name, each receiver read by resolution (mayBeProgram, Facts.zig:11372), joined over all of them: not called only where every receiver so named, and every computed @field, is excluded; a run holding a file it cannot parse answers called" },
-    .{ .file = "src/Facts.zig", .function = "accesses.File.named", .reason = "members on holders of no known type: candidates by name, each a write of every field so named, joined over all of them (Each.sitesOf, Facts.zig:13380); a file the run cannot parse is unresolved memory (14229)" },
 };
 
 fn checkTables(context: *glint.RuleContext, list: []const Allowed) glint.RuleContext.Error!void {

@@ -1,7 +1,8 @@
 //! Built-in code rules use the public rule context, like project-owned rules.
 const std = @import("std");
 const binding = @import("binding.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const rules = @import("Rule.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
@@ -217,10 +218,10 @@ fn unusedImports(self: *Context) RunError!void {
         }
         const full = tree.fullVarDecl(decl.node) orelse continue;
         if (tree.tokenTag(full.ast.mut_token) != .keyword_const) continue;
-        const value = Facts.ungrouped(tree, full.ast.init_node.unwrap() orelse continue);
+        const value = syntax.ungrouped(tree, full.ast.init_node.unwrap() orelse continue);
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = Facts.builtinArgs(tree, value, &buffer);
-        if (!Facts.isBuiltin(tree, value, "@import") or args.len != 1 or tree.nodeTag(args[0]) != .string_literal) continue;
+        const args = syntax.builtinArgs(tree, value, &buffer);
+        if (!syntax.isBuiltin(tree, value, "@import") or args.len != 1 or tree.nodeTag(args[0]) != .string_literal) continue;
         try candidates.append(self.allocator, @fromBackingInt(@intCast(index)));
         try spelled.put(self.allocator, decl.name, 0);
     }
@@ -233,11 +234,11 @@ fn unusedImports(self: *Context) RunError!void {
     }
     for (0..tree.nodes.len) |n| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
-        if (!Facts.isBuiltin(tree, node, "@field")) continue;
+        if (!syntax.isBuiltin(tree, node, "@field")) continue;
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = Facts.builtinArgs(tree, node, &buffer);
+        const args = syntax.builtinArgs(tree, node, &buffer);
         if (args.len != 2) continue;
-        const name_node = Facts.ungrouped(tree, args[1]);
+        const name_node = syntax.ungrouped(tree, args[1]);
         // A computed name may be any candidate's: the file's reports are withheld.
         if (tree.nodeTag(name_node) != .string_literal) return;
         const name = std.zig.string_literal.parseAlloc(self.allocator, tree.tokenSlice(tree.nodeMainToken(name_node))) catch |err| switch (err) {
@@ -257,7 +258,7 @@ fn selected(self: *const Context, selection: []const rules.Rule) bool {
     return self.selected(selection);
 }
 
-/// Z011: each call by meaning (`Facts.calls`: a direct call, a method's, `@call`, a callee
+/// Z011: each call by meaning (`Typed.calls`: a direct call, a method's, `@call`, a callee
 /// through `@field` or a function pointer) of a deprecated declaration, or through an alias
 /// that is one. A choice of callees counts only when every one is deprecated. A callee that
 /// does not resolve is silent: a miss is allowed, a wrong report is not.
@@ -290,7 +291,7 @@ fn amendedPolicies(self: *Context) RunError!void {
     const tree = &source.file.tree;
     // Z012 reads the public surface a consumer reaches: a public function's signature, a public
     // constant's or variable's written type, and a field of a container the surface reaches, in
-    // what the exported roots reach (Facts.exportedSurface; none stated, none).
+    // what the exported roots reach (Typed.exportedSurface; none stated, none).
     if (self.config.has(.Z012)) for (source.model.declarations, 0..) |decl, i| {
         if (decl.kind != .field and !decl.public and !decl.exported) continue;
         // On the surface a consumer reaches: from the roots the package exports (8f).
@@ -467,7 +468,7 @@ fn privateSignature(self: *Context, signature: Signature, file: Project.FileId, 
 fn privateType(self: *Context, given: Signature, file: Project.FileId, written: Ast.Node.Index, depth: usize) RunError!void {
     const signature = anchored(self, given, file, written);
     const tree = &self.project.at(file).file.tree;
-    const node = Facts.ungrouped(tree, written);
+    const node = syntax.ungrouped(tree, written);
     // No one writes a type nested this deep; what is past it is not read.
     if (depth >= 128) return;
     if (tree.fullPtrType(node)) |pointer| return privateType(self, signature, file, pointer.ast.child_type, depth + 1);
@@ -506,7 +507,7 @@ fn privateType(self: *Context, given: Signature, file: Project.FileId, written: 
             if (decl.kind != .variable) return;
             const variable = held.file.tree.fullVarDecl(decl.node) orelse return;
             if (held.file.tree.tokenTag(variable.ast.mut_token) != .keyword_const) return;
-            const init = Facts.ungrouped(&held.file.tree, variable.ast.init_node.unwrap() orelse return);
+            const init = syntax.ungrouped(&held.file.tree, variable.ast.init_node.unwrap() orelse return);
             var holds: [2]Ast.Node.Index = undefined;
             if (held.file.tree.fullContainerDecl(&holds, init) == null) return;
             const scope = scopeOf(&held.model, init) orelse return;
@@ -533,7 +534,7 @@ fn publicValue(self: *Context, signature: Signature, index: Model.Declaration.Id
     const decl = source.model.declarations[@backingInt(index)];
     const variable = source.file.tree.fullVarDecl(decl.node) orelse return;
     if (variable.ast.type_node.unwrap()) |t| return privateType(self, signature, self.file, t, 0);
-    const init = Facts.ungrouped(&source.file.tree, variable.ast.init_node.unwrap() orelse return);
+    const init = syntax.ungrouped(&source.file.tree, variable.ast.init_node.unwrap() orelse return);
     if (try self.definition(self.file, init) != .none) return;
     try privateType(self, signature, self.file, init, 0);
 }
@@ -606,14 +607,19 @@ fn syntaxRules(self: *Context) RunError!void {
             // Only Z006 needs value-kind facts. Unknown facts are coverage, never spelling guesses.
             if ((self.config.has(.Z006) and !names.isSnakeCase(name)) or (self.config.has(.Z032) and names.acronymIssue(name))) {
                 var value = try self.resolveIn(self.file, expr);
+                var annotated_value = false;
                 if (v.ast.type_node.unwrap()) |type_node| {
                     const declared_type = try self.resolveIn(self.file, type_node);
                     if (declared_type == .unknown) {
                         value = declared_type;
                     } else if (!(declared_type == .primitive and std.mem.eql(u8, declared_type.primitive, "type")) and value != .function) {
                         // A non-metatype annotation describes a value, including primitive-typed constants.
-                        value = .scalar;
+                        annotated_value = true;
                     }
+                }
+                if (annotated_value) {
+                    if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case");
+                    continue;
                 }
                 // A call of a function declared to return `type` names a type, whatever its result
                 // is read as (`std.meta.Child(@TypeOf(x))`).
@@ -623,7 +629,7 @@ fn syntaxRules(self: *Context) RunError!void {
                 }
                 // A choice between types names a type; any other choice is undecided here.
                 if (value == .alternatives) value = for (value.alternatives) |one| switch (one) {
-                    .container, .primitive, .error_set, .pointer, .array, .optional, .error_union, .fn_type => {},
+                    .container, .primitive, .pointer => {},
                     .alternatives => unreachable, // unreachable: choose never nests alternatives
                     else => break .{ .unknown = .unsupported },
                 } else value.alternatives[0];
@@ -634,17 +640,13 @@ fn syntaxRules(self: *Context) RunError!void {
                         if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser");
                     },
                     // A primitive is the type or a value of it alike (`comptime R: u8`'s `R`):
-                    // the expression says which (`Facts.isValue`).
+                    // the expression says which (`Typed.isValue`).
                     .primitive => if (try self.isValue(self.file, expr)) {
                         if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case");
                     } else if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser"),
-                    .container, .error_set, .pointer, .array, .optional, .error_union, .fn_type => {
+                    .container, .pointer => {
                         if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser");
                     },
-                    // A type built from field types names a type; a value of one is a value.
-                    .reified => |built| if (!built.value) {
-                        if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser");
-                    } else if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case"),
                     .alternatives => unreachable, // unreachable: a choice is read as one of its parts above
                     .function => |definition| {
                         const target = &self.project.at(definition.file).file.tree;
@@ -721,8 +723,8 @@ fn typeParameter(self: *Context, node: Ast.Node.Index) RunError!bool {
 /// Whether `node` of `file` is the type `type`, by what it resolves to (an alias of it too).
 fn namesType(self: *Context, file: Project.FileId, node: Ast.Node.Index) RunError!bool {
     const value = try self.resolveIn(file, node);
-    var each: Facts.Join = .{};
-    for (Facts.valueParts(&value)) |part| each.add(part, switch (part) {
+    var each: Typed.Join = .{};
+    for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
         .primitive => |name| std.mem.eql(u8, name, "type"),
         .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
         else => false,
@@ -758,7 +760,7 @@ fn genericReads(self: *Context, name: []const u8) RunError!bool {
     return false;
 }
 
-/// Z016: each call by meaning (`Facts.calls`) that resolves to std's `debug.assert` and whose
+/// Z016: each call by meaning (`Typed.calls`) that resolves to std's `debug.assert` and whose
 /// first argument, as written, is a conjunction (`a and b`, through parentheses and `comptime`:
 /// `Model.conditionOf`). Nothing is followed: a conjunction a name, a block or a builtin gives is
 /// not read. A callee or argument list not known is silent.
@@ -786,11 +788,17 @@ fn unmappedImports(self: *Context) RunError!void {
     const model = &self.project.at(self.file).model;
     for (model.import_nodes) |node| {
         var b: [2]Ast.Node.Index = undefined;
-        const args = Facts.builtinArgs(tree, node, &b);
+        const args = syntax.builtinArgs(tree, node, &b);
         if (args.len != 1 or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) continue;
         const value = try self.imported(self.file, node);
-        // Zig's own per-build file, and a module whose bytes a build step makes (external): no gap.
-        if (value != .unknown or value.unknown == .zig_own or value.unknown == .external) continue;
+        // Only a name no mapping gives, or one computed as the program compiles, is a gap: a
+        // mapped file whose value is not typed here (a ZON file's), Zig's own per-build file and
+        // a module whose bytes a build step makes are none.
+        if (value != .unknown) continue;
+        switch (value.unknown) {
+            .missing_mapping, .computed_import => {},
+            else => continue,
+        }
         if (underBranch(tree, model, node)) continue;
         const at = tree.tokenLocation(0, tree.nodeMainToken(node));
         try self.refuse(try self.allocator.print("{d}:{d}: `@import({s})` names no module or file this run maps, so no rule read what it brings: map it (`--module NAME=FILE`, or the build graph's module preflight passes)", .{ at.line + 1, at.column + 1, tree.getNodeSource(args[0]) }));
@@ -808,7 +816,7 @@ fn underBranch(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool
     return false;
 }
 
-/// P005: each call by meaning (`Facts.calls`) of std's `debug.print`, wherever the file reaches
+/// P005: each call by meaning (`Typed.calls`) of std's `debug.print`, wherever the file reaches
 /// it from (std imported here, or through another file's alias); a call of a choice one of
 /// which is it is one; one whose callee may be any function is undecided.
 fn functionLengths(self: *Context) RunError!void {

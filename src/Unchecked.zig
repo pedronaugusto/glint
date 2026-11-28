@@ -26,7 +26,8 @@ const std = @import("std");
 const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const Written = @import("Written.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
@@ -48,7 +49,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             },
             else => {},
         }
-        const name = Facts.builtinName(tree, node) orelse continue;
+        const name = syntax.builtinName(tree, node) orelse continue;
         if (c.inTest(token)) continue;
         // A symbol bound or an address made as the program compiles is still called or
         // dereferenced where it runs (`const reg: *volatile u32 = @ptrFromInt(0x4000_0000);`).
@@ -64,7 +65,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // Any member of a raw binding, named by `@field` (`@field(std.c, "getpid")`).
         if (std.mem.eql(u8, name, "@field")) {
             var buffer: [2]Ast.Node.Index = undefined;
-            const args = Facts.builtinArgs(tree, node, &buffer);
+            const args = syntax.builtinArgs(tree, node, &buffer);
             if (args.len == 2) switch (try namespaceBinding(c, try c.resolveIn(c.file, args[0]))) {
                 .binding => |raw| try c.at(rule, token, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{raw})),
                 .none => {},
@@ -75,7 +76,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (!try atRuntime(c, node)) continue;
         if (std.mem.eql(u8, name, "@setRuntimeSafety")) {
             var buffer: [2]Ast.Node.Index = undefined;
-            const args = Facts.builtinArgs(tree, node, &buffer);
+            const args = syntax.builtinArgs(tree, node, &buffer);
             if (args.len != 1) continue;
             // A condition on the build mode: off in the modes whose checks it turns off. A mode
             // that builds without them (fast, small) loses nothing to it.
@@ -105,7 +106,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (std.mem.startsWith(u8, name, "@cVa")) try c.at(rule, token, try c.allocator.print("{s}: C variadic arguments read as whatever type the program names, which no build checks", .{name}));
         if (std.mem.eql(u8, name, "@setFloatMode")) {
             var buffer: [2]Ast.Node.Index = undefined;
-            const args = Facts.builtinArgs(tree, node, &buffer);
+            const args = syntax.builtinArgs(tree, node, &buffer);
             if (args.len != 1) continue;
             // The mode is a compile-time value, read as the program fixes it: written (`.optimized`),
             // through a constant holding it, or by its full name (`std.builtin.FloatMode.optimized`).
@@ -170,9 +171,8 @@ fn pointerCast(name: []const u8) bool {
 fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []const u8) Context.Error!bool {
     if (!std.mem.eql(u8, name, "@ptrCast")) return false;
     var operand = only(tree, node) orelse return false;
-    if (std.mem.eql(u8, Facts.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return false;
-    var from = try c.resolveIn(c.file, operand);
-    if (from == .optional) from = from.optional.*;
+    if (std.mem.eql(u8, syntax.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return false;
+    const from = try c.resolveIn(c.file, operand);
     if (from != .pointer or from.pointer.size != .one) return false;
     if (from.pointer.child.* != .primitive or !std.mem.eql(u8, from.pointer.child.primitive, "anyopaque")) return false;
     const made = try c.castType(c.file, node);
@@ -182,7 +182,7 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
 /// A builtin call's one argument, past parentheses.
 fn only(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, node, &buffer);
+    const args = syntax.builtinArgs(tree, node, &buffer);
     if (args.len != 1) return null;
     var operand = args[0];
     while (tree.nodeTag(operand) == .grouped_expression) operand = tree.nodeData(operand).node_and_token[0];
@@ -193,11 +193,11 @@ fn only(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
 fn recovery(tree: *const Ast, node: Ast.Node.Index, name: []const u8) bool {
     if (!std.mem.eql(u8, name, "@alignCast")) return false;
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, node, &buffer);
+    const args = syntax.builtinArgs(tree, node, &buffer);
     if (args.len != 1) return false;
     var operand = args[0];
     while (tree.nodeTag(operand) == .grouped_expression) operand = tree.nodeData(operand).node_and_token[0];
-    return std.mem.eql(u8, Facts.builtinName(tree, operand) orelse return false, "@fieldParentPtr");
+    return std.mem.eql(u8, syntax.builtinName(tree, operand) orelse return false, "@fieldParentPtr");
 }
 
 /// Whether the pointer cast at `node` is the operand of another, past parentheses.
@@ -205,7 +205,7 @@ fn nestedCast(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
     const model = &c.project.at(c.file).model;
     var parent = model.parentOf(node) orelse return false;
     while (tree.nodeTag(parent) == .grouped_expression) parent = model.parentOf(parent) orelse return false;
-    return pointerCast(Facts.builtinName(tree, parent) orelse return false);
+    return pointerCast(syntax.builtinName(tree, parent) orelse return false);
 }
 
 /// Arithmetic on, or an index into, a many-item or C pointer: it carries no length to check.
@@ -224,13 +224,10 @@ fn lengthless(c: *Context, rule: Rule) Context.Error!void {
         if (c.inTest(token) or !try atRuntime(c, node)) continue;
         if (prefetched(c, tree, node)) continue;
         const value = try c.resolveIn(c.file, operand);
-        const size: Facts.Size = if (try slicePointer(c, tree, operand)) .many else switch (value) {
+        const size: Typed.Size = if (try slicePointer(c, tree, operand)) .many else switch (value) {
             // A null size is a slicing's (a slice or a pointer to an array, never lengthless), or
             // one only a binding decides: no pass.
-            .pointer => |pointer| pointer.size orelse {
-                if (!pointer.decided) try c.unknownAt(rule, token, .comptime_dependent);
-                continue;
-            },
+            .pointer => |pointer| pointer.size,
             // An operand whose type is unknown may be a many-item pointer: no pass.
             .unknown => |why| {
                 try c.unknownAt(rule, token, why);
@@ -260,9 +257,9 @@ fn prefetched(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
         .add, .sub, .add_wrap, .sub_wrap => {},
         else => return false,
     }
-    if (!Facts.isBuiltin(tree, parent, "@prefetch")) return false;
+    if (!syntax.isBuiltin(tree, parent, "@prefetch")) return false;
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, parent, &buffer);
+    const args = syntax.builtinArgs(tree, parent, &buffer);
     return args.len != 0 and args[0] == at;
 }
 
@@ -329,8 +326,8 @@ fn rawBindings(c: *Context, rule: Rule) Context.Error!void {
 /// itself (or a file of its directory), never a type it declares, so a constant std's portable
 /// layer takes from it (`std.posix.E.AGAIN`) is none. Unknown where the holder is.
 const Binding = union(enum) { binding: []const u8, none, unknown: binding.Unknown };
-fn namespaceBinding(c: *Context, value: Facts.Value) Context.Error!Binding {
-    for (Facts.valueParts(&value)) |part| switch (part) {
+fn namespaceBinding(c: *Context, value: Typed.Value) Context.Error!Binding {
+    for (Typed.valueParts(&value)) |part| switch (part) {
         .container => |container| {
             if (container.scope != c.rootOf(container.file).scope) continue;
             if (try bindingOf(c, container.file)) |raw| return .{ .binding = raw };

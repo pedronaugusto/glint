@@ -396,7 +396,7 @@ pub const Arguments = struct {
             .format = .{ .help = "How the report is written" },
             .max_line_length = .{ .value_name = "N", .help = "The line length Z024's readability report allows, in bytes; 100 by default" },
             .max_function_lines = .{ .value_name = "N", .help = "The lines P003 allows a function; 120 by default" },
-            .fact_budget = .{ .value_name = "N", .help = "How many facts a file's analysis may resolve; 100000 by default" },
+            .fact_budget = .{ .value_name = "N", .help = "Accepted and read by nothing: glint 0.9.0 reads types with no budget" },
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
             .metrics = .{ .negatable = false, .help = "Count each file's functions and assertion calls into the report" },
             .fix = .{ .negatable = false, .help = "Apply each finding's deterministic fix to its file (the aegis pack's), and remove escapes that cover nothing; the report is the run before them" },

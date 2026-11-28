@@ -6,7 +6,7 @@ const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Project = @import("Project.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
 const Report = @import("Report.zig");
 const rules = @import("Rule.zig");
 
@@ -134,7 +134,7 @@ pub const Found = struct {
 };
 
 /// Runs `check` over the first file of `project` under `test_id`, as the runner runs a project
-/// rule: its own Facts, the file's context, a sink that keeps each finding's message.
+/// rule: its own run's types, the file's context, a sink that keeps each finding's message.
 pub fn run(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, comptime check: Check) !Found {
     return runWith(gpa, project, file, check, .none());
 }
@@ -144,15 +144,15 @@ pub fn runWith(gpa: std.mem.Allocator, project: *const Project, file: Project.Fi
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var facts: Facts = .{ .project = project, .gpa = a, .backing = gpa };
-    defer facts.deinit();
+    var typed: Typed = .{ .project = project, .gpa = a };
+    defer typed.deinit();
     var sink: Context.Sink = .{ .diagnostic = Collect.diagnostic, .refuse = Collect.refuse, .config = Collect.configOf, .outside = Collect.outside };
     var collector: Collect = .{ .gpa = gpa, .config = selected(base) };
     const before = collecting;
     collecting = &collector;
     defer collecting = before;
     const definitions = [_]rules.Definition{projectRule(check).definition};
-    var context: Context = .{ .allocator = a, .backing = gpa, .project = project, .file = file, .config = collector.config, .held = Context.hold(&facts), .definitions = &definitions, .sink = &sink };
+    var context: Context = .{ .allocator = a, .backing = gpa, .project = project, .file = file, .config = collector.config, .held = Context.hold(&typed), .definitions = &definitions, .sink = &sink };
     try check(&context, test_id);
     return collector.found;
 }

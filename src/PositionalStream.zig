@@ -6,7 +6,7 @@
 //! a call whose every callee is std's `Io.File.stdout` or `Io.File.stderr`, as written or as the
 //! value of a local or file-level `const` it names, or what a function of the program it calls
 //! returns (`callStream`, eight calls deep), followed
-//! through what gives a value (`Facts.accesses.valuesOf`: parentheses, `try`, `orelse`, an `if`'s
+//! through what gives a value (`syntax.valuesOf`: parentheses, `try`, `orelse`, an `if`'s
 //! or a `switch`'s results).
 //! A receiver that may be a stream in one branch is reported. A `var`, a parameter and a field are
 //! not followed, so the rule reports what it shows and its silence claims nothing: a call or a
@@ -18,7 +18,7 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Project = @import("Project.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 const Written = @import("Written.zig");
 
@@ -69,7 +69,7 @@ fn streamOf(c: *Context, file: Project.FileId, node: Ast.Node.Index, depth: u8) 
     var found: Stream = .none;
     for (leaves) |leaf| {
         const at = Written.ungrouped(tree, leaf);
-        const held = if (Facts.calls.written(tree, at))
+        const held = if (syntax.written(tree, at))
             try callStream(c, file, at, depth)
         else if (tree.nodeTag(at) == .identifier)
             if (constInit(c, file, at)) |init| try streamOf(c, file, init, depth + 1) else continue

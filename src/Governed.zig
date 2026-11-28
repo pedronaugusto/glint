@@ -9,7 +9,8 @@
 const std = @import("std");
 const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Rule = @import("Rule.zig").Rule;
@@ -107,11 +108,7 @@ pub fn declarations(self: *Context, source: []const u8, path: []const u8) Contex
     const memo = try self.memo(Lookups);
     memo.asked += 1;
     if (memo.found.getPtr(source)) |paths| if (paths.get(path)) |known| return known;
-    const found = try lookup(self, source, path);
-    // A walk the fact budget cut short may have missed a declaration: it is unknown, and asked
-    // again.
-    if (found != .decls and self.budgetSpent()) return .{ .unknown = .budget };
-    const answer = found;
+    const answer = try lookup(self, source, path);
     const paths = try memo.found.getOrPut(self.allocator, source);
     if (!paths.found_existing) {
         paths.key_ptr.* = try self.allocator.dupe(u8, source);
@@ -261,9 +258,9 @@ fn literalSite(self: *Context, governed: []const Governed, renamed: []const []co
 /// value and make none: they answer of the type alone.
 pub const FieldBuiltin = struct { name: Ast.Node.Index, holder: ?Ast.Node.Index };
 pub fn fieldBuiltin(tree: *const Ast, node: Ast.Node.Index) ?FieldBuiltin {
-    const builtin = Facts.builtinName(tree, node) orelse return null;
+    const builtin = syntax.builtinName(tree, node) orelse return null;
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, node, &buffer);
+    const args = syntax.builtinArgs(tree, node, &buffer);
     if (args.len != 2) return null;
     for ([_][]const u8{ "@field", "@offsetOf", "@bitOffsetOf" }) |each| if (std.mem.eql(u8, builtin, each)) return .{ .name = args[1], .holder = args[0] };
     if (std.mem.eql(u8, builtin, "@fieldParentPtr")) return .{ .name = args[0], .holder = null };
@@ -271,8 +268,8 @@ pub fn fieldBuiltin(tree: *const Ast, node: Ast.Node.Index) ?FieldBuiltin {
 }
 
 /// What a field builtin's holder is: its holder's value, or for `@fieldParentPtr` what the
-/// pointer its place gives it points at (`Facts.castTypeIn`).
-pub fn fieldHolder(self: *Context, node: Ast.Node.Index, by: FieldBuiltin) Context.Error!Facts.Value {
+/// pointer its place gives it points at (`Typed.castType`).
+pub fn fieldHolder(self: *Context, node: Ast.Node.Index, by: FieldBuiltin) Context.Error!Typed.Value {
     if (by.holder) |holder| return self.resolveIn(self.file, holder);
     const made = try self.castType(self.file, node);
     return if (made == .pointer) made.pointer.child.* else made;
@@ -281,7 +278,7 @@ pub fn fieldHolder(self: *Context, node: Ast.Node.Index, by: FieldBuiltin) Conte
 /// A field builtin by a name it ranges over or computes, or by any name where only its result
 /// names its holder: each governed member its holder has that the name may be is a site; a
 /// holder that does not resolve is the caller's to judge where a governed name may be named.
-fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, named: Facts.FieldName, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
+fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, named: Typed.FieldName, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
     // A computed name spells nothing. Reflection over a governed type is the governed ban's own
     // site (`GovernedState`), one finding whatever the name.
     if (named == .computed) return;
@@ -302,7 +299,7 @@ fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []con
         for ([_][]const []const u8{ &.{g.name}, aliases }) |list| for (list) |name| {
             if (!self.mayName(named, name) or (self.inTest(site) and g.target.production)) continue;
             if (value == .unknown) return leave(self, unread, node, value.unknown);
-            var options: std.ArrayList(Facts.Container) = .empty;
+            var options: std.ArrayList(Typed.Container) = .empty;
             try containers(self, value, &options);
             for (options.items) |container| {
                 const decl = self.member(container, name) orelse continue;
@@ -332,7 +329,7 @@ fn isField(self: *Context, g: Governed) bool {
 /// list's `append`, `ArrayList(T)`. Nothing in the callee's body is read. The callee is given;
 /// unknown where such a call is handed an argument whose type is unknown.
 pub const Reflected = union(enum) { no, yes: binding.Decl, unknown: binding.Unknown };
-pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Facts.Container) Context.Error!Reflected {
+pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Container) Context.Error!Reflected {
     if (types.len == 0) return .no;
     const tree = &self.project.at(self.file).file.tree;
     var call_buffer: [1]Ast.Node.Index = undefined;
@@ -344,7 +341,7 @@ pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Facts.Conta
     const format = try Format.of(self, tree, full.ast.params);
     for (full.ast.params, 0..) |arg, at| {
         var buffer: [2]Ast.Node.Index = undefined;
-        const written = Facts.ungrouped(tree, arg);
+        const written = syntax.ungrouped(tree, arg);
         const one = [_]Ast.Node.Index{arg};
         const parts: []const Ast.Node.Index = if (tree.fullStructInit(&buffer, written)) |literal|
             (if (literal.ast.type_expr == .none) literal.ast.fields else &one)
@@ -401,9 +398,9 @@ const Format = struct {
     /// The first parameter written as a string literal, read as a format; null where none is.
     fn of(self: *Context, tree: *const Ast, params: []const Ast.Node.Index) Context.Error!?Format {
         const at = for (params, 0..) |param, i| {
-            if (tree.nodeTag(Facts.ungrouped(tree, param)) == .string_literal) break i;
+            if (tree.nodeTag(syntax.ungrouped(tree, param)) == .string_literal) break i;
         } else return null;
-        const text = std.zig.string_literal.parseAlloc(self.allocator, tree.tokenSlice(tree.nodeMainToken(Facts.ungrouped(tree, params[at])))) catch return null;
+        const text = std.zig.string_literal.parseAlloc(self.allocator, tree.tokenSlice(tree.nodeMainToken(syntax.ungrouped(tree, params[at])))) catch return null;
         var placeholders: std.ArrayList(Placeholder) = .empty;
         var next: usize = 0;
         var i: usize = 0;
@@ -502,11 +499,10 @@ const makers = [_]Named{
 
 /// The one of `types` a value is, or points at, through optionals and error unions; of a
 /// choice, the first a part of it is (the build that takes that part makes it).
-fn madeType(value: Facts.Value, types: []const Facts.Container) ?Facts.Container {
+fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
-        .optional, .error_union => |inner| inner.*,
         .alternatives => |each| {
             for (each) |one| if (madeType(one, types)) |found| return found;
             return null;
@@ -524,11 +520,10 @@ fn madeType(value: Facts.Value, types: []const Facts.Container) ?Facts.Container
 
 /// Why a value is unknown, read through pointers, optionals and error unions as `madeType` reads
 /// it: null where it is known (a choice holds no unknown).
-pub fn unknownIn(value: Facts.Value) ?binding.Unknown {
+pub fn unknownIn(value: Typed.Value) ?binding.Unknown {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
-        .optional, .error_union => |inner| inner.*,
         .unknown => |why| return why,
         else => return null,
     };
@@ -751,7 +746,7 @@ fn matches(self: *Context, g: Governed, decl: binding.Decl) bool {
 /// its aliases. None when no alternative has it; unknown where an alias on the way does not
 /// resolve.
 fn walk(self: *Context, roots: []const Project.FileId, path: []const u8, public_only: bool) Context.Error!Declared {
-    var current: std.ArrayList(Facts.Container) = .empty;
+    var current: std.ArrayList(Typed.Container) = .empty;
     for (roots) |root| try current.append(self.allocator, self.rootOf(root));
     var found: std.ArrayList(binding.Decl) = .empty;
     var names = std.mem.splitScalar(u8, path, '.');
@@ -777,7 +772,7 @@ fn walk(self: *Context, roots: []const Project.FileId, path: []const u8, public_
 }
 
 /// The containers a value names, each alternative of a choice its own.
-fn containers(self: *Context, value: Facts.Value, out: *std.ArrayList(Facts.Container)) Context.Error!void {
+fn containers(self: *Context, value: Typed.Value, out: *std.ArrayList(Typed.Container)) Context.Error!void {
     switch (value) {
         .container, .instance => |c| try out.append(self.allocator, c),
         .pointer => |inner| try containers(self, inner.child.*, out),
@@ -820,11 +815,11 @@ fn reach(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []con
     const tree = &self.project.at(self.file).file.tree;
     const receiver_node = if (tag == .field_access) tree.nodeData(node).node_and_token[0] else blk: {
         var buffer: [2]Ast.Node.Index = undefined;
-        break :blk Facts.builtinArgs(tree, node, &buffer)[0];
+        break :blk syntax.builtinArgs(tree, node, &buffer)[0];
     };
     const receiver = try self.resolveIn(self.file, receiver_node);
     if (receiver == .unknown) return if (try refuted(self, node, tag, spelled, governed)) .{ .decls = &.{} } else .{ .unknown = receiver.unknown };
-    var options: std.ArrayList(Facts.Container) = .empty;
+    var options: std.ArrayList(Typed.Container) = .empty;
     try containers(self, receiver, &options);
     var decls: std.ArrayList(binding.Decl) = .empty;
     for (options.items) |container| {
@@ -881,7 +876,7 @@ fn refuted(self: *Context, node: Ast.Node.Index, tag: Ast.Node.Tag, spelled: []c
         }
         for (g.decls) |decl| {
             const value = try self.declaration(decl);
-            if (value != .function and value != .scalar and value != .primitive) return false;
+            if (value != .function and value != .primitive) return false;
             const call = called orelse continue;
             if (value != .function) return false;
             if (try self.accepts(decl, call, 1) or try self.accepts(decl, call, 0)) return false;
@@ -978,7 +973,7 @@ fn stdCallees(c: *Context, node: Ast.Node.Index, path: []const u8) Context.Error
 /// arguments, as a method or as a namespace's function; or it calls a member whose name spells
 /// neither theirs (`path`'s last) nor an alias's in the program (`aliasNames`). A local's name
 /// says nothing: it may hold any of them.
-fn notCalled(c: *Context, call: Facts.calls.Call, decls: []const binding.Decl, path: []const u8) Context.Error!bool {
+fn notCalled(c: *Context, call: Typed.calls.Call, decls: []const binding.Decl, path: []const u8) Context.Error!bool {
     const tree = &c.project.at(c.file).file.tree;
     var full_buffer: [1]Ast.Node.Index = undefined;
     const full = tree.fullCall(&full_buffer, call.node) orelse return false;

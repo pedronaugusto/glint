@@ -35,15 +35,14 @@ test {
     _ = @import("Runner.zig");
     _ = RuleContext;
     _ = Fix;
-    _ = @import("Facts.zig");
+    _ = @import("Typed.zig");
+    _ = @import("syntax.zig");
     _ = @import("Compiled.zig");
     _ = @import("compiled/Answers.zig");
     _ = @import("compiled/zig-0.17/Dwarf.zig");
     _ = @import("PackageRules.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("breadth_test.zig");
-    _ = @import("accesses_test.zig");
-    _ = @import("calls_test.zig");
     _ = token;
     _ = cli;
 }
@@ -70,7 +69,7 @@ pub const parseRule = @import("Rule.zig").parseConfigured;
 
 /// Immutable declaration identity and conservative value shape exposed to project rules.
 pub const Symbol = @import("binding.zig").Decl;
-pub const Value = @import("Facts.zig").Value;
+pub const Value = @import("Typed.zig").Value;
 pub const Unknown = @import("binding.zig").Unknown;
 pub const Declaration = @import("Model.zig").Declaration;
 pub const Scope = @import("Model.zig").Scope;

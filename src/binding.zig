@@ -39,6 +39,10 @@ pub const Unknown = enum {
     /// Code no compiled root holds: a function no root's build reaches, or one only another
     /// target's build compiles, so the compiler established nothing of it.
     not_reached,
+    /// A type the compiler fixes where its compilation gives none for the site: an expression's
+    /// own type (DWARF types declarations, not expressions), a value fixed at compile time, a
+    /// result location's type. Glint infers none.
+    untyped,
 
     /// What an unknown means to a ban (`RuleContext.unknownAt`). `failure`: glint's own, on code
     /// the run holds whole (a file it cannot parse, an import no mapping names, a reference it
@@ -47,12 +51,13 @@ pub const Unknown = enum {
     /// only an instantiation or the build decides (`generic`, `comptime_dependent`, `zig_own`), a
     /// name computed as it compiles (`computed_import`), code this build does not compile
     /// (`absent`), bytes a build step makes (`external`), a function value a field, a parameter
-    /// or a var holds (`erased_callee`), code no compiled root holds (`not_reached`). Counted per
+    /// or a var holds (`erased_callee`), code no compiled root holds (`not_reached`), a type the
+    /// compilation gives no site (`untyped`). Counted per
     /// rule, never a verdict.
     pub fn meaning(self: Unknown) enum { failure, outside } {
         return switch (self) {
             .invalid_front_end, .unresolved, .missing_mapping, .cycle, .budget, .unsupported => .failure,
-            .generic, .comptime_dependent, .zig_own, .computed_import, .absent, .external, .erased_callee, .not_reached => .outside,
+            .generic, .comptime_dependent, .zig_own, .computed_import, .absent, .external, .erased_callee, .not_reached, .untyped => .outside,
         };
     }
 };
@@ -101,7 +106,7 @@ pub const Bound = union(enum) {
 };
 
 /// How many aliases and holders one binding follows: more is uncertain, as a cycle is.
-const depth_limit = 64;
+pub const depth_limit = 64;
 
 /// A file's own container: the struct the file is.
 pub fn rootOf(project: *const Project, file: Project.FileId) Namespace {

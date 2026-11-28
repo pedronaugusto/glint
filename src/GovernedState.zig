@@ -22,7 +22,8 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
 const PackageRules = @import("PackageRules.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Rule = @import("Rule.zig");
@@ -69,7 +70,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
 
     // Internal fields: each field's declaration, read where a reference reaches it.
     var fields: std.ArrayList(Governed.Governed) = .empty;
-    var types: std.ArrayList(Facts.Container) = .empty;
+    var types: std.ArrayList(Typed.Container) = .empty;
     for (all, 0..) |entry, i| {
         for (entry.governance.containers) |one| try types.append(c.allocator, .{ .file = one.file, .scope = one.scope });
         for (entry.governance.internal) |decl| try fields.append(c.allocator, .{
@@ -100,7 +101,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     // Casts and reflection over a governed type.
     for (tree.nodes.items(.tag), 0..) |_, raw| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(raw));
-        const name = Facts.builtinName(tree, node) orelse continue;
+        const name = syntax.builtinName(tree, node) orelse continue;
         const token = tree.nodeMainToken(node);
         if (c.inTest(token)) continue;
         const kind: enum { cast, reflection } = if (among(&casts, name)) .cast else if (among(&reflection, name)) .reflection else continue;
@@ -154,10 +155,10 @@ const casts = [_][]const u8{ "@enumFromInt", "@intFromEnum", "@backingInt", "@fr
 /// The builtins that read a type's fields or layout by name.
 const reflection = [_][]const u8{ "@typeInfo", "@field", "@hasField", "@FieldType", "@offsetOf", "@bitOffsetOf", "@fieldParentPtr" };
 
-/// Whether a `@field`'s name is one it spells (`Facts.fieldName`'s `.name`).
+/// Whether a `@field`'s name is one it spells (`Typed.fieldName`'s `.name`).
 fn writtenName(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, node, &buffer);
+    const args = syntax.builtinArgs(tree, node, &buffer);
     if (args.len != 2) return false;
     return switch (try c.fieldName(c.file, args[1])) {
         .name => true,
@@ -172,11 +173,11 @@ fn among(names: []const []const u8, name: []const u8) bool {
 
 /// The governed type a cast's operand or result is, or a reflective builtin reads: found, none,
 /// or unknown where what it reads is unknown and none it reads is governed.
-const In = union(enum) { found: Facts.Container, none, unknown: binding.Unknown };
-fn governedIn(c: *Context, node: Ast.Node.Index, name: []const u8, cast: bool, types: []const Facts.Container) Context.Error!In {
+const In = union(enum) { found: Typed.Container, none, unknown: binding.Unknown };
+fn governedIn(c: *Context, node: Ast.Node.Index, name: []const u8, cast: bool, types: []const Typed.Container) Context.Error!In {
     const tree = &c.project.at(c.file).file.tree;
     var buffer: [2]Ast.Node.Index = undefined;
-    const args = Facts.builtinArgs(tree, node, &buffer);
+    const args = syntax.builtinArgs(tree, node, &buffer);
     if (args.len == 0) return .none;
     // `@fieldParentPtr`'s holder is the type its result points at; every other one reads its
     // first operand (`@field(h, n)`, `@typeInfo(T)`, `@offsetOf(T, n)`), a cast its last.
@@ -201,7 +202,7 @@ fn enclosingCast(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.
     const model = &c.project.at(c.file).model;
     var parent = model.parentOf(node) orelse return null;
     while (tree.nodeTag(parent) == .grouped_expression) parent = model.parentOf(parent) orelse return null;
-    return if (among(&casts, Facts.builtinName(tree, parent) orelse return null)) parent else null;
+    return if (among(&casts, syntax.builtinName(tree, parent) orelse return null)) parent else null;
 }
 
 /// The casts whose result is an integer by what they are, whatever their place.
@@ -215,7 +216,7 @@ const keeping = [_][]const u8{ "@alignCast", "@constCast", "@volatileCast", "@ad
 fn outermost(c: *Context, tree: *const Ast, node: Ast.Node.Index) Ast.Node.Index {
     var at = node;
     while (enclosingCast(c, tree, at)) |outer| {
-        if (!among(&keeping, Facts.builtinName(tree, outer).?)) break; // safe: enclosingCast gives a builtin call
+        if (!among(&keeping, syntax.builtinName(tree, outer).?)) break; // safe: enclosingCast gives a builtin call
         at = outer;
     }
     return at;
@@ -227,21 +228,20 @@ fn innermost(tree: *const Ast, node: Ast.Node.Index) Ast.Node.Index {
     var at = node;
     while (true) {
         while (tree.nodeTag(at) == .grouped_expression) at = tree.nodeData(at).node_and_token[0];
-        const name = Facts.builtinName(tree, at) orelse return at;
+        const name = syntax.builtinName(tree, at) orelse return at;
         if (!among(&casts, name)) return at;
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = Facts.builtinArgs(tree, at, &buffer);
+        const args = syntax.builtinArgs(tree, at, &buffer);
         if (args.len == 0) return at;
         at = args[args.len - 1];
     }
 }
 
 /// The one of `types` a value is, holds by pointer, optional or error union, or names as a type.
-fn madeType(value: Facts.Value, types: []const Facts.Container) ?Facts.Container {
+fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
-        .optional, .error_union => |inner| inner.*,
         .alternatives => |each| {
             for (each) |one| if (madeType(one, types)) |found| return found;
             return null;
@@ -329,7 +329,7 @@ fn bareUse(c: *Context, tree: *const Ast, model: *const Model, value: Ast.Node.I
         .add, .sub, .mul, .div, .mod, .negation, .assign_add, .assign_sub, .assign_mul, .assign_div, .assign_mod => "arithmetic",
         .equal_equal, .bang_equal, .less_than, .greater_than, .less_or_equal, .greater_or_equal => "a comparison",
         else => {
-            const builtin = Facts.builtinName(tree, parent) orelse return null;
+            const builtin = syntax.builtinName(tree, parent) orelse return null;
             if (!std.mem.eql(u8, builtin, "@intCast") and !std.mem.eql(u8, builtin, "@truncate")) return null;
             // Only a cast into a type that cannot hold every value of the exit's: a widening
             // loses nothing, and a width either side's build decides is not read (hygiene).
@@ -366,7 +366,7 @@ fn constLocal(tree: *const Ast, model: *const Model, value: Ast.Node.Index) ?Mod
 /// An integer type of a width every build gives it (`u32`, `i7`), as a value's type names it.
 const Int = struct { signed: bool, bits: u16 };
 
-fn intType(value: Facts.Value) ?Int {
+fn intType(value: Typed.Value) ?Int {
     const name = switch (value) {
         .primitive => |name| name,
         // A width a build chooses is not read: hygiene is silent where it does not know.
@@ -386,7 +386,7 @@ fn holdsAll(into: Int, from: Int) bool {
 }
 
 /// The entry that governs `container`.
-fn ofContainer(all: []const Entry, container: Facts.Container) ?Entry {
+fn ofContainer(all: []const Entry, container: Typed.Container) ?Entry {
     for (all) |each| for (each.governance.containers) |one| if (one.file == container.file and one.scope == container.scope) return each;
     return null;
 }

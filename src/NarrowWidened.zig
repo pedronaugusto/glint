@@ -13,7 +13,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Written = @import("Written.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
@@ -24,9 +24,9 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // The destination's written type and the value it is given.
         const destination: Ast.Node.Index, const value: Ast.Node.Index = switch (tag) {
             .builtin_call_two, .builtin_call_two_comma => blk: {
-                if (!Facts.isBuiltin(tree, node, "@as")) continue;
+                if (!syntax.isBuiltin(tree, node, "@as")) continue;
                 var buffer: [2]Ast.Node.Index = undefined;
-                const args = Facts.builtinArgs(tree, node, &buffer);
+                const args = syntax.builtinArgs(tree, node, &buffer);
                 if (args.len != 2) continue;
                 break :blk .{ args[0], args[1] };
             },

@@ -1,7 +1,7 @@
 //! What the compilation (`Compiled.zig`) answers, in glint's own terms: the types the compiler
 //! gave a function's locals and parameters, in each instance of it it compiled. The AST binds
 //! the name (Model); the compilation types it. A local of a function no compiled root holds is
-//! not reached. Facts reads these answers as its values; nothing here names Facts.
+//! not reached. The run reads these answers as its types (`Typed.zig`); nothing here names it.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Model = @import("../Model.zig");
@@ -39,6 +39,41 @@ pub fn member(gpa: std.mem.Allocator, project: *const Project, of: Instance, nam
 pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8) error{OutOfMemory}!?Type {
     const t = of.compiled.result(of.entry, name) orelse return null;
     return typeOf(gpa, project, of.compiled, t, 0);
+}
+
+/// What the compilation gives a declaration of a written container (not a type function's,
+/// whose every instance has its own: `member`, `result`): a field's type, a function's result,
+/// or a `const` or `var`'s type.
+pub const Of = enum { field, result, global };
+
+/// The type the compiled roots give the declaration `name` of the container `scope` of `file`,
+/// as `of` asks: the one every root that answers it gives. Null where no root is given, none
+/// answers, or two give different types.
+pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) error{OutOfMemory}!?Type {
+    const source = project.at(file);
+    var found: ?Type = null;
+    for (compiled) |c| {
+        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const container = containerEntry(c, &source.model, &source.file.tree, compiled_file, scope) orelse continue;
+        const t = switch (of) {
+            .field => c.member(container, name),
+            .result => c.result(container, name),
+            .global => global: {
+                const decl = c.declaration(container, name) orelse break :global null;
+                const e = c.dwarf.entries.slice();
+                switch (e.items(.kind)[decl]) {
+                    .variable, .constant => {},
+                    else => break :global null,
+                }
+                break :global c.dwarf.at(e.items(.type)[decl]);
+            },
+        } orelse continue;
+        const answered = (try typeOf(gpa, project, c, t, 0)) orelse return null;
+        if (found) |seen| {
+            if (!same(seen, answered)) return null;
+        } else found = answered;
+    }
+    return found;
 }
 
 /// What the compiled roots give a local or parameter: not reached (roots are given and none

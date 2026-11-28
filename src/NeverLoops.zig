@@ -1,13 +1,13 @@
 //! Hygiene: a loop whose body leaves it on the first pass whatever happens: a `while` or `for`
 //! whose body ends, as its last statement at the body's own level, in a `break` or a `return`,
-//! with no `continue` anywhere in the body that goes to this loop (`Facts.accesses.breakTarget`).
+//! with no `continue` anywhere in the body that goes to this loop (`syntax.breakTarget`).
 //! Its body runs once at most: a labeled block, or an `if`, says that. A body that is a single
 //! `break` or `return` is one such body.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -44,7 +44,7 @@ fn continues(tree: *const Ast, model: *const @import("Model.zig"), loop: Ast.Nod
         const token = tree.nodeMainToken(jump);
         if (token < first or token > last) continue;
         // One whose target is not found may go to this loop.
-        const target = Facts.accesses.breakTarget(tree, model, jump) orelse return true;
+        const target = syntax.breakTarget(tree, model, jump) orelse return true;
         if (target == loop) return true;
     }
     return false;

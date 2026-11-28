@@ -45,8 +45,7 @@ fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!b
         const holder, const name = tree.nodeData(at).node_and_token;
         if (!std.mem.eql(u8, tree.tokenSlice(name), "len")) return false;
         return switch (try c.resolveIn(c.file, holder)) {
-            .array => true,
-            .pointer => |p| p.size == .slice or p.child.* == .array,
+            .pointer => |p| p.size == .slice,
             else => false,
         };
     }

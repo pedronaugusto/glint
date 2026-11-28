@@ -3,8 +3,8 @@ const std = @import("std");
 const binding = @import("binding.zig");
 const Project = @import("Project.zig");
 const Ast = std.zig.Ast;
-const Facts = @import("Facts.zig");
-const answers = @import("compiled/Answers.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const Model = @import("Model.zig");
 const PackageRules = @import("PackageRules.zig");
 const rules = @import("Rule.zig");
@@ -19,32 +19,32 @@ backing: std.mem.Allocator = std.heap.page_allocator,
 project: *const Project,
 file: Project.FileId,
 config: rules.Config,
-/// The run's facts, behind this context: a rule asks through its methods, the one door, and none
-/// of them hands Facts out, so a rule that reaches Facts itself does not compile (`hold`).
-held: *Facts.Door,
+/// The run's types, behind this context: a rule asks through its methods, the one door, and none
+/// of them hands the run's reader out, so a rule that reaches it itself does not compile (`hold`).
+held: *Typed.Door,
 definitions: []const rules.Definition,
 sink: *Sink,
-/// The run's compiled rules: the facts they declare are the ones `Taint` solves together.
+/// The run's compiled rules.
 compiled: []const Rule = &.{},
 
-pub const Error = Facts.ResolveError || Project.QueryError || error{ AmbiguousSuppression, InvalidSelection };
+pub const Error = Typed.Error || Project.QueryError || error{ AmbiguousSuppression, InvalidSelection };
 
-/// The run's facts, held for a context: what its runner gives `held`, their door, from which only
+/// The run's types, held for a context: what its runner gives `held`, their door, from which only
 /// this file gets them back.
-pub fn hold(run: *Facts) *Facts.Door {
+pub fn hold(run: *Typed) *Typed.Door {
     return &run.door;
 }
-fn facts(self: *const RuleContext) *Facts {
+fn typed(self: *const RuleContext) *Typed {
     return @alignCast(@fieldParentPtr("door", self.held));
 }
 
-/// Makes `allocator` the run's own (`Facts.gpa`) and returns the one it was: what a function
-/// that fills a `Facts.memo` computes, its callees' memory among it, is kept for the run, as a
+/// Makes `allocator` the run's own (`Typed.gpa`) and returns the one it was: what a function
+/// that fills a `memo` computes, its callees' memory among it, is kept for the run, as a
 /// rule's own memory for one file is given back when the rule is done with the file. Restored
 /// on the way out: `const rule_memory = c.keep(); defer c.allocator = rule_memory;`.
 pub fn keep(self: *RuleContext) std.mem.Allocator {
     const own = self.allocator;
-    self.allocator = self.facts().gpa;
+    self.allocator = self.typed().gpa;
     return own;
 }
 /// Where a rule's findings go. Its owner embeds it in its own state and gets that back from
@@ -82,176 +82,168 @@ pub fn source(self: *const RuleContext) Project.QueryError!Project.Handle {
 /// roots, a site in code none of them holds is not reached (`binding.Unknown.not_reached`): the
 /// compiler established nothing there, and the source does not stand in for it. A syntactic
 /// rule asks no such question, so it reads every file, reached or not.
-pub fn resolve(self: *RuleContext, node: Project.NodeId) Error!Facts.Value {
+pub fn resolve(self: *RuleContext, node: Project.NodeId) Error!Typed.Value {
     return self.resolveIn(self.file, try self.project.node(try self.source(), node));
 }
 
 /// `resolve`, of a node of `file`.
-pub fn resolveIn(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.Value {
+pub fn resolveIn(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return self.facts().resolve(file, node);
+    return self.typed().resolve(file, node);
 }
 /// What an `@import` node of `file` names: the run's mapping, read in every file, reached or
 /// not. Which module or file a name maps to is the run's, not the compiler's answer at a site
 /// (a file-scope `@import` is comptime-only, a node no compiled root holds).
-pub fn imported(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.Value {
-    return self.facts().resolve(file, node);
+pub fn imported(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
+    return self.typed().resolve(file, node);
 }
 /// Whether a node of `file` is in code a compiled root holds, or there are none (a plain run,
 /// which reads every file as reached). Unknown reachability (no function or declaration holds
 /// the node) is reached: the source answers, as it does without compiled roots.
 fn reached(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
-    const compiled = self.facts().compiled;
-    if (compiled.len == 0) return true;
-    const tree = &self.project.at(file).file.tree;
-    const reach = try answers.site(self.project, compiled, file, tree.firstToken(node)) orelse return true;
-    return reach != .not_reached;
+    return self.typed().reached(file, node);
 }
 
 // The facts a rule reads, each through this context. A site query (what a node resolves to,
 // names, casts to, holds, or fixes at compile time) answers not reached where no compiled root holds
 // the node, as `resolve` does; a query of a declaration, a container or a file reads it as
-// Facts does, its site having been asked first.
+// the run reads it, its site having been asked first.
 
-/// The declaration a name or member access at `node` refers to (`Facts.definition`).
+/// The declaration a name or member access at `node` refers to (`Typed.definition`).
 pub fn definition(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!binding.Named {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return self.facts().definition(file, node);
+    return self.typed().definition(file, node);
 }
-/// The declaration a reflective builtin at `node` names (`Facts.reflected`).
+/// The declaration a reflective builtin at `node` names (`Typed.reflected`).
 pub fn reflected(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!binding.Named {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return self.facts().reflected(file, node);
+    return self.typed().reflected(file, node);
 }
 /// The declarations a literal's `name` may be, by the type its place gives it
-/// (`Facts.literalDeclarations`).
+/// (`Typed.literalDeclarations`).
 pub fn literalDeclarations(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!binding.Definitions {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return self.facts().literalDeclarations(file, node, name);
+    return self.typed().literalDeclarations(file, node, name);
 }
-/// The type a cast at `node` makes, by its place (`Facts.castTypeIn`, outside any binding).
-pub fn castType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.Value {
+/// The type a cast at `node` makes, by its place (`Typed.castType`).
+pub fn castType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return self.facts().castTypeIn(null, file, node);
+    return self.typed().castType(file, node);
 }
 /// The compile-time value at `node`, null where it is not fixed there or not reached
-/// (`Facts.comptimeValue`, outside any binding).
-pub fn comptimeValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!?Facts.Comptime {
+/// (`Typed.comptimeValue`).
+pub fn comptimeValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!?Typed.Comptime {
     if (!try self.reached(file, node)) return null;
-    return self.facts().comptimeValue(null, file, node);
+    return self.typed().comptimeValue(file, node);
 }
-/// The field name a builtin's argument spells (`Facts.fieldName`).
-pub fn fieldName(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.FieldName {
-    return self.facts().fieldName(file, node);
+/// The field name a builtin's argument spells (`Typed.fieldName`).
+pub fn fieldName(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.FieldName {
+    return self.typed().fieldName(file, node);
 }
-/// Whether `name` is a field of `holder`'s own type (`Facts.fieldNameOwn`).
+/// Whether `name` is a field of `holder`'s own type (`Typed.fieldNameOwn`).
 pub fn fieldNameOwn(self: *const RuleContext, file: Project.FileId, holder: Ast.Node.Index, name: Ast.Node.Index) Error!bool {
-    return self.facts().fieldNameOwn(file, holder, name);
+    return self.typed().fieldNameOwn(file, holder, name);
 }
-/// Whether a field name may be `name` (`Facts.mayName`).
-pub fn mayName(self: *const RuleContext, named: Facts.FieldName, name: []const u8) bool {
-    return self.facts().mayName(named, name);
+/// Whether a field name may be `name` (`Typed.mayName`).
+pub fn mayName(self: *const RuleContext, named: Typed.FieldName, name: []const u8) bool {
+    return self.typed().mayName(named, name);
 }
-/// Whether the expression at `node` is a value, not a type (`Facts.isValue`).
+/// Whether the expression at `node` is a value, not a type (`Typed.isValue`).
 pub fn isValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
-    return self.facts().isValue(file, node);
+    return self.typed().isValue(file, node);
 }
-/// Whether the type written at `node` is `type` (`Facts.typeIsType`).
+/// Whether the type written at `node` is `type` (`Typed.typeIsType`).
 pub fn typeIsType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
-    return self.facts().typeIsType(file, node);
+    return self.typed().typeIsType(file, node);
 }
-/// Whether `node` names a `comptime` parameter (`Facts.comptimeParameter`).
+/// Whether `node` names a `comptime` parameter (`Typed.comptimeParameter`).
 pub fn comptimeParameter(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) bool {
-    return self.facts().comptimeParameter(file, node);
+    return self.typed().comptimeParameter(file, node);
 }
-/// The function whose body holds `node` (`Facts.functionHolding`).
+/// The function whose body holds `node` (`Typed.functionHolding`).
 pub fn functionHolding(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) ?binding.Decl {
-    return self.facts().functionHolding(file, node);
+    return self.typed().functionHolding(file, node);
 }
-/// The value a declaration gives (`Facts.declaration`).
-pub fn declaration(self: *const RuleContext, decl: binding.Decl) Error!Facts.Value {
-    return self.facts().declaration(decl);
+/// The value a declaration gives (`Typed.declaration`).
+pub fn declaration(self: *const RuleContext, decl: binding.Decl) Error!Typed.Value {
+    return self.typed().declaration(decl);
 }
-/// The declaration an alias chain from `decl` ends at (`Facts.origin`).
+/// The declaration an alias chain from `decl` ends at (`Typed.origin`).
 pub fn origin(self: *const RuleContext, decl: binding.Decl) Error!binding.Named {
-    return self.facts().origin(decl);
+    return self.typed().origin(decl);
 }
-/// Every declaration an alias chain from `decl` may end at (`Facts.origins`).
+/// Every declaration an alias chain from `decl` may end at (`Typed.origins`).
 pub fn origins(self: *const RuleContext, decl: binding.Decl) Error!binding.Definitions {
-    return self.facts().origins(decl);
+    return self.typed().origins(decl);
 }
-/// The value a function returns, as a template of its result (`Facts.template`).
-pub fn template(self: *const RuleContext, decl: binding.Decl) Error!?Facts.Value {
-    return self.facts().template(decl);
+/// The value a function returns, as a template of its result (`Typed.template`).
+pub fn template(self: *const RuleContext, decl: binding.Decl) Error!?Typed.Value {
+    return self.typed().template(decl);
 }
-/// The expressions a function returns (`Facts.returnedValues`).
+/// The expressions a function returns (`Typed.returnedValues`).
 pub fn returnedValues(self: *const RuleContext, function: binding.Decl) Error!?[]const Ast.Node.Index {
-    return self.facts().returnedValues(function);
+    return self.typed().returnedValues(function);
 }
-/// The member `name` of a container (`Facts.member`).
-pub fn member(self: *const RuleContext, container: Facts.Container, name: []const u8) ?binding.Decl {
-    return self.facts().member(container, name);
+/// The member `name` of a container (`Typed.member`).
+pub fn member(self: *const RuleContext, container: Typed.Container, name: []const u8) ?binding.Decl {
+    return self.typed().member(container, name);
 }
-/// A file's root container (`Facts.rootOf`).
-pub fn rootOf(self: *const RuleContext, file: Project.FileId) Facts.Container {
-    return self.facts().rootOf(file);
+/// A file's root container (`Typed.rootOf`).
+pub fn rootOf(self: *const RuleContext, file: Project.FileId) Typed.Container {
+    return self.typed().rootOf(file);
 }
-/// Whether a file is std's (`Facts.standard`).
+/// Whether a file is std's (`Typed.standard`).
 pub fn standard(self: *const RuleContext, file: Project.FileId) Error!bool {
-    return self.facts().standard(file);
+    return self.typed().standard(file);
 }
-/// Whether a file is the program's own (`Facts.program`).
+/// Whether a file is the program's own (`Typed.program`).
 pub fn program(self: *const RuleContext, file: Project.FileId) Error!bool {
-    return self.facts().program(file);
+    return self.typed().program(file);
 }
-/// Whether a scope is on the module's public surface (`Facts.onSurface`).
+/// Whether a scope is on the module's public surface (`Typed.onSurface`).
 pub fn onSurface(self: *const RuleContext, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
-    return self.facts().onSurface(file, scope);
+    return self.typed().onSurface(file, scope);
 }
-/// Whether a scope is exported on the surface (`Facts.exportedSurface`).
+/// Whether a scope is exported on the surface (`Typed.exportedSurface`).
 pub fn exportedSurface(self: *const RuleContext, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
-    return self.facts().exportedSurface(file, scope);
+    return self.typed().exportedSurface(file, scope);
 }
-/// Whether a scope is on the surface through an alias (`Facts.aliasedOnSurface`).
+/// Whether a scope is on the surface through an alias (`Typed.aliasedOnSurface`).
 pub fn aliasedOnSurface(self: *const RuleContext, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
-    return self.facts().aliasedOnSurface(file, scope);
+    return self.typed().aliasedOnSurface(file, scope);
 }
-/// The run's one `T`, kept across files (`Facts.memo`).
+/// The run's one `T`, kept across files (`Typed.memo`).
 pub fn memo(self: *const RuleContext, comptime T: type) Error!*T {
-    return self.facts().memo(T);
+    return self.typed().memo(T);
 }
 /// The run's allocator: what a `memo` holds is made on it (`keep`).
 pub fn runAllocator(self: *const RuleContext) std.mem.Allocator {
-    return self.facts().gpa;
+    return self.typed().gpa;
 }
-/// Whether the run's fact budget is spent (`Facts.budgetSpent`).
-pub fn budgetSpent(self: *const RuleContext) bool {
-    return self.facts().budgetSpent();
+/// The calls a file makes (`Typed.calls.in`).
+pub fn callsIn(self: *const RuleContext, file: Project.FileId) Error![]const Typed.calls.Call {
+    return Typed.calls.in(self.typed(), file);
 }
-/// The calls a file makes (`Facts.calls.in`).
-pub fn callsIn(self: *const RuleContext, file: Project.FileId) Error![]const Facts.calls.Call {
-    return Facts.calls.in(self.facts(), file);
+/// The call at `node`, if one is there (`Typed.calls.at`).
+pub fn callAt(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!?Typed.calls.Call {
+    return Typed.calls.at(self.typed(), file, node);
 }
-/// The call at `node`, if one is there (`Facts.calls.at`).
-pub fn callAt(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!?Facts.calls.Call {
-    return Facts.calls.at(self.facts(), file, node);
-}
-/// The values an expression may hold (`Facts.accesses.valuesOf`).
-pub fn valuesOf(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.accesses.Values {
+/// The values an expression may hold (`Typed.accesses.valuesOf`).
+pub fn valuesOf(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!syntax.Values {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
-    return Facts.accesses.valuesOf(self.facts(), file, node);
+    return syntax.valuesOf(self.typed().gpa, &self.project.at(file).file.tree, &self.project.at(file).model, node);
 }
-/// The access path an expression spells (`Facts.accesses.pathOf`).
-pub fn pathOf(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Facts.accesses.Path {
-    return Facts.accesses.pathOf(self.facts(), file, node);
+/// The access path an expression spells (`Typed.accesses.pathOf`).
+pub fn pathOf(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Path {
+    return self.typed().pathOf(file, node);
 }
-/// Whether two expressions are the same place (`Facts.accesses.samePlace`).
+/// Whether two expressions are the same place (`Typed.accesses.samePlace`).
 pub fn samePlace(self: *const RuleContext, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.Index) Error!binding.Is {
-    return Facts.accesses.samePlace(self.facts(), file, a, b);
+    return self.typed().samePlace(file, a, b);
 }
 /// The rules a package root declares (`PackageRules.of`).
 pub fn packageRules(self: *const RuleContext, root: Project.FileId) Error!*const PackageRules.Rules {
-    const run = self.facts();
+    const run = self.typed();
     return PackageRules.of(run.gpa, self.project, try run.memo(PackageRules.Memo), root);
 }
 /// Whether `decl`'s parameters, past the first `skip` (a method's receiver), can take the
@@ -277,13 +269,13 @@ pub fn accepts(self: *RuleContext, decl: binding.Decl, call: Ast.full.Call, skip
         };
         const given_type = !literal and try self.isType(argument);
         if (!literal and !given_type) continue;
-        const kind = try self.facts().resolve(decl.file, written);
+        const kind = try self.typed().resolve(decl.file, written);
         // A type given where the parameter takes a value: turned away only where every build's
         // parameter type does.
         if (given_type) {
-            var rejects: Facts.Join = .{};
-            for (Facts.valueParts(&kind)) |part| rejects.add(part, switch (part) {
-                .container, .pointer, .optional => true,
+            var rejects: Typed.Join = .{};
+            for (Typed.valueParts(&kind)) |part| rejects.add(part, switch (part) {
+                .container, .pointer => true,
                 .primitive => |name| !std.mem.eql(u8, name, "type"),
                 .alternatives => null, // a choice, never a part (valueParts): not known
                 else => false,
@@ -310,11 +302,11 @@ fn isType(self: *RuleContext, node: Ast.Node.Index) Error!bool {
     if (tree.fullCall(&call_buffer, node)) |call| {
         // A callee that does not resolve may make anything: its call is no type shown, so it
         // turns no candidate away (`accepts` rejects only on a type it sees given).
-        const decl = switch (try self.facts().definition(self.file, call.ast.fn_expr)) {
+        const decl = switch (try self.typed().definition(self.file, call.ast.fn_expr)) {
             .decl => |found| found,
             .none, .unknown => return false,
         };
-        const function = switch (try self.facts().origin(decl)) {
+        const function = switch (try self.typed().origin(decl)) {
             .decl => |found| found,
             .none, .unknown => return false,
         };
@@ -335,9 +327,9 @@ fn isType(self: *RuleContext, node: Ast.Node.Index) Error!bool {
         .optional_type, .error_union => return true,
         // A type in every build's reading of the name.
         .identifier, .field_access => {
-            const value = try self.facts().resolve(self.file, node);
-            var each: Facts.Join = .{};
-            for (Facts.valueParts(&value)) |part| each.add(part, switch (part) {
+            const value = try self.typed().resolve(self.file, node);
+            var each: Typed.Join = .{};
+            for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
                 .container => true,
                 .primitive => |name| !std.mem.eql(u8, name, "type"),
                 .alternatives => null, // a choice, never a part (valueParts): not known
@@ -458,26 +450,26 @@ pub fn atDefinitionFixed(self: *RuleContext, rule: rules.Rule, token: std.zig.As
     try self.emitFixed(rule, site.start, site.end, message, &related, fix);
 }
 
-test "a rule reaches Facts only through the context: no field or method hands Facts out" {
-    // A rule writing `c.facts.resolve(...)` does not compile: the context holds only Facts'
-    // door, which carries nothing a rule reads, and nothing public of it gives Facts back.
-    try std.testing.expectEqual(@as(usize, 1), @typeInfo(Facts.Door).@"struct".field_names.len);
+test "a rule reaches the run's types only through the context: no field or method hands them out" {
+    // A rule writing `c.typed.resolve(...)` does not compile: the context holds only the
+    // door, which carries nothing a rule reads, and nothing public of it gives the reader back.
+    try std.testing.expectEqual(@as(usize, 1), @typeInfo(Typed.Door).@"struct".field_names.len);
     inline for (@typeInfo(RuleContext).@"struct".field_types) |field| {
-        try std.testing.expect(!handsFacts(field));
+        try std.testing.expect(!handsTyped(field));
     }
     inline for (@typeInfo(RuleContext).@"struct".decl_names) |name| {
         const T = @TypeOf(@field(RuleContext, name));
         if (@typeInfo(T) == .@"fn") {
-            if (@typeInfo(T).@"fn".return_type) |returned| try std.testing.expect(!handsFacts(returned));
+            if (@typeInfo(T).@"fn".return_type) |returned| try std.testing.expect(!handsTyped(returned));
         }
     }
 }
-/// Whether a type is, or wraps in an error union or optional, a pointer to Facts.
-fn handsFacts(comptime T: type) bool {
+/// Whether a type is, or wraps in an error union or optional, a pointer to the run's reader.
+fn handsTyped(comptime T: type) bool {
     return switch (@typeInfo(T)) {
-        .pointer => |p| p.child == Facts,
-        .optional => |o| handsFacts(o.child),
-        .error_union => |e| handsFacts(e.payload),
+        .pointer => |p| p.child == Typed,
+        .optional => |o| handsTyped(o.child),
+        .error_union => |e| handsTyped(e.payload),
         else => false,
     };
 }

@@ -323,7 +323,7 @@ fn mapOwnModules(p: *std.Build, run: *std.Build.Step.Run, aegis_dependency: *std
         run.addPrefixedFileArg(mapping[0], mapping[1]);
     }
 }
-/// The paths of `ownSources`, from the package root (`src/Facts.zig`).
+/// The paths of `ownSources`, from the package root (`src/Typed.zig`).
 fn ownSourcePaths(b: *std.Build, p: *std.Build) ![]const []const u8 {
     const io = b.graph.io;
     var dir = try p.root.openDir(io, "src", .{ .iterate = true });

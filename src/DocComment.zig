@@ -12,7 +12,7 @@ const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Project = @import("Project.zig");
 const Model = @import("Model.zig");
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     if (!try onSurface(c, c.file)) return;
@@ -56,9 +56,9 @@ fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
             if (!decl.public or decl.kind != .variable) continue;
             const declared = tree.fullVarDecl(decl.node) orelse continue;
             const value = declared.ast.init_node.unwrap() orelse continue;
-            if (!Facts.isBuiltin(tree, value, "@import")) continue;
+            if (!syntax.isBuiltin(tree, value, "@import")) continue;
             var buffer: [2]Ast.Node.Index = undefined;
-            const args = Facts.builtinArgs(tree, value, &buffer);
+            const args = syntax.builtinArgs(tree, value, &buffer);
             if (args.len != 1 or tree.nodeTag(args[0]) != .string_literal) continue;
             const literal = tree.tokenSlice(tree.nodeMainToken(args[0]));
             const target = project.imported(at, literal[1 .. literal.len - 1]) orelse continue;

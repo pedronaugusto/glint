@@ -10,7 +10,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 const Written = @import("Written.zig");
 
@@ -41,7 +41,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             if (reads_optimize and std.mem.eql(u8, name, "optimize") and tree.nodeTag(Written.ungrouped(tree, field)) == .enum_literal) {
                 try c.at(rule, tree.firstToken(field), "a module built with a hard-coded optimize mode where the script reads -Doptimize (standardOptimizeOption): this module ignores it");
             }
-            if (reads_target and std.mem.eql(u8, name, "target") and Facts.calls.written(tree, Written.ungrouped(tree, field)) and try Governed.stdCall(c, Written.ungrouped(tree, field), "Build.resolveTargetQuery") == .yes) {
+            if (reads_target and std.mem.eql(u8, name, "target") and syntax.written(tree, Written.ungrouped(tree, field)) and try Governed.stdCall(c, Written.ungrouped(tree, field), "Build.resolveTargetQuery") == .yes) {
                 try c.at(rule, tree.firstToken(field), "a module built for a hard-coded target where the script reads -Dtarget (standardTargetOptions): this module ignores it");
             }
         }

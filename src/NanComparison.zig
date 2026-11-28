@@ -5,7 +5,7 @@
 const Ast = @import("std").zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 const Written = @import("Written.zig");
 
@@ -25,7 +25,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 
 fn isNan(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
     const at = Written.ungrouped(tree, node);
-    if (!Facts.calls.written(tree, at)) return false;
+    if (!syntax.written(tree, at)) return false;
     return try Governed.stdCall(c, at, "math.nan") == .yes;
 }
 

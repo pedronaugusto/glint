@@ -7,7 +7,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 
 const unfinished = [_][]const u8{ "todo", "fixme", "unimplemented", "not implemented" };
@@ -16,7 +16,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const name = Facts.builtinName(tree, node) orelse continue;
+        const name = syntax.builtinName(tree, node) orelse continue;
         const token = tree.nodeMainToken(node);
         if (std.mem.eql(u8, name, "@breakpoint")) {
             try c.at(rule, token, "@breakpoint() left in the code");
@@ -24,7 +24,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         }
         if (!std.mem.eql(u8, name, "@panic")) continue;
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = Facts.builtinArgs(tree, node, &buffer);
+        const args = syntax.builtinArgs(tree, node, &buffer);
         if (args.len != 1 or !marksUnfinished(tree, args[0])) continue;
         try c.at(rule, token, "a panic that marks work not done: finish it, or return an error");
     }

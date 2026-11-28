@@ -12,7 +12,8 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
 const PackageRules = @import("PackageRules.zig");
-const Facts = @import("Facts.zig");
+const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Report = @import("Report.zig");
@@ -184,7 +185,7 @@ fn isBranchOf(tree: *const Ast, parent: Ast.Node.Index, child: Ast.Node.Index) b
 
 /// Whether `child` is the operand the `@as` at `parent` converts, never the type it names.
 fn isConverted(tree: *const Ast, parent: Ast.Node.Index, child: Ast.Node.Index) bool {
-    if (!Facts.isBuiltin(tree, parent, "@as")) return false;
+    if (!syntax.isBuiltin(tree, parent, "@as")) return false;
     var buffer: [2]Ast.Node.Index = undefined;
     const arguments = tree.builtinCallParams(&buffer, parent) orelse return false;
     return arguments.len == 2 and arguments[1] == child;
@@ -276,7 +277,7 @@ fn builtinSites(c: *Context, definition: Rule.Definition, all: []const Entry, in
     const tree = &c.project.at(c.file).file.tree;
     for (tree.nodes.items(.tag), 0..) |_, i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const name = Facts.builtinName(tree, node) orelse continue;
+        const name = syntax.builtinName(tree, node) orelse continue;
         for (indexes) |index| {
             const entry = all[index];
             if (!std.mem.eql(u8, entry.replacement.target.builtin, name)) continue;
@@ -331,18 +332,16 @@ fn inStruct(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
     return tree.tokenTag(full.ast.main_token) == .keyword_struct;
 }
 
-/// Whether a field's type `value` holds `target`'s type by value: it, or an optional, array or
-/// error union of it, through any number of them (`[2]?std.Io.File`). Unknown where the type, or
-/// what it holds by value, is.
-fn heldBy(c: *Context, value: Facts.Value, target: binding.Decl) Context.Error!binding.Is {
+/// Whether a field's type `value` holds `target`'s type by value, as the compilation types it.
+/// An optional, array or error union of it is not read from the compilation yet: unknown, as
+/// the type is where it is not known.
+fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl) Context.Error!binding.Is {
     const made = try c.declaration(target);
     const want = switch (made) {
         .container, .instance => |container| container,
         else => return .no,
     };
-    var current = value;
-    while (true) switch (current) {
-        .optional, .array, .error_union => |inner| current = inner.*,
+    switch (value) {
         .container, .instance => |container| return if (container.file == want.file and container.scope == want.scope) .yes else .no,
         .alternatives => |parts| {
             for (parts) |part| if (try heldBy(c, part, target) == .yes) return .yes;
@@ -350,7 +349,7 @@ fn heldBy(c: *Context, value: Facts.Value, target: binding.Decl) Context.Error!b
         },
         .unknown => |why| return .{ .unknown = why },
         else => return .no,
-    };
+    }
 }
 
 /// What a site of `entry` says: who replaces it, why, and with what.
@@ -484,7 +483,7 @@ fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error
 fn importSpelling(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     const variable = tree.fullVarDecl(node) orelse return null;
     const init = variable.ast.init_node.unwrap() orelse return null;
-    if (!std.mem.eql(u8, Facts.builtinName(tree, init) orelse return null, "@import")) return null;
+    if (!std.mem.eql(u8, syntax.builtinName(tree, init) orelse return null, "@import")) return null;
     var buffer: [2]Ast.Node.Index = undefined;
     const arguments = tree.builtinCallParams(&buffer, init) orelse return null;
     if (arguments.len != 1 or tree.nodeTag(arguments[0]) != .string_literal) return null;
@@ -493,7 +492,7 @@ fn importSpelling(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?[]const 
 
 /// Where an added import goes: the line after the file's last container-level import, or
 /// after its leading `//!` comment lines where it makes none.
-fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Facts.Container) u32 {
+fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Typed.Container) u32 {
     var after: ?u32 = null;
     for (model.declarations) |record| {
         if (record.kind != .variable or record.scope != root.scope) continue;
@@ -512,7 +511,7 @@ fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Facts.
 
 /// The public path from `container` to `answer`, through public declarations whose value is a
 /// container, at most three deep: `assert.invariant`.
-fn pathTo(c: *Context, container: Facts.Container, answer: binding.Decl, depth: u8) Context.Error!?[]const u8 {
+fn pathTo(c: *Context, container: Typed.Container, answer: binding.Decl, depth: u8) Context.Error!?[]const u8 {
     const model = &c.project.at(container.file).model;
     for (model.declarations, 0..) |record, i| {
         if (record.scope != container.scope or !record.public) continue;

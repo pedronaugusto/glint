@@ -19,7 +19,7 @@ const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
-const Facts = @import("Facts.zig");
+const syntax = @import("syntax.zig");
 const Ast = std.zig.Ast;
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
@@ -33,11 +33,11 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             .@"return" => .{ tree.nodeData(node).opt_node.unwrap() orelse continue, null },
             .assign => .{ tree.nodeData(node).node_and_node[1], tree.nodeData(node).node_and_node[0] },
             .builtin_call, .builtin_call_comma => blk: {
-                if (!Facts.isBuiltin(tree, node, "@atomicStore")) continue;
+                if (!syntax.isBuiltin(tree, node, "@atomicStore")) continue;
                 var buffer: [2]Ast.Node.Index = undefined;
-                const args = Facts.builtinArgs(tree, node, &buffer);
+                const args = syntax.builtinArgs(tree, node, &buffer);
                 if (args.len < 3) continue;
-                const pointer = Facts.ungrouped(tree, args[1]);
+                const pointer = syntax.ungrouped(tree, args[1]);
                 if (tree.nodeTag(pointer) != .address_of) continue;
                 break :blk .{ args[2], tree.nodeData(pointer).node };
             },
@@ -89,14 +89,14 @@ const Walk = struct {
     /// `&x`, `&x.f`, `&x[i]` of a value `x` that is no pointer, or a slice of an array `x`.
     fn frameAddress(self: Walk, written: Ast.Node.Index, function: Ast.Node.Index) Context.Error!?Model.Declaration.Id {
         const tree = self.tree;
-        const node = Facts.ungrouped(tree, written);
+        const node = syntax.ungrouped(tree, written);
         switch (tree.nodeTag(node)) {
             .address_of => {
-                var at = Facts.ungrouped(tree, tree.nodeData(node).node);
+                var at = syntax.ungrouped(tree, tree.nodeData(node).node);
                 var steps: usize = 0;
                 while (true) : (steps += 1) switch (tree.nodeTag(at)) {
-                    .field_access => at = Facts.ungrouped(tree, tree.nodeData(at).node_and_token[0]),
-                    .array_access => at = Facts.ungrouped(tree, tree.nodeData(at).node_and_node[0]),
+                    .field_access => at = syntax.ungrouped(tree, tree.nodeData(at).node_and_token[0]),
+                    .array_access => at = syntax.ungrouped(tree, tree.nodeData(at).node_and_node[0]),
                     else => break,
                 };
                 const d = self.variable(at, function) orelse return null;
@@ -105,7 +105,7 @@ const Walk = struct {
                 return d;
             },
             .slice_open, .slice, .slice_sentinel => {
-                const sliced = Facts.ungrouped(tree, (tree.fullSlice(node) orelse return null).ast.sliced);
+                const sliced = syntax.ungrouped(tree, (tree.fullSlice(node) orelse return null).ast.sliced);
                 const d = self.variable(sliced, function) orelse return null;
                 return if (try self.held(sliced, true)) d else null;
             },
@@ -131,8 +131,7 @@ const Walk = struct {
     fn held(self: Walk, identifier: Ast.Node.Index, array: bool) Context.Error!bool {
         const value = try self.c.resolveIn(self.c.file, identifier);
         return switch (value) {
-            .array => true,
-            .instance, .scalar, .literal, .optional, .error_union => !array,
+            .instance, .primitive => !array,
             .unknown => |why| {
                 if (why == .not_reached) try self.c.unknownAt(self.rule, self.tree.nodeMainToken(identifier), why);
                 return false;
@@ -144,12 +143,12 @@ const Walk = struct {
     /// Whether an assignment's target outlives the call: a container's variable, or a place
     /// through a parameter (a pointer the caller holds; a parameter by value is not assignable).
     fn outlives(self: Walk, target: Ast.Node.Index) bool {
-        var at = Facts.ungrouped(self.tree, target);
+        var at = syntax.ungrouped(self.tree, target);
         var steps: usize = 0;
         while (true) : (steps += 1) switch (self.tree.nodeTag(at)) {
-            .field_access, .unwrap_optional => at = Facts.ungrouped(self.tree, self.tree.nodeData(at).node_and_token[0]),
-            .array_access => at = Facts.ungrouped(self.tree, self.tree.nodeData(at).node_and_node[0]),
-            .deref => at = Facts.ungrouped(self.tree, self.tree.nodeData(at).node),
+            .field_access, .unwrap_optional => at = syntax.ungrouped(self.tree, self.tree.nodeData(at).node_and_token[0]),
+            .array_access => at = syntax.ungrouped(self.tree, self.tree.nodeData(at).node_and_node[0]),
+            .deref => at = syntax.ungrouped(self.tree, self.tree.nodeData(at).node),
             else => break,
         };
         if (self.tree.nodeTag(at) != .identifier) return false;
