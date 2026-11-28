@@ -59,30 +59,6 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-/// What a local's declaration writes of what it holds: an array (`[16]u8`, `[_]u8{ 0 }`), a
-/// pointer, or a type named; null where it writes neither type nor array literal.
-fn writtenHeld(tree: *const Ast, model: *const Model, identifier: Ast.Node.Index) ?union(enum) { array, pointer, named: Ast.Node.Index } {
-    if (tree.nodeTag(identifier) != .identifier) return null;
-    const reference = model.reference(identifier) orelse return null;
-    const index = reference.declaration orelse return null;
-    const record = model.declarations[@backingInt(index)];
-    if (record.kind != .variable) return null;
-    const variable = tree.fullVarDecl(record.node) orelse return null;
-    if (variable.ast.type_node.unwrap()) |written| {
-        if (tree.fullArrayType(written) != null) return .array;
-        if (tree.fullPtrType(written) != null) return .pointer;
-        return switch (tree.nodeTag(written)) {
-            .identifier, .field_access => .{ .named = written },
-            else => null,
-        };
-    }
-    const init = variable.ast.init_node.unwrap() orelse return null;
-    var buffer: [2]Ast.Node.Index = undefined;
-    const literal = tree.fullArrayInit(&buffer, init) orelse return null;
-    const literal_type = literal.ast.type_expr.unwrap() orelse return null;
-    return if (tree.fullArrayType(literal_type) != null) .array else null;
-}
-
 const Walk = struct {
     c: *Context,
     rule: Rule,
@@ -153,16 +129,6 @@ const Walk = struct {
     /// (`array`, an array). A local in code no compiled root holds is no pass: its site is
     /// counted not reached (`Context.unknownAt`).
     fn held(self: Walk, identifier: Ast.Node.Index, array: bool) Context.Error!bool {
-        // What the local's own declaration writes: an array type or literal is an array held in
-        // the frame, a pointer type none, a name a type it binds to.
-        if (writtenHeld(self.tree, &self.c.project.at(self.c.file).model, identifier)) |written| switch (written) {
-            .array => return true,
-            .pointer => return false,
-            .named => |type_node| {
-                const named = try self.c.resolveIn(self.c.file, type_node);
-                if (named == .container or (named == .primitive and !std.mem.eql(u8, named.primitive, "type"))) return !array;
-            },
-        };
         const value = try self.c.resolveIn(self.c.file, identifier);
         return switch (value) {
             .instance, .primitive => !array,

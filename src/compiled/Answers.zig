@@ -7,6 +7,7 @@ const Ast = std.zig.Ast;
 const Model = @import("../Model.zig");
 const Project = @import("../Project.zig");
 const Compiled = @import("../Compiled.zig");
+const binding = @import("../binding.zig");
 
 /// A type as the compilation gives it: a primitive, a pointer to one of these, or a container
 /// the program declares (a file's own structure, or one declared on its line).
@@ -308,7 +309,7 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
             }
             // Optionals, error unions and tuples are not read from the compilation yet.
             if (std.mem.startsWith(u8, name, "?") or std.mem.findScalar(u8, name, '!') != null or std.mem.startsWith(u8, name, "struct {")) return null;
-            return containerOf(project, c, ty);
+            return containerOf(gpa, project, c, ty);
         },
         else => return null,
     }
@@ -324,10 +325,10 @@ fn pointerTo(gpa: std.mem.Allocator, child: Type, size: std.builtin.Type.Pointer
 /// file's own. A type function's instance is named with its arguments, at the line its every
 /// instance shares, the line of the container the function returns: it is that container with
 /// the compilation's entry (`Type.instance`), whose members' types carry the arguments.
-fn containerOf(project: *const Project, c: *const Compiled, ty: u32) ?Type {
+fn containerOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32) error{OutOfMemory}!?Type {
     const file = c.fileOf(ty);
     if (file == Compiled.none) return null;
-    const project_file = projectFile(project, c.paths.keys()[file]) orelse return null;
+    const project_file = (try projectFile(project, c, file)) orelse return null;
     const source = project.at(project_file);
     const model = &source.model;
     const tree = &source.file.tree;
@@ -344,12 +345,60 @@ fn containerOf(project: *const Project, c: *const Compiled, ty: u32) ?Type {
     }
     // A file's own structure.
     if (c.file_structs.get(file)) |s| if (s == ty) return .{ .container = .{ .file = project_file, .scope = model.root() } };
+    if (c.instance(ty)) return instanceNamed(gpa, project, c, ty, project_file);
     return null;
 }
 
-/// The project's file a compiled path names, as its input is named.
-fn projectFile(project: *const Project, path: []const u8) ?Project.FileId {
-    for (project.sources) |*source| if (std.mem.eql(u8, source.input.name, path)) return source.id;
+/// An instance Zig names and places in its file but gives no line (one whose container's
+/// declarations no root analyzed): the container its type function returns, the function named
+/// by the instance's name before its arguments (`secret.inline.Secret(u32)`'s `Secret`) as the
+/// file declares it, through the containers the name gives. Null where the name binds no type
+/// function there, or the function returns other than one written container.
+fn instanceNamed(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, file: Project.FileId) error{OutOfMemory}!?Type {
+    const name = c.dwarf.entries.items(.name)[ty];
+    const open = std.mem.findScalar(u8, name, '(') orelse return null;
+    var segments: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.splitScalar(u8, name[0..open], '.');
+    while (parts.next()) |part| try segments.append(gpa, part);
+    // The function is the last segment; the module's path comes first: the shortest path from
+    // the file's root that binds is the one.
+    var take: usize = 1;
+    while (take <= segments.items.len) : (take += 1) {
+        const path = segments.items[segments.items.len - take ..];
+        var at = binding.rootOf(project, file);
+        var bound = true;
+        for (path[0 .. path.len - 1]) |segment| {
+            const decl = binding.member(project, at, segment) orelse {
+                bound = false;
+                break;
+            };
+            const held = binding.declared(gpa, project, decl) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidIdentifier => return null,
+            };
+            if (held != .namespace) {
+                bound = false;
+                break;
+            }
+            at = held.namespace;
+        }
+        if (!bound) continue;
+        const function = binding.member(project, at, path[path.len - 1]) orelse continue;
+        if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) continue;
+        const returned = binding.returned(gpa, project, function) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidIdentifier => return null,
+        };
+        if (returned.len != 1 or returned[0] != .namespace) return null;
+        return .{ .instance = .{ .file = returned[0].namespace.file, .scope = returned[0].namespace.scope, .compiled = c, .entry = ty } };
+    }
+    return null;
+}
+
+/// The project's file the compilation's file `file` is: the input `Compiled.fileId` names so,
+/// whether the input is named relative to the package's root or absolute.
+fn projectFile(project: *const Project, c: *const Compiled, file: u32) error{OutOfMemory}!?Project.FileId {
+    for (project.sources) |*source| if ((try c.fileId(source.input.name)) == file) return source.id;
     return null;
 }
 

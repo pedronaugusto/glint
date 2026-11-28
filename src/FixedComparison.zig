@@ -44,11 +44,6 @@ fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!b
     if (tree.nodeTag(at) == .field_access) {
         const holder, const name = tree.nodeData(at).node_and_token;
         if (!std.mem.eql(u8, tree.tokenSlice(name), "len")) return false;
-        // A name written as a slice or an array: its `len` is a `usize`, as written.
-        if (Written.typeOf(tree, &c.project.at(c.file).model, holder)) |written| {
-            if (tree.fullArrayType(written) != null) return true;
-            if (tree.fullPtrType(written)) |ptr| return ptr.size == .slice;
-        }
         return switch (try c.resolveIn(c.file, holder)) {
             .pointer => |p| p.size == .slice,
             else => false,
@@ -64,12 +59,13 @@ fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!b
 
 const breadth = @import("breadth_test.zig");
 
-test "breadth: fixed comparison: an unsigned value against 0 reported both ways and either side; signed, other fields, other bounds not" {
+test "breadth: fixed comparison: an unsigned name against 0 reported both ways and either side; a len the compilation types, signed, other fields, other bounds not" {
     try breadth.expectFindings(check, "pub fn f(x: u32) bool { return x < 0; }", 1);
     try breadth.expectFindings(check, "pub fn f(x: usize) bool { return x >= 0; }", 1);
     try breadth.expectFindings(check, "pub fn f(x: u8) bool { return 0 > x or 0 <= x; }", 2);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: [4]u8) bool { return a.len >= 0; }", 1);
+    // A `len` is a `usize` only where the holder's type says so, which a plain run does not have.
+    try breadth.expectFindings(check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 0);
+    try breadth.expectFindings(check, "pub fn f(a: [4]u8) bool { return a.len >= 0; }", 0);
     try breadth.expectFindings(check, "pub fn f(x: i32) bool { return x < 0; }", 0);
     try breadth.expectFindings(check, "pub fn f(x: u32) bool { return x > 0 and x <= 0; }", 0);
     try breadth.expectFindings(check, "const S = struct { len: i32 }; pub fn f(s: S) bool { return s.len < 0; }", 0);

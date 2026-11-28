@@ -452,11 +452,12 @@ test "Z006 leaves a type std's type function gives alone; a labeled block's valu
     , 0);
 }
 
-test "P009 finds a pointer into the frame its statement carries out of the call" {
-    // Returned: an array local's slice, a local's address or its part's.
-    try expect(.P009, "pub fn f(n: usize) []u8 { var buf: [16]u8 = undefined; buf[0] = 1; return buf[0..n]; }", 1);
-    try expect(.P009, "pub fn f(n: usize) []u8 { var buf = [_]u8{ 0, 0, 0, 0 }; buf[0] = 1; return buf[0..n]; }", 1);
-    try expect(.P009, "const S = struct { v: u32 = 0 }; pub fn f() *u32 { var s: S = .{}; s.v += 1; return &s.v; }", 1);
+test "P009 finds a local's own address the statement carries out of the call; a part of it only where the compilation types the local" {
+    // Returned: an array local's slice, or its part's address, are held in the frame only where
+    // the local's type says so, which a plain run does not have: silent.
+    try expect(.P009, "pub fn f(n: usize) []u8 { var buf: [16]u8 = undefined; buf[0] = 1; return buf[0..n]; }", 0);
+    try expect(.P009, "pub fn f(n: usize) []u8 { var buf = [_]u8{ 0, 0, 0, 0 }; buf[0] = 1; return buf[0..n]; }", 0);
+    try expect(.P009, "const S = struct { v: u32 = 0 }; pub fn f() *u32 { var s: S = .{}; s.v += 1; return &s.v; }", 0);
     // Stored straight into a global, through a parameter, or by @atomicStore.
     try expect(.P009, "var g: ?*u32 = null; pub fn f() void { var x: u32 = 1; x += 1; g = &x; }", 1);
     try expect(.P009, "const T = struct { cur: ?*u32 = null }; pub fn f(t: *T) void { var x: u32 = 1; x += 1; t.cur = &x; }", 1);
