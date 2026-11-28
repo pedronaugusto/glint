@@ -106,12 +106,6 @@ pub fn dev(b: *std.Build, tools: type) void {
         .optimize = soundness_optimize,
         .imports = &.{.{ .name = "glint", .module = soundness_package.module("glint") }},
     }) });
-    // The column of the durations record the suite's cases are weighed by and recorded under:
-    // the build's own (its system and `-Doptimize`'s mode), as its tests', not the suite's
-    // binary's, whose mode is `-Dsoundness-optimize`'s.
-    const soundness_options = b.addOptions();
-    soundness_options.addOption(std.lang.Optimize, "mode", optimize);
-    soundness.root_module.addOptions("soundness_options", soundness_options);
     const soundness_run = b.addRunArtifact(soundness);
     soundness_run.addDirectoryArg2(p.path("test/soundness"), .{});
     soundness_run.addFileArg2(.zig_exe, .{});
@@ -181,7 +175,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     // glint's output on a file opened for append, and on one it shares with writes around it:
     // each run lands at the file's offset, after what is there.
     const streams_programs = b.addOptions();
-    tools.preflight.addTestProgram(b, streams_programs, "glint", executable);
+    streams_programs.addOptionPath("glint", executable.getEmittedBin());
     const streams = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = p.path("ci/process_streams.zig"),
         .target = target,
@@ -196,7 +190,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     check.dependOn(&project_linter.step);
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        .portable_tests = true,
         .bench = .{
             .programs = &.{ .{ .name = "glint-scan", .source = "bench/scan.zig" }, .{ .name = "glint-aegis", .source = "bench/aegis.zig" } },
             .imports = &tools.preflight.Bench.Imports{
