@@ -948,6 +948,18 @@ pub fn mayCallStd(c: *Context, node: Ast.Node.Index, path: []const u8) Context.E
     };
 }
 
+/// Why a callee that does not resolve may still be a declaration of std where the run holds no
+/// std to compare it with: no file of the program imports std, yet a caller outside the run can
+/// hand it in (`spelled(std.mem, name)` for `g.eql`). Null for a callee that resolves, or where
+/// std is imported and simply declares nothing at the path.
+pub fn unseenCallee(c: *Context, callee: Typed.calls.Callee) Context.Error!?binding.Unknown {
+    const why = switch (callee) {
+        .any => |why| why,
+        .function, .choice => return null,
+    };
+    return if ((try moduleRoots(c, Project.std_module)).len == 0) why else null;
+}
+
 /// How many of the functions the call at `node` may call are std's declaration at `path`.
 const Callees = union(enum) { none, some, every, unknown: binding.Unknown };
 
@@ -955,7 +967,7 @@ fn stdCallees(c: *Context, node: Ast.Node.Index, path: []const u8) Context.Error
     const call = (try c.callAt(c.file, node)) orelse return .none;
     const decls = switch (try declarations(c, "std", path)) {
         .decls => |decls| decls,
-        .none => return .none,
+        .none => return if (try unseenCallee(c, call.callee)) |why| .{ .unknown = why } else .none,
         .unknown => |why| return .{ .unknown = why },
     };
     const callees: []const binding.Decl = switch (call.callee) {

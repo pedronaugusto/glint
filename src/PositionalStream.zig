@@ -124,7 +124,7 @@ fn mayCallStdIn(c: *Context, file: Project.FileId, at: Ast.Node.Index, path: []c
     const call = (try c.callAt(file, at)) orelse return .no;
     const decls = switch (try Governed.declarations(c, "std", path)) {
         .decls => |decls| decls,
-        .none => return .no,
+        .none => return if (try Governed.unseenCallee(c, call.callee)) |why| .{ .unknown = why } else .no,
         .unknown => |why| return .{ .unknown = why },
     };
     const callees: []const binding.Decl = switch (call.callee) {

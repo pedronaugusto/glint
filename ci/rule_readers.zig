@@ -799,6 +799,7 @@ test "a switch on a resolved value with no alternatives prong is a finding, foun
     // file the compiler reaches: it may be a Value, a finding.
     var unshown = try compile(&.{
         .{ .name = "src/Rule.zig", .bytes =
+        \\const Typed = @import("Typed.zig");
         \\pub fn f(held: anytype) bool { return switch (held.value) { .instance => true, else => false }; }
         \\pub fn reached() void {}
         \\
