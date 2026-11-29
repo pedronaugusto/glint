@@ -366,7 +366,6 @@ pub const Arguments = struct {
     format: Report.Format = .text,
     max_line_length: ?u32 = null,
     max_function_lines: ?u32 = null,
-    fact_budget: ?usize = null,
     strict_suppressions: bool = false,
     metrics: bool = false,
     fix: bool = false,
@@ -396,7 +395,6 @@ pub const Arguments = struct {
             .format = .{ .help = "How the report is written" },
             .max_line_length = .{ .value_name = "N", .help = "The line length Z024's readability report allows, in bytes; 100 by default" },
             .max_function_lines = .{ .value_name = "N", .help = "The lines P003 allows a function; 120 by default" },
-            .fact_budget = .{ .value_name = "N", .help = "Accepted and read by nothing: glint 0.9.0 reads types with no budget" },
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
             .metrics = .{ .negatable = false, .help = "Count each file's functions and assertion calls into the report" },
             .fix = .{ .negatable = false, .help = "Apply each finding's deterministic fix to its file (the aegis pack's), and remove escapes that cover nothing; the report is the run before them" },
@@ -448,7 +446,6 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
     result.levels = .{ .{ arguments.report, .report }, .{ arguments.gate, .gate }, .{ arguments.disable, .off } };
     if (arguments.max_line_length) |n| result.config.max_line_length = n;
     if (arguments.max_function_lines) |n| result.config.max_function_lines = n;
-    if (arguments.fact_budget) |n| result.config.fact_budget = n;
     if (arguments.strict_suppressions) result.config.strict_suppressions = true;
     if (arguments.metrics) result.config.metrics = true;
     result.fix = arguments.fix;
@@ -878,7 +875,6 @@ pub const Configuration = struct {
     disallowed: []const Rule.Config.Disallowed = &.{},
     strict_suppressions: bool = false,
     metrics: bool = false,
-    fact_budget: usize = 100_000,
     seams: []const Rule.Config.Seam = &.{},
     test_inputs: []const Rule.Config.TestInput = &.{},
     pub const Setting = struct { id: []const u8, level: Rule.Config.Level };
@@ -919,7 +915,6 @@ pub fn configure(a: std.mem.Allocator, bytes: []const u8) ConfigureError!Configu
     config.disallowed = document.disallowed;
     config.strict_suppressions = document.strict_suppressions;
     config.metrics = document.metrics;
-    config.fact_budget = document.fact_budget;
     config.seams = document.seams;
     config.test_inputs = document.test_inputs;
     try config.validate();

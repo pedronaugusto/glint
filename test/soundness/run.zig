@@ -41,31 +41,28 @@
 //! for x86_64 fails the run at its path.
 //!
 //! A run judges its shard of the cases (`PREFLIGHT_SHARD`, `i/n`; none, all), split as preflight
-//! splits a test binary's tests, by each case's seconds in the durations record, and records each
-//! case's time (`soundness/<rule>/<row>/<case>/<file>`) for preflight's `profile` to fold into it:
-//! a guest the whole suite outlasts (FreeBSD's, release run 45273561514) runs it in shards the
-//! planner sizes by that record.
+//! splits a test binary's tests, by a hash of each case's name
+//! (`soundness/<rule>/<row>/<case>/<file>`): a job runs the cases of its shard whatever else the
+//! suite holds, in the jobs `ci/workflow.json`'s `shards` gives each host.
 //!
-//! Usage: soundness SUITE ZIG ZIG_LIB AEGIS_ROOT JOBS [RULES]: ZIG the compiler;
+//! With `--smoke` it judges a few cases spread over the rules end to end on its workers
+//! (`smoke_stride`): the runner's own code (paths, spawning, the pool), which `test` proves on
+//! every host. Every case compiles to an x86_64-linux object whatever the host, so the whole
+//! suite proves the same on any of them: the nightly tier judges it on Linux (`soundness`).
+//! Rules named run whole either way.
+//!
+//! Usage: soundness SUITE ZIG ZIG_LIB AEGIS_ROOT JOBS [RULES] [--smoke]: ZIG the compiler;
 //! JOBS the workers (0, one per CPU); RULES the rules whose cases alone run, by comma (none,
 //! every rule's).
 const std = @import("std");
 const builtin = @import("builtin");
 const glint = @import("glint");
-// preflight's runner modules: the suite is compiled by the development build alone, whose
-// preflight gives them to the test module it shares with the suite's tests (`soundness_tests`).
-const runner_options = @import("preflight_runner_options");
+// preflight's runner module: the suite is compiled by the development build alone, whose
+// preflight gives it to the test module it shares with the suite's tests (`soundness_tests`).
 const order = @import("preflight_order");
-const timings = @import("preflight_timings");
 
-/// The durations record's column the cases are weighed by and recorded under: preflight's for
-/// the build's system and mode (`-Doptimize`, `soundness_options.mode`), where `order.key` is
-/// the suite binary's own, built in `-Dsoundness-optimize`'s mode.
-const record_column = column: {
-    const suffix = if (builtin.sanitize_thread) "-tsan" else "";
-    const own = "-" ++ @tagName(builtin.optimize) ++ suffix;
-    break :column order.key[0 .. order.key.len - own.len] ++ "-" ++ @tagName(@import("soundness_options").mode) ++ suffix;
-};
+/// A smoke judges every `smoke_stride`th case: a few of every kind of rule, compiled and judged.
+const smoke_stride = 120;
 const Row = glint.Constructs.Row;
 
 /// A rule's `expected.zon`.
@@ -124,7 +121,12 @@ pub fn main(init: std.process.Init) !void {
     const tools: Tools = .{ .zig = args[2], .lib = lib, .aegis = aegis, .cache = ".zig-cache" };
     const jobs_asked = try std.fmt.parseInt(usize, args[5], 10);
     var selected: std.ArrayList([]const u8) = .empty;
+    var smoke = false;
     for (args[6..]) |arg| {
+        if (std.mem.eql(u8, arg, "--smoke")) {
+            smoke = true;
+            continue;
+        }
         if (selected.items.len != 0) return error.Usage;
         var each = std.mem.tokenizeScalar(u8, arg, ',');
         while (each.next()) |rule| try selected.append(a, rule);
@@ -194,28 +196,30 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // The run's share of the cases: `PREFLIGHT_SHARD`'s (`i/n`; none, all of them), split as
-    // preflight splits a test binary's tests, by each case's seconds in the build's column of
-    // the durations record, each case named apart from every test.
+    // preflight splits a test binary's tests, by a hash of each case's name, named apart from
+    // every test.
     var environment = try init.minimal.environ.createMap(a);
     const shard = try order.Shard.parse(environment.get("PREFLIGHT_SHARD") orelse "");
     const all_names = try a.alloc([]const u8, jobs.items.len);
     for (jobs.items, all_names) |job, *name| name.* = try std.fmt.allocPrint(a, "soundness/{s}/{s}", .{ columns.items[job.column].rule, job.path });
-    const weights = try order.weigh(a, if (shard.count > 1 and runner_options.durations.len > 0) runner_options.durations else "{}", all_names, record_column);
-    const assigned = try order.assign(a, all_names, weights, shard);
-    const share = try a.alloc(Job, assigned.len);
-    const names = try a.alloc([]const u8, assigned.len);
-    for (assigned, share, names) |index, *job, *name| {
-        job.* = jobs.items[index];
-        name.* = all_names[index];
+    var assigned = try order.assign(a, all_names, shard);
+    if (smoke and selected.items.len == 0) {
+        var kept: usize = 0;
+        for (assigned) |index| if (index % smoke_stride == 0) {
+            assigned[kept] = index;
+            kept += 1;
+        };
+        assigned = assigned[0..kept];
     }
+    const share = try a.alloc(Job, assigned.len);
+    for (assigned, share) |index, *job| job.* = jobs.items[index];
 
     // The case files Zig refuses, by their path.
     var refusals: std.StringHashMapUnmanaged(void) = .empty;
     try compiled(a, gpa, io, tools, suite_path, columns.items, share, &refusals, w);
 
     const verdicts = try a.alloc(anyerror!Verdict, share.len);
-    const seconds = try a.alloc(u64, share.len);
-    var pool: Pool = .{ .jobs = share, .columns = columns.items, .verdicts = verdicts, .nanoseconds = seconds, .lib = lib, .aegis = aegis, .tools = tools };
+    var pool: Pool = .{ .jobs = share, .columns = columns.items, .verdicts = verdicts, .lib = lib, .aegis = aegis, .tools = tools };
     const memory: ?u64 = std.process.totalSystemMemory() catch null;
     const workers = fitted(jobs_asked, std.Thread.getCpuCount() catch 1, share.len, memory, resident_eighths);
     var group: std.Io.Group = .init;
@@ -227,16 +231,10 @@ pub fn main(init: std.process.Init) !void {
     if (peak) |held| {
         if (held > ceiling) try w.print("the suite's peak resident memory is {d} MiB at {d} workers, past its ceiling of {d} MiB: a run keeps memory it should give back\n", .{ held >> 20, workers, ceiling >> 20 });
     }
-    // Each case's time, for the durations record (preflight's `profile` folds it): its share of
-    // the run's time, what it took over the workers that ran beside it, so a column's cases sum
-    // to the run's length. A file of its own beside the tests' (whose run begins theirs afresh).
-    const recorder = try timings.Recorder.init(io, init.minimal.environ, if (runner_options.timings) |stem| try std.fmt.allocPrint(a, "{s}-cases", .{stem}) else null, record_column);
-    defer recorder.deinit(io);
-    try recorder.begin(io);
     // The cases not reached, and those counted outside, named under their counts.
     var unreached_cases: std.ArrayList([]const u8) = .empty;
     var counted_cases: std.ArrayList([]const u8) = .empty;
-    for (share, verdicts, names, seconds) |job, result, name, elapsed| {
+    for (share, verdicts) |job, result| {
         const column = &columns.items[job.column];
         // A file Zig refuses for x86_64 has no compiled facts to judge it by; it was named where
         // refused (`compiledCase`).
@@ -267,7 +265,6 @@ pub fn main(init: std.process.Init) !void {
         // the scope now, and the list says so no longer.
         if (job.outside) {
             column.outside += 1;
-            try recorder.record(io, name, elapsed / workers, if (compiles and verdict == .clean) "pass" else "fail");
             if (compiles and verdict != .clean) try w.print("{s}/{s}: {t}, and on {s}/expected.zon's outside list: in the rule's scope now; take it off\n", .{ column.rule, job.path, verdict, column.rule });
             continue;
         }
@@ -276,7 +273,6 @@ pub fn main(init: std.process.Init) !void {
             .twin => verdict == .clean,
         };
         if (!passes) column.failing += 1;
-        try recorder.record(io, name, elapsed / workers, if (passes) "pass" else "fail");
         if (passes and job.listed) try w.print("{s}/{s}: passes now; take it off {s}/expected.zon's open list\n", .{ column.rule, job.path, column.rule });
         if (!passes and !job.listed and compiles) try w.print("{s}/{s}: {t}, where a {t} must be {s}\n", .{ column.rule, job.path, verdict, job.role, if (job.role == .hole) "flagged or refused" else "clean" });
     }
@@ -701,8 +697,6 @@ const Pool = struct {
     jobs: []const Job,
     columns: []const Column,
     verdicts: []anyerror!Verdict,
-    /// Each case's time to judge.
-    nanoseconds: []u64,
     lib: []const u8,
     aegis: []const u8,
     /// What compiles each case's program first (`compiledCase`), whose DWARF glint judges it
@@ -717,9 +711,7 @@ const Pool = struct {
             const index = pool.next.fetchAdd(1, .monotonic);
             if (index >= pool.jobs.len) return;
             const job = pool.jobs[index];
-            const start: std.Io.Clock.Timestamp = .now(io, .awake);
             pool.verdicts[index] = pool.judgeOne(gpa, io, &store, job);
-            pool.nanoseconds[index] = @intCast(start.untilNow(io).raw.nanoseconds);
         }
     }
 

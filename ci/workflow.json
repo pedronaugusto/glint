@@ -9,5 +9,18 @@
     "aarch64-windows-gnu",
     "x86_64-macos",
     "aarch64-macos"
+  ],
+  "jobs": [
+    {
+      "name": "soundness",
+      "step": "soundness",
+      "os": [
+        "ubuntu-latest"
+      ],
+      "tiers": [
+        "nightly"
+      ],
+      "shards": 3
+    }
   ]
 }

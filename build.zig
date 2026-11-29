@@ -113,28 +113,31 @@ pub fn dev(b: *std.Build, tools: type) void {
         .optimize = soundness_optimize,
         .imports = &.{.{ .name = "glint", .module = soundness_package.module("glint") }},
     }) });
-    // The column of the durations record the suite's cases are weighed by and recorded under:
-    // the build's own (its system and `-Doptimize`'s mode), as its tests', not the suite's
-    // binary's, whose mode is `-Dsoundness-optimize`'s.
-    const soundness_options = b.addOptions();
-    soundness_options.addOption(std.lang.Optimize, "mode", optimize);
-    soundness.root_module.addOptions("soundness_options", soundness_options);
-    const soundness_run = b.addRunArtifact(soundness);
-    soundness_run.addDirectoryArg2(p.path("test/soundness"), .{});
-    soundness_run.addFileArg2(.zig_exe, .{});
-    soundness_run.addDirectoryArg2(.zig_lib, .{});
-    soundness_run.addFileArg2(aegis_dependency.path("src/root.zig"), .{});
-    soundness_run.addArg(b.fmt("{d}", .{soundness_jobs}));
-    if (soundness_rules) |list| soundness_run.addArg(list);
-    // The run reads its share of the cases from `PREFLIGHT_SHARD` when it runs, never from the
+    // `test` runs a smoke of the runner's own code (a few cases spread over the rules, end to end
+    // on its workers: paths, spawning, the pool) on every host; `soundness` judges every case,
+    // the nightly tier's job on Linux in fixed shards (ci/workflow.json). Every case compiles to
+    // an x86_64-linux object whatever the host, so the verdicts are the same on any of them.
+    // Rules named (`-Dsoundness-rules`) run whole in either.
+    // Each run reads its share of the cases from `PREFLIGHT_SHARD` when it runs, never from the
     // build's configuration, which Zig 0.17 caches with what it read then (preflight's
-    // record.zig). The step is never cached: it captures no output and writes no output file,
-    // so Zig runs it every time (Maker/Step/Run.zig, `.infer_from_args`).
-    test_step.dependOn(&soundness_run.step);
+    // record.zig). Neither step is cached: it captures no output and writes no output file, so
+    // Zig runs it every time (Maker/Step/Run.zig, `.infer_from_args`).
+    for ([_]bool{ true, false }) |smoke| {
+        const soundness_run = b.addRunArtifact(soundness);
+        soundness_run.addDirectoryArg2(p.path("test/soundness"), .{});
+        soundness_run.addFileArg2(.zig_exe, .{});
+        soundness_run.addDirectoryArg2(.zig_lib, .{});
+        soundness_run.addFileArg2(aegis_dependency.path("src/root.zig"), .{});
+        soundness_run.addArg(b.fmt("{d}", .{soundness_jobs}));
+        if (soundness_rules) |list| soundness_run.addArg(list);
+        if (smoke) {
+            soundness_run.addArg("--smoke");
+            test_step.dependOn(&soundness_run.step);
+        } else b.step("soundness", "Judge every soundness case (the nightly tier's job; `test` runs a smoke of it)").dependOn(&soundness_run.step);
+    }
     const soundness_tests = b.addTest(.{ .root_module = soundness.root_module });
     test_step.dependOn(&b.addRunArtifact(soundness_tests).step);
     check.dependOn(&soundness_tests.step);
-    b.step("soundness", "Run the soundness suite alone").dependOn(&soundness_run.step);
     const project_linter = b.addExecutable(.{ .name = "glint-project-example", .root_module = b.createModule(.{
         .root_source_file = p.path("examples/project.zig"),
         .target = target,
@@ -206,7 +209,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     // glint's output on a file opened for append, and on one it shares with writes around it:
     // each run lands at the file's offset, after what is there.
     const streams_programs = b.addOptions();
-    tools.preflight.addTestProgram(b, streams_programs, "glint", executable);
+    streams_programs.addOptionPath("glint", executable.getEmittedBin());
     const streams = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = p.path("ci/process_streams.zig"),
         .target = target,
@@ -221,10 +224,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     check.dependOn(&project_linter.step);
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        .portable_tests = true,
-        // A hang guard, not a measurement: the whole suite on a loaded Mac took 1236 s (11-29,
-        // four workers on two cores), and the default bound is 300 s.
-        .run_bounds = &.{.{ .step = "run exe glint-soundness", .limit = .fromSeconds(2400), .reason = "each soundness case is compiled twice (its declarations and its tests, as Zig compiles test blocks of a root module alone) before glint judges it by that DWARF" }},
         .bench = .{
             .programs = &.{ .{ .name = "glint-scan", .source = "bench/scan.zig" }, .{ .name = "glint-aegis", .source = "bench/aegis.zig" } },
             .imports = &tools.preflight.Bench.Imports{

@@ -174,9 +174,6 @@ pub const Config = struct {
     function_exceptions: []const FunctionException = &.{},
     disallowed: []const Disallowed = &.{},
     selections: []const Selection = &.{},
-    /// Read by nothing since 0.9.0, whose reader of types has no budget (the compilation's answers
-    /// are read whole); accepted so a configuration that sets it still loads.
-    fact_budget: usize = 100_000,
     /// Count each selected file's functions and assertion calls into the report.
     metrics: bool = false,
     /// Where the project declares the rules it names are not reported, with one written reason:

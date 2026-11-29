@@ -7,8 +7,9 @@
 //! A spelling read is a call of std's `mem.eql`, `mem.startsWith`, `mem.endsWith` or `mem.find`
 //! with a name a declaration may have (a string literal, a `const` holding one, an enum literal,
 //! a capture of a list of them written in place). A shape read is a node's syntax tag, as std's
-//! `Ast.nodeTag` gives it, compared with or switched on a tag that writes a value (`.identifier`,
-//! `.field_access`, a call, an assignment, a type written in place). Each callee is read by what
+//! `Ast.nodeTag` gives it, compared with or switched on a tag that writes a value (`.deref`, a
+//! literal, a call, an assignment, a type written in place); a name, a member access and
+//! parentheses are the spelling binding reads, the AST's own job, and no read. Each callee is read by what
 //! it resolves to, never by its spelling: one that may be std's function cannot be shown to be none: a finding.
 const std = @import("std");
 const glint = @import("glint");
@@ -245,7 +246,7 @@ const Read = enum {
 };
 fn reads(tag: std.zig.Ast.Node.Tag) ?Read {
     return switch (tag) {
-        .identifier, .field_access, .unwrap_optional, .deref, .array_access, .address_of, .slice_open, .slice, .slice_sentinel, .grouped_expression, .bool_and, .bool_or, .bool_not, .number_literal, .char_literal, .string_literal, .multiline_string_literal, .enum_literal, .error_value, .struct_init_one, .struct_init_one_comma, .struct_init_dot_two, .struct_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma, .struct_init, .struct_init_comma, .array_init_one, .array_init_one_comma, .array_init_dot_two, .array_init_dot_two_comma, .array_init_dot, .array_init_dot_comma, .array_init, .array_init_comma => .value,
+        .unwrap_optional, .deref, .array_access, .address_of, .slice_open, .slice, .slice_sentinel, .bool_and, .bool_or, .bool_not, .number_literal, .char_literal, .string_literal, .multiline_string_literal, .enum_literal, .error_value, .struct_init_one, .struct_init_one_comma, .struct_init_dot_two, .struct_init_dot_two_comma, .struct_init_dot, .struct_init_dot_comma, .struct_init, .struct_init_comma, .array_init_one, .array_init_one_comma, .array_init_dot_two, .array_init_dot_two_comma, .array_init_dot, .array_init_dot_comma, .array_init, .array_init_comma => .value,
         .assign, .assign_destructure, .assign_mul, .assign_div, .assign_mod, .assign_add, .assign_sub, .assign_shl, .assign_shl_sat, .assign_shr, .assign_bit_and, .assign_bit_xor, .assign_bit_or, .assign_mul_wrap, .assign_add_wrap, .assign_sub_wrap, .assign_mul_sat, .assign_add_sat, .assign_sub_sat => .write,
         .call_one, .call_one_comma, .call, .call_comma, .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => .call,
         .optional_type, .error_union, .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range, .array_type, .array_type_sentinel => .type,
@@ -713,26 +714,28 @@ test "a rule's test of a node's syntax tag against one that writes a value is a 
     var found = try compile(&.{.{ .name = "root.zig", .bytes =
         \\const std = @import("std");
         \\const Ast = std.zig.Ast;
-        \\pub fn equal(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .identifier; }
+        \\pub fn equal(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .number_literal; }
         \\pub fn differ(tree: *const Ast, n: Ast.Node.Index) bool { return .assign != tree.nodeTag(n); }
         \\pub fn held(tree: *const Ast, n: Ast.Node.Index) bool { const tag = tree.nodeTag(n); return tag == .call_one; }
-        \\pub fn switched(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .@"if" => 0, .identifier => 1, else => 2 }; }
-        \\pub fn column(tree: *const Ast) bool { for (tree.nodes.items(.tag)) |tag| if (tag == .identifier) return true; return false; }
+        \\pub fn switched(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .@"if" => 0, .number_literal => 1, else => 2 }; }
+        \\pub fn column(tree: *const Ast) bool { for (tree.nodes.items(.tag)) |tag| if (tag == .number_literal) return true; return false; }
         \\pub fn indexed(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodes.items(.tag)[@backingInt(n)] == .assign; }
         \\pub fn heldColumn(tree: *const Ast) u8 { const tags = tree.nodes.items(.tag); var n: u8 = 0; for (tags) |tag| switch (tag) { .call_one => n += 1, else => {} }; return n; }
         \\
     }}, 1);
     defer found.deinit();
     try std.testing.expectEqual(.{ 7, 0 }, try judgeCompiled(&found, "RULE_READERS", &ruled(&.{})));
-    // The constructs a rule is about, a loop's capture over another column beside the tag
-    // column, and a tag no syntax tree gave: none.
+    // The constructs a rule is about, a name or a member access read to bind it by its spelling
+    // (lexical, the AST's own job), a loop's capture over another column beside the tag column,
+    // and a tag no syntax tree gave: none.
     var none = try compile(&.{.{ .name = "root.zig", .bytes =
         \\const std = @import("std");
         \\const Ast = std.zig.Ast;
         \\const Mine = enum { identifier, other };
         \\pub fn about(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .@"catch"; }
+        \\pub fn lexical(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .identifier => 0, .field_access, .grouped_expression => 1, else => 2 }; }
         \\pub fn aboutSwitched(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .@"if", .@"catch" => 0, else => 2 }; }
-        \\pub fn beside(tree: *const Ast, mine: []const Ast.Node.Tag) bool { for (tree.nodes.items(.tag), mine) |_, tag| if (tag == .identifier) return true; return false; }
+        \\pub fn beside(tree: *const Ast, mine: []const Ast.Node.Tag) bool { for (tree.nodes.items(.tag), mine) |_, tag| if (tag == .number_literal) return true; return false; }
         \\pub fn own(m: Mine) bool { return m == .identifier; }
         \\
     }}, 1);
@@ -747,7 +750,7 @@ test "an allowed function's reads are not reported, and an entry no read is in i
         \\pub const Walk = struct {
         \\    pub fn named(name: []const u8) bool { return std.mem.eql(u8, name, "deinit"); }
         \\};
-        \\pub fn shaped(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .identifier; }
+        \\pub fn shaped(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .number_literal; }
         \\pub fn spelled(g: anytype, name: []const u8) bool { return g.eql(u8, name, "deinit"); }
         \\
     }}, 1);
