@@ -38,6 +38,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Fixed
 
+- P014 reports a standard stream a function of the program returns as a literal's call (`fn out() std.Io.File { return .stdout(); }`, then `out().writer(...)`): the literal's callee now resolves by the function's result type, where it was unknown and the site silent. A009's and A001's cases read the same way: two holes counted are now reported, two twins counted are now clean.
 - P012 reads a `@panic` message written as string literals joined by `++` as the one text the compiler makes of them: `@panic("TO" ++ "DO")` was not reported.
 
 ## [0.8.0] - 2026-11-25
