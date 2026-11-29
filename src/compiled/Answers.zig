@@ -50,6 +50,50 @@ pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, nam
     return typeOf(gpa, project, of.compiled, t, 0);
 }
 
+/// The result of the instance of the generic function `function` that a call's compile-time
+/// arguments pick, among the instances the compilation made of it: those of the instance
+/// `made`, where the call binds one as the receiver (its first parameter `made` or a pointer to
+/// it), whose compile-time parameters hold the enumerators the call names by enum literal
+/// (`literals`, by parameter position, a bound receiver first; null where an argument is no
+/// literal). The type every root and every picked instance gives; null where none is picked,
+/// two differ, or one is not read yet.
+pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, function: binding.Decl, made: ?Instance, literals: []const ?[]const u8) error{OutOfMemory}!?Type {
+    const source = project.at(function.file);
+    const tree = &source.file.tree;
+    const record = source.model.declarations[@backingInt(function.index)];
+    const line = lineOf(tree, tree.firstToken(record.node));
+    var found: ?Type = null;
+    for (compiled) |c| {
+        if (made) |instance| if (instance.compiled != c) continue;
+        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const held = c.functions.getPtr(.{ .file = compiled_file, .line = line }) orelse continue;
+        const e = c.dwarf.entries.slice();
+        instances: for (held.origins.items) |instance| {
+            if (e.items(.kind)[instance] != .subprogram) continue;
+            if (made) |receiver| {
+                const self_parameter = c.parameterAt(instance, 0) orelse continue :instances;
+                const self_type = c.entry(e.items(.type)[self_parameter]) orelse continue :instances;
+                if (c.strip(self_type, true) != receiver.entry) continue :instances;
+            }
+            for (literals, 0..) |literal, position| {
+                const spelled = literal orelse continue;
+                const parameter = c.parameterAt(instance, position) orelse continue :instances;
+                if (!e.items(.comptime_known)[parameter]) continue :instances;
+                const value = e.items(.const_value)[parameter] orelse continue :instances;
+                const ty = c.entry(e.items(.type)[parameter]) orelse continue :instances;
+                const wanted = c.enumeratorValue(ty, spelled) orelse continue :instances;
+                if (wanted != value) continue :instances;
+            }
+            const returned = c.entry(e.items(.type)[instance]) orelse return null;
+            const answered = (try typeOf(gpa, project, c, returned, 0)) orelse return null;
+            if (found) |seen| {
+                if (!same(seen, answered)) return null;
+            } else found = answered;
+        }
+    }
+    return found;
+}
+
 /// The error set of the error union `of`'s function `name` returns, read with its arguments;
 /// null where it returns none or its type is not read yet.
 pub fn resultErrors(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8) error{OutOfMemory}!?Type {

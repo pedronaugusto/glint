@@ -189,6 +189,32 @@ pub fn result(c: *const Compiled, container: u32, name: []const u8) ?u32 {
     return c.dwarf.at(e.items(.type)[c.origin(function)]);
 }
 
+/// The parameter at `position` of the function instance `function`, in its declared order.
+pub fn parameterAt(c: *const Compiled, function: u32, position: usize) ?u32 {
+    const e = c.dwarf.entries.slice();
+    var seen: usize = 0;
+    var j = function + 1;
+    // An entry's children follow it, before the next entry its parent or above holds.
+    while (j < e.len and e.items(.parent)[j] != none and e.items(.parent)[j] >= function) : (j += 1) {
+        if (e.items(.parent)[j] != function or e.items(.kind)[j] != .parameter) continue;
+        if (seen == position) return j;
+        seen += 1;
+    }
+    return null;
+}
+
+/// The value the enumeration `ty` gives its enumerator `name`; null where it has none.
+pub fn enumeratorValue(c: *const Compiled, ty: u32, name: []const u8) ?u64 {
+    const e = c.dwarf.entries.slice();
+    const enumeration = c.strip(ty, false);
+    if (e.items(.kind)[enumeration] != .enumeration) return null;
+    var j = enumeration + 1;
+    while (j < e.len and e.items(.parent)[j] != none and e.items(.parent)[j] >= enumeration) : (j += 1) {
+        if (e.items(.parent)[j] == enumeration and e.items(.kind)[j] == .enumerator and std.mem.eql(u8, e.items(.name)[j], name)) return e.items(.const_value)[j];
+    }
+    return null;
+}
+
 /// `container`'s declaration `name`, or null where it declares none the compilation emitted.
 pub fn declaration(c: *const Compiled, container: u32, name: []const u8) ?u32 {
     const names = c.decls.getPtr(container) orelse return null;

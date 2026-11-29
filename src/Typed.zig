@@ -615,12 +615,38 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
         if (all_namespaces) return self.choose(parts.items);
     }
     // A method of an instance: its result with the instance's arguments.
+    var container: Container = .{ .file = function.file, .scope = record.scope };
     if (call.receiver == .bound) {
         const holder = try self.resolve(file, call.receiver.bound);
         const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
-        if (inner == .instance) return self.declaredType(inner.instance, record.name, of);
+        if (inner == .instance) container = inner.instance;
     }
-    return self.declaredType(.{ .file = function.file, .scope = record.scope }, record.name, of);
+    const answer = try self.declaredType(container, record.name, of);
+    if (of != .result or answer != .unknown or answer.unknown != .untyped) return answer;
+    // A generic function's instances differ: the one its compile-time arguments pick, where
+    // the call names them by enum literal (`items(.kind)`).
+    const literals = try self.enumLiterals(file, call) orelse return answer;
+    const picked = (try answers.resultPicked(self.gpa, self.project, self.compiled, function, container.made, literals)) orelse return answer;
+    return self.valueOf(picked);
+}
+
+/// A call's arguments written as enum literals, by parameter position (a bound receiver first):
+/// each literal's name, null for any other argument; null where it passes none or its
+/// arguments are not known.
+fn enumLiterals(self: *Typed, file: Project.FileId, call: calls.Call) Error!?[]const ?[]const u8 {
+    const args = switch (call.args) {
+        .known => |args| args,
+        .unknown => return null,
+    };
+    const tree = &self.project.at(file).file.tree;
+    const literals = try self.gpa.alloc(?[]const u8, args.len);
+    var any = false;
+    for (args, literals) |arg, *literal| {
+        const at = syntax.ungrouped(tree, arg);
+        literal.* = if (tree.nodeTag(at) == .enum_literal) try binding.memberName(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))) else null;
+        any = any or literal.* != null;
+    }
+    return if (any) literals else null;
 }
 
 /// The keyword a container is declared with; a file is a struct.

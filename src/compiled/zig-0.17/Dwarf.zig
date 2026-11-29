@@ -113,6 +113,10 @@ pub const Entry = struct {
     code: bool = false,
     /// A parameter whose value is fixed at compile time (`const_expr`).
     comptime_known: bool = false,
+    /// The value it is fixed to (`const_value`): a comptime parameter's, an enumerator's, as an
+    /// integer of at most 8 bytes, little-endian as the targets glint compiles for; null where
+    /// it states none or a wider one.
+    const_value: ?u64 = null,
     /// A declaration, defined elsewhere (`declaration`).
     declaration: bool = false,
 };
@@ -424,7 +428,7 @@ fn readTable(arena: std.mem.Allocator, abbrev: []const u8, offset: u64) Error!Ta
 
 // --- entries -----------------------------------------------------------------------------------
 
-const Value = union(enum) { none, unsigned: u64, signed: i64, reference: u64, string: []const u8, flag: bool };
+const Value = union(enum) { none, unsigned: u64, signed: i64, reference: u64, string: []const u8, flag: bool, block: []const u8 };
 
 const Format = struct { offset_size: u8, address_size: u8, unit_start: u64, version: u16 };
 
@@ -473,9 +477,11 @@ fn readPlain(form: u64, raw: u64, format: Format) Value {
     };
 }
 
+/// A block's bytes, as the section holds them.
 fn skipBlock(c: *Cursor, n: u64) error{InvalidDebugInfo}!Value {
+    const start = c.at;
     try c.skip(n);
-    return .none;
+    return .{ .block = c.bytes[start..c.at] };
 }
 
 fn offset32(value: u64) error{InvalidDebugInfo}!u32 {
@@ -528,6 +534,16 @@ const Read = struct {
             Attribute.ZIG_call_line_relative => read.call_relative = signedOf(value),
             Attribute.low_pc => entry.code = value != .none,
             Attribute.const_expr => entry.comptime_known = value == .flag and value.flag,
+            Attribute.const_value => entry.const_value = switch (value) {
+                .unsigned => |v| v,
+                .signed => |v| @bitCast(v),
+                .block => |bytes| if (bytes.len <= 8) blk: {
+                    var raw: [8]u8 = @splat(0);
+                    @memcpy(raw[0..bytes.len], bytes);
+                    break :blk std.mem.readInt(u64, &raw, .little);
+                } else null,
+                else => null,
+            },
             Attribute.declaration => entry.declaration = value == .flag and value.flag,
             Attribute.stmt_list => if (kind == .unit and value == .unsigned) {
                 read.stmt_list = value.unsigned;

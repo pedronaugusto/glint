@@ -27,6 +27,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
     - `if`'s and `while`'s payload;
     - `for`'s element, or a range's `usize`.
   - The error set of a call's error union.
+  - A generic function's result where its instances differ, by the instance the call's compile-time arguments pick when it names them by enum literal (`slice.items(.kind)`): the compilation keeps each instance's comptime values, and a method's instance is the receiver's.
   - A type function that returns its own call as well as a container (std's `array_list.Aligned`).
 
 ### Added
