@@ -190,11 +190,12 @@ naming none left. No fix writes a suppression a site did not already have.
 ## Model and run
 
 `Project.init` takes explicit source bytes, labels, test classification and import edges; the engine opens no
-paths and never runs the checked project's build or comptime code. Facts resolve references and calls by
-declaration; what they cannot resolve stays unknown, and each rule's kind says what an unknown means (a finding
+paths and never runs the checked project's build or comptime code. The run's reader (`Typed.zig`) binds
+references by their spelling in the AST (`binding.zig`, lexical scope alone) and takes every type from the
+compiler (below); what it cannot answer stays unknown, and each rule's kind says what an unknown means (a finding
 for a ban, silence for hygiene). Reports are text, JSON version 1, or SARIF 2.1.0, ordered deterministically.
 
-**Unknowns.** What Facts cannot resolve carries its reason, and the reason says whether the run is incomplete
+**Unknowns.** What the reader cannot answer carries its reason, and the reason says whether the run is incomplete
 (`failure`: glint's own, on code the run holds whole) or the value is outside every ban's language by
 definition (`outside`: a ban covers resolved callees and types). A ban counts both per rule, never as a verdict;
 a failure is reported by name.
@@ -257,18 +258,17 @@ package; roots are x86_64-linux only), a site's types are the compiler's:
 - The join (`Compiled.zig`) keys a declaration by its file and the line of its first token, as the AST gives
   it. A site is answered within its enclosing declaration: a local or parameter by the types the instances of
   its function gave it. A site whose enclosing declaration no root holds is not reached.
-- What a rule sees: a rule reaches the run's facts only through its `RuleContext` (`Facts.Door`, recovered by
-  `@fieldParentPtr`, so a rule naming Facts does not compile), and not reached lives in one place, the
+- What a rule sees: a rule reaches the run's reader only through its `RuleContext` (`Typed.Door`, recovered by
+  `@fieldParentPtr`, so a rule naming Typed does not compile), and not reached lives in one place, the
   context's site query, which answers `.not_reached`. A ban counts it per rule in the report, with the roots it
   read; hygiene says nothing. A syntactic finding stands in every file, reached or not. What the run maps is no
   site question: an `@import`'s module or file is read in every file, as a file-scope import is comptime-only
   and in no root's DWARF.
-- Without roots, every file is reached and Facts reads the types the source writes, as 0.8 did. The direction
-  is the compiler's types alone: a type function's instance read through its members' and results' types, and
-  Facts' own reading removed (`docs/design.md` says so when it is built).
+- Without roots, every file is reached and no site has a type: a ban counts each typed site it reads as not
+  reached, and hygiene says nothing there. The compiler's types are the only ones glint reads; it infers none
+  from the source (0.8's source-side reading is gone).
 
-The soundness suite runs in compiled mode too (`-Dsoundness-compiled`): each case compiled as a plain object
-and as its tests, both read. In CI its leg is sharded and recorded by preflight's planner like the plain suite.
+The soundness suite runs compiled alone: each case compiled as a plain object and as its tests, both read.
 
 **Test code** is lexical: inside a `test` block, or an input `test_inputs` names. A file or helper reached only
 from tests is production code.

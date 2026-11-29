@@ -35,10 +35,10 @@
 //! its own; Zig's cache (`.zig-cache` in the run's directory, the package root) keeps what has
 //! not changed.
 //!
-//! With `--compiled`, each case is judged as glint reads a package whose build compiled it
-//! (`glint --compiled`): its file, and its `before.zig`, compiled apart with Zig's self-hosted
-//! x86_64 backend first, and their DWARF handed to glint, so a type is what the compiler gave it.
-//! A file Zig refuses for x86_64 fails the run at its path.
+//! Each case is judged as glint reads a package whose build compiled it (`glint --compiled`):
+//! its file, and its `before.zig`, compiled apart with Zig's self-hosted x86_64 backend first,
+//! and their DWARF handed to glint, so a type is what the compiler gave it. A file Zig refuses
+//! for x86_64 fails the run at its path.
 //!
 //! A run judges its shard of the cases (`PREFLIGHT_SHARD`, `i/n`; none, all), split as preflight
 //! splits a test binary's tests, by each case's seconds in the durations record, and records each
@@ -46,7 +46,7 @@
 //! a guest the whole suite outlasts (FreeBSD's, release run 45273561514) runs it in shards the
 //! planner sizes by that record.
 //!
-//! Usage: soundness SUITE ZIG ZIG_LIB AEGIS_ROOT JOBS [RULES] [--compiled]: ZIG the compiler;
+//! Usage: soundness SUITE ZIG ZIG_LIB AEGIS_ROOT JOBS [RULES]: ZIG the compiler;
 //! JOBS the workers (0, one per CPU); RULES the rules whose cases alone run, by comma (none,
 //! every rule's).
 const std = @import("std");
@@ -124,12 +124,7 @@ pub fn main(init: std.process.Init) !void {
     const tools: Tools = .{ .zig = args[2], .lib = lib, .aegis = aegis, .cache = ".zig-cache" };
     const jobs_asked = try std.fmt.parseInt(usize, args[5], 10);
     var selected: std.ArrayList([]const u8) = .empty;
-    var compiled_facts = false;
     for (args[6..]) |arg| {
-        if (std.mem.eql(u8, arg, "--compiled")) {
-            compiled_facts = true;
-            continue;
-        }
         if (selected.items.len != 0) return error.Usage;
         var each = std.mem.tokenizeScalar(u8, arg, ',');
         while (each.next()) |rule| try selected.append(a, rule);
@@ -220,7 +215,7 @@ pub fn main(init: std.process.Init) !void {
 
     const verdicts = try a.alloc(anyerror!Verdict, share.len);
     const seconds = try a.alloc(u64, share.len);
-    var pool: Pool = .{ .jobs = share, .columns = columns.items, .verdicts = verdicts, .nanoseconds = seconds, .lib = lib, .aegis = aegis, .compiled = if (compiled_facts) tools else null };
+    var pool: Pool = .{ .jobs = share, .columns = columns.items, .verdicts = verdicts, .nanoseconds = seconds, .lib = lib, .aegis = aegis, .tools = tools };
     const memory: ?u64 = std.process.totalSystemMemory() catch null;
     const workers = fitted(jobs_asked, std.Thread.getCpuCount() catch 1, share.len, memory, resident_eighths);
     var group: std.Io.Group = .init;
@@ -255,8 +250,8 @@ pub fn main(init: std.process.Init) !void {
         };
         // A case Zig refuses is no program, so it passes nothing; it was named where refused.
         const compiles = !refusals.contains(job.absolute) and !(if (job.before) |before| refusals.contains(before) else false);
-        // A case in code no compiled root holds is not reached: the compiled run reads nothing
-        // there, by design, and says so; the plain suite judges it.
+        // A case in code no compiled root holds is not reached: the run reads nothing there, by
+        // design, and says so.
         // A case whose site its rule counts outside its language: never missed, never passed.
         if (verdict == .counted) {
             column.counted += 1;
@@ -710,9 +705,9 @@ const Pool = struct {
     nanoseconds: []u64,
     lib: []const u8,
     aegis: []const u8,
-    /// Set: each case is judged with what its program's compilation established
-    /// (`--compiled`), its program compiled first (`compiledCase`).
-    compiled: ?Tools = null,
+    /// What compiles each case's program first (`compiledCase`), whose DWARF glint judges it
+    /// by (`--compiled`).
+    tools: Tools,
     next: std.atomic.Value(usize) = .init(0),
 
     fn work(pool: *Pool, gpa: std.mem.Allocator, io: std.Io) void {
@@ -730,7 +725,7 @@ const Pool = struct {
 
     fn judgeOne(pool: *Pool, gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, job: Job) !Verdict {
         const rule = pool.columns[job.column].rule;
-        const tools = pool.compiled orelse return judge(gpa, io, store, rule, pool.lib, pool.aegis, job, &.{});
+        const tools = pool.tools;
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
