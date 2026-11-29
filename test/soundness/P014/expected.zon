@@ -1,10 +1,5 @@
 .{
-    // The rule reads a call of std's Io.File.writer and the stream its receiver is, as written or held in a const; other rows carry no case of it yet.
+    // The rule reads a call of std's Io.File.writer and the stream its receiver is, as written, held in a const or returned by a function of the program it calls; other rows carry no case of it yet.
     .no_hole = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
     .no_twin = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
-    .outside = .{
-        // a value: the stream a function of the program returns is its call's, which no rule
-        // follows; the rule reads the stream as written or held in a const
-        "call/b9-stdout_from_wrapper/hole.zig",
-    },
 }
