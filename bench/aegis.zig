@@ -29,7 +29,28 @@ pub fn main(init: std.process.Init) !void {
     defer tree.close(init.io);
     try sources.writeTree(a, init.io, tree);
     try tree.writeFile(init.io, .{ .sub_path = "build.zig.zon", .data = try a.print(".{{ .name = .{s}, .version = \"0.0.0\", .fingerprint = 0x{x}, .paths = .{{\"\"}} }}\n", .{ sources.package.name, sources.package.fingerprint }) });
-    const argv = [_][]const u8{ "glint", "--zig-lib-path", try zigLib(a, init.io), "--module", "aegis=aegis/src/root.zig", "--config", policy, consumer };
+    // The consumer compiled as its package's build compiles it for glint (x86_64-linux, Zig's
+    // own backend, every site reached), once before the rounds: a real run reads the types
+    // from that DWARF (`--compiled`), and without it every typed site is not reached.
+    const lib = try zigLib(a, init.io);
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = "reach.zig", .data = "comptime {\n    for (@import(\"std\").meta.declarations(@import(\"consumer\"))) |name| _ = &@field(@import(\"consumer\"), name);\n}\n" });
+    const built = try std.process.run(a, init.io, .{
+        .argv = &.{ bench.zig, "build-obj", "-target", "x86_64-linux", "-fno-llvm", "-fno-lld", "--zig-lib-dir", lib, "-femit-bin=consumer.o", "--name", "consumer", "--dep", "consumer", "-Mroot=reach.zig", "--dep", "aegis", "-Mconsumer=" ++ consumer, "-Maegis=aegis/src/root.zig" },
+        .stdout_limit = .limited(1 << 20),
+        .stderr_limit = .limited(1 << 20),
+    });
+    const compiled = switch (built.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+    if (!compiled) {
+        var told: [4096]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(init.io, &told);
+        try stderr.interface.print("glint-aegis: the consumer does not compile:\n{s}", .{built.stderr});
+        try stderr.interface.flush();
+        return error.ConsumerDoesNotCompile;
+    }
+    const argv = [_][]const u8{ "glint", "--zig-lib-path", lib, "--module", "aegis=aegis/src/root.zig", "--config", policy, "--compiled", "consumer.o", consumer };
     var store: glint.Project.Store = .init(init.gpa);
     defer store.deinit();
     const start = std.Io.Clock.awake.now(init.io);
