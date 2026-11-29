@@ -149,19 +149,37 @@ pub fn dev(b: *std.Build, tools: type) void {
     // glint's rules read values, writes, calls and types only through the shared queries: the
     // rule side of glint's sources (`ruleSources`, read from the tree), with std, aegis and the
     // shared queries' files resolved and not checked.
+    // Its tests compile each fixture as glint's own checks are compiled (x86_64-linux, Zig's
+    // own backend) and judge it with that DWARF: the toolchain they compile with.
+    const reader_tools = b.addOptions();
+    reader_tools.addOption([]const u8, "zig", b.graph.zig_exe);
     const rule_readers = b.addExecutable(.{ .name = "glint-rule-readers", .root_module = b.createModule(.{
         .root_source_file = p.path("ci/rule_readers.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "glint", .module = module }},
+        .imports = &.{ .{ .name = "glint", .module = module }, .{ .name = "tools", .module = reader_tools.createModule() } },
     }) });
+    // The types those checks read are the compiler's: glint compiled for x86_64-linux by Zig's
+    // own backend, every public declaration analyzed (`ci/glint_reach.zig`), its DWARF handed to
+    // each run as `--compiled`.
+    const linux = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux });
+    const glint_object = b.addObject(.{ .name = "glint-reach", .root_module = b.createModule(.{
+        .root_source_file = p.path("ci/glint_reach.zig"),
+        .target = linux,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "glint", .module = b.dependency("glint", .{ .target = linux, .optimize = .debug }).module("glint") }},
+    }), .use_llvm = false, .use_lld = false });
     const rule_files = ruleSources(b, p) catch |err| std.debug.panic("glint's src/ could not be listed for RULE_READERS: {t}", .{err});
     const rule_lint = addLint(b, rule_readers, .{ .sources = rule_files, .directories = &.{p.path("src")}, .args = &.{ "--only", "RULE_READERS" } });
+    rule_lint.addArg("--compiled");
+    rule_lint.addFileArg(glint_object.getEmittedBin());
     mapOwnModules(p, rule_lint, aegis_dependency, target, optimize);
     // NAME_TABLES over every source of glint's own, the shared queries' files included: a table
     // of declarations by their text is the class wherever it is made. VALUE_SWITCHES in the same
     // run: a resolved value's choice is read part by part wherever glint switches on one.
     const table_lint = addLint(b, rule_readers, .{ .sources = ownSources(b, p) catch |err| std.debug.panic("glint's src/ could not be listed for NAME_TABLES: {t}", .{err}), .directories = &.{p.path("src")}, .args = &.{ "--only", "NAME_TABLES", "--only", "VALUE_SWITCHES" } });
+    table_lint.addArg("--compiled");
+    table_lint.addFileArg(glint_object.getEmittedBin());
     mapOwnModules(p, table_lint, aegis_dependency, target, optimize);
     const rule_readers_step = b.step("check-rule-readers", "Report where a rule reads a value, a write, a call or a type around the shared queries, where glint keys a table by text, and where it switches on a resolved value without reading its choice part by part: each report whole under zig-out/rule-readers/, their totals per rule, class and file printed");
     // Each report whole in a file, never read off the build runner's output, which it cuts.

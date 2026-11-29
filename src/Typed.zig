@@ -783,39 +783,89 @@ pub fn guardedOut(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Erro
     return false;
 }
 
-/// The field name a builtin's argument spells: a string written in place, or the one a `const`
-/// it names is written as (through its aliases); any other is one the program computes.
+/// The field name a builtin's argument spells: a string or enum literal written in place, or the
+/// one a `const` it names is written as (through its aliases); any other is one the program
+/// computes.
 pub const FieldName = union(enum) { name: []const u8, each_of: Container, names: []const []const u8, computed };
 
 pub fn fieldName(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!FieldName {
-    var tree = &self.project.at(file).file.tree;
-    var at = syntax.ungrouped(tree, node);
+    if (try self.nameIn(file, node, 0)) |name| return .{ .name = name };
+    if (try self.rangedNames(file, node)) |names| return .{ .names = names };
+    return .computed;
+}
+
+/// The name `node` spells as written: a string or enum literal, or the one a `const` it names
+/// is written as (through its aliases); null for any other.
+fn nameIn(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u8) Error!?[]const u8 {
+    if (depth == 8) return null;
+    const tree = &self.project.at(file).file.tree;
+    const at = syntax.ungrouped(tree, node);
     switch (tree.nodeTag(at)) {
-        .identifier, .field_access => {
-            const named = switch (try binding.definition(self.gpa, self.project, file, at)) {
-                .decl => |decl| decl,
-                .none, .typed, .unknown => return .computed,
-            };
-            const decl = switch (try binding.origin(self.gpa, self.project, named)) {
-                .decl => |decl| decl,
-                .none, .unknown => return .computed,
-            };
-            const source = self.project.at(decl.file);
-            const record = source.model.declarations[@backingInt(decl.index)];
-            if (record.kind != .variable) return .computed;
-            const variable = source.file.tree.fullVarDecl(record.node) orelse return .computed;
-            if (source.file.tree.tokenTag(variable.ast.mut_token) != .keyword_const) return .computed;
-            tree = &source.file.tree;
-            at = syntax.ungrouped(tree, variable.ast.init_node.unwrap() orelse return .computed);
+        .string_literal => return std.zig.string_literal.parseAlloc(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidLiteral => return null,
         },
-        else => {},
+        .enum_literal => return try binding.memberName(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))),
+        .@"comptime" => return self.nameIn(file, tree.nodeData(at).node, depth + 1),
+        .identifier, .field_access => {
+            const held_file, const init = (try self.constInit(file, at)) orelse return null;
+            return self.nameIn(held_file, init, depth + 1);
+        },
+        else => return null,
     }
-    if (tree.nodeTag(at) != .string_literal) return .computed;
-    const text = std.zig.string_literal.parseAlloc(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidLiteral => return .computed,
+}
+
+/// The file and expression of the `const` a name refers to (through its aliases); null for
+/// anything else.
+fn constInit(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?struct { Project.FileId, Ast.Node.Index } {
+    const named = switch (try binding.definition(self.gpa, self.project, file, node)) {
+        .decl => |decl| decl,
+        .none, .typed, .unknown => return null,
     };
-    return .{ .name = text };
+    const decl = switch (try binding.origin(self.gpa, self.project, named)) {
+        .decl => |decl| decl,
+        .none, .unknown => return null,
+    };
+    const source = self.project.at(decl.file);
+    const record = source.model.declarations[@backingInt(decl.index)];
+    if (record.kind != .variable) return null;
+    const variable = source.file.tree.fullVarDecl(record.node) orelse return null;
+    if (source.file.tree.tokenTag(variable.ast.mut_token) != .keyword_const) return null;
+    return .{ decl.file, variable.ast.init_node.unwrap() orelse return null };
+}
+
+/// The names a capture takes from a list written in place (or a `const` holding one) that a
+/// `for` ranges over, each element one name spells (`nameIn`); null where one does not.
+fn rangedNames(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?[]const []const u8 {
+    const tree = &self.project.at(file).file.tree;
+    const model = &self.project.at(file).model;
+    if (tree.nodeTag(node) != .identifier) return null;
+    const decl = (model.reference(node) orelse return null).declaration orelse return null;
+    const record = model.declarations[@backingInt(decl)];
+    if (record.kind != .capture) return null;
+    var at = record.node;
+    const loop = while (true) {
+        if (tree.fullFor(at)) |found| break found;
+        at = model.parentOf(at) orelse return null;
+    };
+    const position = Model.capturePosition(tree, loop, record.token) orelse return null;
+    if (position >= loop.ast.inputs.len) return null;
+    var buffer: [2]Ast.Node.Index = undefined;
+    var list_file = file;
+    var input = syntax.ungrouped(tree, loop.ast.inputs[position]);
+    const list = for (0..4) |_| {
+        const list_tree = &self.project.at(list_file).file.tree;
+        if (list_tree.fullArrayInit(&buffer, input)) |found| break found;
+        if (list_tree.nodeTag(input) == .address_of) {
+            input = syntax.ungrouped(list_tree, list_tree.nodeData(input).node);
+            continue;
+        }
+        list_file, input = (try self.constInit(list_file, input)) orelse return null;
+        input = syntax.ungrouped(&self.project.at(list_file).file.tree, input);
+    } else return null;
+    var names: std.ArrayList([]const u8) = .empty;
+    for (list.ast.elements) |item| try names.append(self.gpa, (try self.nameIn(list_file, item, 0)) orelse return null);
+    return names.items;
 }
 
 /// Whether `name` is a field `holder`'s container declares, read on its own type.

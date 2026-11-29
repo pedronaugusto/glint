@@ -13,6 +13,7 @@
 const std = @import("std");
 const glint = @import("glint");
 const cli = glint.cli;
+const tools = @import("tools");
 const rule_readers: glint.Rule = @fromBackingInt(1000); // safe: this linter owns extension ID 1000, validated by glint.
 pub const rules = ruled(&allowed) ++ tabled(&tables) ++ switched(&switches);
 fn ruled(comptime list: []const Allowed) [1]glint.ProjectRule {
@@ -541,79 +542,271 @@ fn judge(root: []const u8, rule: glint.Rule, with: []const glint.ProjectRule) !s
     return .{ report.diagnostics.len, report.errors.len };
 }
 
-test "a rule's text comparison with a declaration's name is a spelling read, found by what std's function is" {
-    const head = "const std = @import(\"std\"); ";
-    for ([_]struct { []const u8, usize, usize }{
-        .{ "pub fn f(name: []const u8) bool { return std.mem.eql(u8, name, \"deinit\"); }", 1, 0 },
-        .{ "pub fn f(name: []const u8) bool { return std.mem.endsWith(u8, name, \"debug.print\"); }", 1, 0 },
-        // Through an alias, a `const` holding the name, a list of names a loop ranges over.
-        .{ "const same = std.mem.eql; pub fn f(name: []const u8) bool { return same(u8, name, \"deinit\"); }", 1, 0 },
-        .{ "const wanted = \"deinit\"; pub fn f(name: []const u8) bool { return std.mem.startsWith(u8, name, wanted); }", 1, 0 },
-        .{ "pub fn f(name: []const u8) bool { for ([_][]const u8{ \"lock\", \"unlock\" }) |each| if (std.mem.find(u8, name, each) != null) return true; return false; }", 1, 0 },
-        // Text no declaration is named, a value the language names, and a function of the program's own.
-        .{ "pub fn f(name: []const u8) bool { return std.mem.eql(u8, name, \"a name\") or std.mem.eql(u8, name, \"null\") or std.mem.eql(u8, name, \"_\") or std.mem.eql(u8, name, \"type\"); }", 0, 0 },
-        .{ "fn eql(comptime T: type, a: []const T, b: []const T) bool { return a.len == b.len; } pub fn f(name: []const u8) bool { return eql(u8, name, \"deinit\"); }", 0, 0 },
-        // A test's comparisons are no rule's reads.
-        .{ "test { _ = std.mem.eql(u8, \"x\", \"deinit\"); }", 0, 0 },
-        // A callee that may be std's function: it cannot be shown to read no name, a finding.
-        .{ "pub fn f(g: anytype, name: []const u8) bool { return g.eql(u8, name, \"deinit\"); }", 1, 0 },
-    }) |case| {
-        const source = try std.mem.concat(std.testing.allocator, u8, &.{ head, case[0] });
-        defer std.testing.allocator.free(source);
-        const found, const errors = try readers(source);
-        try std.testing.expectEqual(case[1], found);
-        try std.testing.expectEqual(case[2], errors);
+/// A fixture compiled as glint's own checks are (x86_64-linux, Zig's own backend, every public
+/// declaration of its first file analyzed), in a directory of its own: what `judgeCompiled`
+/// runs a check on with that DWARF, the types the check reads being the compiler's.
+const Compiled = struct {
+    tmp: std.testing.TmpDir,
+    lib: []const u8,
+    root: [:0]const u8,
+    object: []const u8,
+    files: []const []const u8,
+
+    fn deinit(self: *Compiled) void {
+        for (self.files) |file| std.testing.allocator.free(file);
+        std.testing.allocator.free(self.files);
+        std.testing.allocator.free(self.object);
+        std.testing.allocator.free(self.root);
+        std.testing.allocator.free(self.lib);
+        self.tmp.cleanup();
     }
+};
+const Fixture = struct { name: []const u8, bytes: []const u8 };
+
+const reach_root =
+    \\const std = @import("std");
+    \\fn reach(comptime T: type, comptime depth: u8) void {
+    \\    inline for (comptime std.meta.declarations(T)) |name| {
+    \\        if (@TypeOf(@field(T, name)) != type) {
+    \\            _ = &@field(T, name);
+    \\        } else if (depth > 0) switch (@typeInfo(@field(T, name))) {
+    \\            .@"struct", .@"union", .@"enum", .@"opaque" => reach(@field(T, name), depth - 1),
+    \\            else => {},
+    \\        };
+    \\    }
+    \\}
+    \\comptime {
+    \\    @setEvalBranchQuota(1_000_000);
+    \\    reach(@import("case"), 3);
+    \\}
+    \\
+;
+
+/// Where the toolchain the build runs keeps its lib and its global cache, as `zig env` says.
+const Toolchain = struct { lib_dir: []const u8, global_cache_dir: []const u8 };
+
+fn toolchain(arena: std.mem.Allocator, io: std.Io) !Toolchain {
+    const result = try std.process.run(arena, io, .{ .argv = &.{ tools.zig, "env" }, .stdout_limit = .limited(1 << 20), .stderr_limit = .limited(1 << 20) });
+    const text = try arena.dupeSentinel(u8, result.stdout, 0);
+    var diagnostics: std.zon.parse.Diagnostics = undefined; // the parse sets it
+    return std.zon.parse.fromSlice(Toolchain, .{ .gpa = arena, .arena = arena, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true });
+}
+
+/// `files` written to a directory of their own and compiled, the first the root the compiler
+/// analyzes; the files a run selects are the ones `selected` counts from the first.
+fn compile(files: []const Fixture, selected: usize) !Compiled {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    errdefer tmp.cleanup();
+    for (files) |file| {
+        if (std.Io.Dir.path.dirname(file.name)) |dir| try tmp.dir.createDirPath(io, dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = file.name, .data = file.bytes });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "reach.zig", .data = reach_root });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    errdefer a.free(root);
+    const object = try std.Io.Dir.path.join(a, &.{ root, "case.o" });
+    errdefer a.free(object);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const zig = try toolchain(scratch, io);
+    const result = try std.process.run(scratch, io, .{
+        .argv = &.{
+            tools.zig,                                                     "build-obj",
+            "-target",                                                     "x86_64-linux",
+            "-fno-llvm",                                                   "-fno-lld",
+            "--zig-lib-dir",                                               zig.lib_dir,
+            "--cache-dir",                                                 zig.global_cache_dir,
+            try scratch.print("-femit-bin={s}", .{object}),                "--name",
+            "case",                                                        "--dep",
+            "case",                                                        try scratch.print("-Mroot={s}/reach.zig", .{root}),
+            try scratch.print("-Mcase={s}/{s}", .{ root, files[0].name }),
+        },
+        .stdout_limit = .limited(1 << 20),
+        .stderr_limit = .limited(1 << 20),
+    });
+    const failed = switch (result.term) {
+        .exited => |code| code != 0,
+        else => true,
+    };
+    if (failed) {
+        std.log.err("the fixture does not compile:\n{s}", .{result.stderr});
+        return error.FixtureDoesNotCompile;
+    }
+    var paths: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (paths.items) |path| a.free(path);
+        paths.deinit(a);
+    }
+    for (files[0..selected]) |file| try paths.append(a, try std.Io.Dir.path.join(a, &.{ root, file.name }));
+    const lib = try a.dupe(u8, zig.lib_dir);
+    errdefer a.free(lib);
+    return .{ .tmp = tmp, .lib = lib, .root = root, .object = object, .files = try paths.toOwnedSlice(a) };
+}
+
+/// A run of the check `only`, one of `with`, on `fixture` with its DWARF: its findings, and its
+/// run errors.
+fn judgeCompiled(fixture: *const Compiled, only: []const u8, with: []const glint.ProjectRule) !struct { usize, usize } {
+    const a = std.testing.allocator;
+    var args: std.ArrayList([]const u8) = .empty;
+    defer args.deinit(a);
+    try args.appendSlice(a, &.{ "glint", "--only", only, "--format", "json", "--zig-lib-path", fixture.lib, "--compiled", fixture.object });
+    try args.appendSlice(a, fixture.files);
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    _ = try cli.execute(a, std.testing.io, args.items, &output.writer, &problems.writer, .{ .project_rules = with });
+    const parsed = std.json.parseFromSlice(std.json.Value, a, output.written(), .{}) catch {
+        std.log.err("no report:\n{s}\n{s}", .{ output.written(), problems.written() });
+        return error.NoReport;
+    };
+    defer parsed.deinit();
+    const report = parsed.value.object;
+    return .{ report.get("diagnostics").?.array.items.len, report.get("errors").?.array.items.len }; // unreachable: glint's JSON report has both
+}
+
+test "a rule's text comparison with a declaration's name is a spelling read, found by what std's function is" {
+    // A name compared through std's function: written in place, through an alias of the
+    // function, a `const` holding the name, and a list of names a loop ranges over.
+    var found = try compile(&.{.{ .name = "root.zig", .bytes =
+        \\const std = @import("std");
+        \\const same = std.mem.eql;
+        \\const wanted = "deinit";
+        \\pub fn direct(name: []const u8) bool { return std.mem.eql(u8, name, "deinit"); }
+        \\pub fn suffix(name: []const u8) bool { return std.mem.endsWith(u8, name, "debug.print"); }
+        \\pub fn aliased(name: []const u8) bool { return same(u8, name, "deinit"); }
+        \\pub fn held(name: []const u8) bool { return std.mem.startsWith(u8, name, wanted); }
+        \\pub fn listed(name: []const u8) bool { for ([_][]const u8{ "lock", "unlock" }) |each| if (std.mem.find(u8, name, each) != null) return true; return false; }
+        \\
+    }}, 1);
+    defer found.deinit();
+    try std.testing.expectEqual(.{ 5, 0 }, try judgeCompiled(&found, "RULE_READERS", &ruled(&.{})));
+    // Text no declaration is named, a value the language names, a function of the program's
+    // own, and a test's comparison: none.
+    var none = try compile(&.{.{ .name = "root.zig", .bytes =
+        \\const std = @import("std");
+        \\fn eql(comptime T: type, a: []const T, b: []const T) bool { return a.len == b.len; }
+        \\pub fn plain(name: []const u8) bool { return std.mem.eql(u8, name, "a name") or std.mem.eql(u8, name, "null") or std.mem.eql(u8, name, "_") or std.mem.eql(u8, name, "type"); }
+        \\pub fn own(name: []const u8) bool { return eql(u8, name, "deinit"); }
+        \\test { _ = std.mem.eql(u8, "x", "deinit"); }
+        \\
+    }}, 1);
+    defer none.deinit();
+    try std.testing.expectEqual(.{ 0, 0 }, try judgeCompiled(&none, "RULE_READERS", &ruled(&.{})));
+    // A callee that may be std's function, in a generic function no instance types, in a file
+    // the compiler reaches: it cannot be shown to read no name, a finding.
+    var unshown = try compile(&.{.{ .name = "root.zig", .bytes =
+        \\pub fn spelled(g: anytype, name: []const u8) bool { return g.eql(u8, name, "deinit"); }
+        \\pub fn reached() void {}
+        \\
+    }}, 1);
+    defer unshown.deinit();
+    try std.testing.expectEqual(.{ 1, 0 }, try judgeCompiled(&unshown, "RULE_READERS", &ruled(&.{})));
 }
 
 test "a rule's test of a node's syntax tag against one that writes a value is a shape read" {
-    const head = "const std = @import(\"std\"); const Ast = std.zig.Ast; ";
-    for ([_]struct { []const u8, usize }{
-        .{ "pub fn f(tree: Ast, n: usize) bool { return tree.nodeTag(n) == .identifier; }", 1 },
-        .{ "pub fn f(tree: Ast, n: usize) bool { return .assign != tree.nodeTag(n); }", 1 },
-        .{ "pub fn f(tree: Ast, n: usize) bool { const tag = tree.nodeTag(n); return tag == .call_one; }", 1 },
-        .{ "pub fn f(tree: Ast, n: usize) u8 { return switch (tree.nodeTag(n)) { .@\"if\" => 0, .identifier => 1, else => 2 }; }", 1 },
-        // The constructs a rule is about.
-        .{ "pub fn f(tree: Ast, n: usize) bool { return tree.nodeTag(n) == .@\"catch\"; }", 0 },
-        .{ "pub fn f(tree: Ast, n: usize) u8 { return switch (tree.nodeTag(n)) { .@\"if\", .@\"catch\" => 0, else => 2 }; }", 0 },
-        // A tag read from the tree's tag column: a loop's capture over it, it indexed, the column held.
-        .{ "pub fn f(tree: Ast) bool { for (tree.nodes.items(.tag)) |tag| if (tag == .identifier) return true; return false; }", 1 },
-        .{ "pub fn f(tree: Ast, n: usize) bool { return tree.nodes.items(.tag)[n] == .assign; }", 1 },
-        .{ "pub fn f(tree: Ast) u8 { const tags = tree.nodes.items(.tag); var n: u8 = 0; for (tags, 0..) |tag, i| { _ = i; switch (tag) { .call_one => n += 1, else => {} } } return n; }", 1 },
-        .{ "pub fn f(tree: Ast) bool { for (0..1, tree.nodes.items(.tag)) |_, tag| if (tag == .identifier) return true; return false; }", 1 },
-        // A loop's capture over something else, the index beside the column.
-        .{ "pub fn f(tree: Ast, mine: []const Ast.Node.Tag) bool { for (tree.nodes.items(.tag), mine) |_, tag| if (tag == .identifier) return true; return false; }", 0 },
-        // A tag no syntax tree gave.
-        .{ "const Mine = enum { identifier, other }; pub fn f(m: Mine) bool { return m == .identifier; }", 0 },
-    }) |case| {
-        const source = try std.mem.concat(std.testing.allocator, u8, &.{ head, case[0] });
-        defer std.testing.allocator.free(source);
-        const found, const errors = try readers(source);
-        try std.testing.expectEqual(case[1], found);
-        try std.testing.expectEqual(@as(usize, 0), errors);
-    }
+    // Compared, switched on, held in a local, and read from the tree's tag column: by a loop's
+    // capture over it, indexed, and the column held.
+    var found = try compile(&.{.{ .name = "root.zig", .bytes =
+        \\const std = @import("std");
+        \\const Ast = std.zig.Ast;
+        \\pub fn equal(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .identifier; }
+        \\pub fn differ(tree: *const Ast, n: Ast.Node.Index) bool { return .assign != tree.nodeTag(n); }
+        \\pub fn held(tree: *const Ast, n: Ast.Node.Index) bool { const tag = tree.nodeTag(n); return tag == .call_one; }
+        \\pub fn switched(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .@"if" => 0, .identifier => 1, else => 2 }; }
+        \\pub fn column(tree: *const Ast) bool { for (tree.nodes.items(.tag)) |tag| if (tag == .identifier) return true; return false; }
+        \\pub fn indexed(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodes.items(.tag)[@backingInt(n)] == .assign; }
+        \\pub fn heldColumn(tree: *const Ast) u8 { const tags = tree.nodes.items(.tag); var n: u8 = 0; for (tags) |tag| switch (tag) { .call_one => n += 1, else => {} }; return n; }
+        \\
+    }}, 1);
+    defer found.deinit();
+    try std.testing.expectEqual(.{ 7, 0 }, try judgeCompiled(&found, "RULE_READERS", &ruled(&.{})));
+    // The constructs a rule is about, a loop's capture over another column beside the tag
+    // column, and a tag no syntax tree gave: none.
+    var none = try compile(&.{.{ .name = "root.zig", .bytes =
+        \\const std = @import("std");
+        \\const Ast = std.zig.Ast;
+        \\const Mine = enum { identifier, other };
+        \\pub fn about(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .@"catch"; }
+        \\pub fn aboutSwitched(tree: *const Ast, n: Ast.Node.Index) u8 { return switch (tree.nodeTag(n)) { .@"if", .@"catch" => 0, else => 2 }; }
+        \\pub fn beside(tree: *const Ast, mine: []const Ast.Node.Tag) bool { for (tree.nodes.items(.tag), mine) |_, tag| if (tag == .identifier) return true; return false; }
+        \\pub fn own(m: Mine) bool { return m == .identifier; }
+        \\
+    }}, 1);
+    defer none.deinit();
+    try std.testing.expectEqual(.{ 0, 0 }, try judgeCompiled(&none, "RULE_READERS", &ruled(&.{})));
 }
 
 test "an allowed function's reads are not reported, and an entry no read is in is" {
-    const source =
+    var fixture = try compile(&.{.{ .name = "root.zig", .bytes =
         \\const std = @import("std");
         \\const Ast = std.zig.Ast;
-        \\const Walk = struct {
-        \\    fn named(name: []const u8) bool { return std.mem.eql(u8, name, "deinit"); }
+        \\pub const Walk = struct {
+        \\    pub fn named(name: []const u8) bool { return std.mem.eql(u8, name, "deinit"); }
         \\};
-        \\pub fn shaped(tree: Ast, n: usize) bool { return tree.nodeTag(n) == .identifier; }
+        \\pub fn shaped(tree: *const Ast, n: Ast.Node.Index) bool { return tree.nodeTag(n) == .identifier; }
         \\pub fn spelled(g: anytype, name: []const u8) bool { return g.eql(u8, name, "deinit"); }
-    ;
+        \\
+    }}, 1);
+    defer fixture.deinit();
     // Nothing allowed: two reads and one site that cannot be shown to be none.
-    try std.testing.expectEqual(.{ 3, 0 }, try readers(source));
-    // A function inside a container is named through it; a site that cannot be shown to be none is allowed with its function's reads.
-    try std.testing.expectEqual(.{ 2, 0 }, try readersAllowing(source, &.{.{ .file = "root", .function = "Walk.named", .reason = "a style rule's names" }}));
-    try std.testing.expectEqual(.{ 2, 0 }, try readersAllowing(source, &.{.{ .file = "root", .function = "spelled", .reason = "a style rule's names" }}));
-    // An entry naming a function with no read, one that is not there, or the container alone, is a finding.
-    try std.testing.expectEqual(.{ 4, 0 }, try readersAllowing(source, &.{.{ .file = "root", .function = "Walk", .reason = "a style rule's names" }}));
-    try std.testing.expectEqual(.{ 4, 0 }, try readersAllowing(source, &.{.{ .file = "root", .function = "gone", .reason = "a style rule's names" }}));
+    try std.testing.expectEqual(.{ 3, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{})));
+    // A function inside a container is named through it; a site that cannot be shown to be
+    // none is allowed with its function's reads.
+    try std.testing.expectEqual(.{ 2, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{.{ .file = "root.zig", .function = "Walk.named", .reason = "a style rule's names" }})));
+    try std.testing.expectEqual(.{ 2, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{.{ .file = "root.zig", .function = "spelled", .reason = "a style rule's names" }})));
+    // An entry naming the container alone, or a function that is not there, is a finding.
+    try std.testing.expectEqual(.{ 4, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{.{ .file = "root.zig", .function = "Walk", .reason = "a style rule's names" }})));
+    try std.testing.expectEqual(.{ 4, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{.{ .file = "root.zig", .function = "gone", .reason = "a style rule's names" }})));
     // Another file's entry is that file's.
-    try std.testing.expectEqual(.{ 3, 0 }, try readersAllowing(source, &.{.{ .file = "src/Other.zig", .function = "shaped", .reason = "a style rule's names" }}));
+    try std.testing.expectEqual(.{ 3, 0 }, try judgeCompiled(&fixture, "RULE_READERS", &ruled(&.{.{ .file = "src/Other.zig", .function = "shaped", .reason = "a style rule's names" }})));
+}
+
+test "a switch on a resolved value with no alternatives prong is a finding, found by what its operand resolves to; one naming alternatives, one on another type, and an allowed one are not; one whose operand does not resolve is one too" {
+    const typed: Fixture = .{ .name = "src/Typed.zig", .bytes = "pub const Value = union(enum) { unknown: u8, alternatives: []const Value, instance: u32, primitive: []const u8 };\n" };
+    // A switch on glint's Value with no alternatives prong: a finding, unless its function is
+    // allowed.
+    var found = try compile(&.{
+        .{ .name = "src/Rule.zig", .bytes =
+        \\const Typed = @import("Typed.zig");
+        \\pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, else => false }; }
+        \\
+        },
+        typed,
+    }, 1);
+    defer found.deinit();
+    try std.testing.expectEqual(.{ 1, 0 }, try judgeCompiled(&found, "VALUE_SWITCHES", &switched(&.{})));
+    try std.testing.expectEqual(.{ 0, 0 }, try judgeCompiled(&found, "VALUE_SWITCHES", &switched(&.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }})));
+    // One naming alternatives, and one on another type: none; an entry no switch of its file
+    // is in: a finding itself.
+    var none = try compile(&.{
+        .{ .name = "src/Rule.zig", .bytes =
+        \\const Typed = @import("Typed.zig");
+        \\const Kind = enum { a, b };
+        \\pub fn parts(v: Typed.Value) bool { return switch (v) { .instance => true, .alternatives => |each| each.len != 0, else => false }; }
+        \\pub fn other(k: Kind) bool { return switch (k) { .a => true, else => false }; }
+        \\
+        },
+        typed,
+    }, 1);
+    defer none.deinit();
+    try std.testing.expectEqual(.{ 0, 0 }, try judgeCompiled(&none, "VALUE_SWITCHES", &switched(&.{})));
+    try std.testing.expectEqual(.{ 1, 0 }, try judgeCompiled(&none, "VALUE_SWITCHES", &switched(&.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }})));
+    // An operand whose type does not resolve, in a generic function no instance types, in a
+    // file the compiler reaches: it may be a Value, a finding.
+    var unshown = try compile(&.{
+        .{ .name = "src/Rule.zig", .bytes =
+        \\pub fn f(held: anytype) bool { return switch (held.value) { .instance => true, else => false }; }
+        \\pub fn reached() void {}
+        \\
+        },
+        typed,
+    }, 1);
+    defer unshown.deinit();
+    try std.testing.expectEqual(.{ 1, 0 }, try judgeCompiled(&unshown, "VALUE_SWITCHES", &switched(&.{})));
 }
 
 test "std's container field reading, which the model corrects, is a finding wherever a rule calls it, allowed or not" {
@@ -655,38 +848,4 @@ test "a table keyed by text is found wherever glint makes it, by what std's map 
     }));
     // An entry no table is at is a finding.
     try std.testing.expectEqual(.{ 5, 0 }, try tablesAllowing(source, &.{.{ .file = "root", .function = "gone", .reason = "text is the identity" }}));
-}
-
-/// A run of VALUE_SWITCHES on `root` (glint's src/Rule.zig) beside a fixture src/Typed.zig that
-/// declares Value, with the switches `list` allows: its findings, and its run errors.
-fn switchesAllowing(root: []const u8, comptime list: []const Allowed) !struct { usize, usize } {
-    var project = try glint.Project.init(std.testing.allocator, &.{
-        .{ .name = "src/Rule.zig", .bytes = root },
-        .{ .name = "src/Typed.zig", .bytes = "pub const Value = union(enum) { unknown: u8, alternatives: []const Value, instance: u32, primitive: []const u8 };\n", .selected = false },
-    }, &.{.{ .from = 0, .target = 1, .spelling = "Typed.zig" }}, .{}); // safe: fixture constants fit the asserted integer widths.
-    defer project.deinit();
-    const config: glint.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = value_switches, .level = .report }} };
-    var report = try glint.run(std.testing.allocator, &project, .{ .config = config, .project_rules = &switched(list) });
-    defer report.deinit();
-    return .{ report.diagnostics.len, report.errors.len };
-}
-
-test "a switch on a resolved value with no alternatives prong is a finding, found by what its operand resolves to; one naming alternatives, one on another type, and an allowed one are not; one whose operand does not resolve is one too" {
-    const head = "const Typed = @import(\"Typed.zig\");\nconst Kind = enum { a, b };\n";
-    inline for ([_]struct { []const u8, usize, usize }{
-        .{ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, else => false }; }", 1, 0 },
-        .{ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, .alternatives => |each| each.len != 0, else => false }; }", 0, 0 },
-        .{ "pub fn f(k: Kind) bool { return switch (k) { .a => true, else => false }; }", 0, 0 },
-        .{ "pub fn f(held: anytype) bool { return switch (held.value) { .instance => true, else => false }; }", 1, 0 },
-    }) |row| {
-        const source, const findings, const errors = row;
-        const got = try switchesAllowing(head ++ source, &.{});
-        try std.testing.expectEqual(findings, got[0]);
-        try std.testing.expectEqual(errors, got[1]);
-    }
-    // Allowed by its function: none; an entry no switch of its file is in: a finding itself.
-    const allowed_site = try switchesAllowing(head ++ "pub fn f(v: Typed.Value) bool { return switch (v) { .instance => true, else => false }; }", &.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }});
-    try std.testing.expectEqual(0, allowed_site[0]);
-    const stale = try switchesAllowing(head ++ "pub fn f(k: Kind) bool { return k == .a; }", &.{.{ .file = "src/Rule.zig", .function = "f", .reason = "pending: warp-fast" }});
-    try std.testing.expectEqual(1, stale[0]);
 }
