@@ -794,8 +794,9 @@ pub fn fieldName(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error
     return .computed;
 }
 
-/// The name `node` spells as written: a string or enum literal, or the one a `const` it names
-/// is written as (through its aliases); null for any other.
+/// The name `node` spells as written: a string or enum literal, literals joined by `++`, a
+/// literal tag's `@tagName`, or the one a `const` it names is written as (through its aliases);
+/// null for any other.
 fn nameIn(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u8) Error!?[]const u8 {
     if (depth == 8) return null;
     const tree = &self.project.at(file).file.tree;
@@ -807,6 +808,21 @@ fn nameIn(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u8) E
         },
         .enum_literal => return try binding.memberName(self.gpa, tree.tokenSlice(tree.nodeMainToken(at))),
         .@"comptime" => return self.nameIn(file, tree.nodeData(at).node, depth + 1),
+        // Two names joined as the program compiles (`"pr" ++ "int"`).
+        .array_cat => {
+            const lhs, const rhs = tree.nodeData(at).node_and_node;
+            const left = (try self.nameIn(file, lhs, depth + 1)) orelse return null;
+            const right = (try self.nameIn(file, rhs, depth + 1)) orelse return null;
+            return try std.mem.concat(self.gpa, u8, &.{ left, right });
+        },
+        // The name of a tag written in place (`@tagName(.print)`).
+        .builtin_call_two, .builtin_call_two_comma => {
+            if (!syntax.isBuiltin(tree, at, "@tagName")) return null;
+            var buffer: [2]Ast.Node.Index = undefined;
+            const args = syntax.builtinArgs(tree, at, &buffer);
+            if (args.len != 1) return null;
+            return self.nameIn(file, args[0], depth + 1);
+        },
         .identifier, .field_access => {
             const held_file, const init = (try self.constInit(file, at)) orelse return null;
             return self.nameIn(held_file, init, depth + 1);
@@ -1355,6 +1371,13 @@ pub const calls = struct {
         const callee_node = syntax.ungrouped(tree, fn_expr);
         switch (tree.nodeTag(callee_node)) {
             .identifier, .field_access => {},
+            // `@field(H, "name")`: the declaration the name spells in `H`, as `H.name` names it;
+            // a declaration `@field` reads is never bound to a receiver.
+            .builtin_call_two, .builtin_call_two_comma => if (syntax.isBuiltin(tree, callee_node, "@field")) return switch (try typed.reflected(file, callee_node)) {
+                .decl => |decl| .{ .receiver = .none, .callee = try calleeOf(typed, decl) },
+                .none => .{ .receiver = .none, .callee = .{ .any = .unresolved } },
+                .unknown => |why| .{ .receiver = .none, .callee = .{ .any = why } },
+            } else return .{ .receiver = .none, .callee = .{ .any = .untyped } },
             else => return .{ .receiver = .none, .callee = .{ .any = .untyped } },
         }
         switch (try binding.definition(typed.gpa, typed.project, file, callee_node)) {

@@ -259,8 +259,8 @@ fn selected(self: *const Context, selection: []const rules.Rule) bool {
 }
 
 /// Z011: each call by meaning (`Typed.calls`: a direct call, a method's, `@call`, a callee
-/// through `@field` or a function pointer) of a deprecated declaration, or through an alias
-/// that is one. A choice of callees counts only when every one is deprecated. A callee that
+/// `@field` names) of a deprecated declaration, or through an alias that is one; a function
+/// handed along as a value is not followed. A choice of callees counts only when every one is deprecated. A callee that
 /// does not resolve is silent: a miss is allowed, a wrong report is not.
 fn priorityRules(self: *Context) RunError!void {
     if (!self.config.has(.Z011)) return;

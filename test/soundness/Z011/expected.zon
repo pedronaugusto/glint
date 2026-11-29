@@ -4,6 +4,28 @@
         // and called through @atomicLoad.
         .memory,
     },
+    // A function handed along as a value: held in a local, a field, an array or a tuple, chosen
+    // by a branch, passed as a parameter, captured, carried out of a block, converted, or
+    // dereferenced. Following it is value flow, which no rule does: the callee does not resolve
+    // and a hygiene rule is silent. Only a callee its spelling names is read (`old()`,
+    // `T.old()`, `@field(T, "old")()`).
+    .outside = .{
+        "address/mx-z11-deref_call/hole.zig",
+        "address/mx-z11-pointer_call/hole.zig",
+        "aggregate/mx-z11-struct_field/hole.zig",
+        "aggregate/mx-z11-table/hole.zig",
+        "assignment/mx-z11-runtime_pointer/hole.zig",
+        "branch/mx-z11-every_choice/hole.zig",
+        "call/mx-z11-parameter/hole.zig",
+        "capture/mx-z11-optional_payload/hole.zig",
+        "compile_time/mx-z11-comptime_parameter/hole.zig",
+        "conversion/mx-z11-as_call/hole.zig",
+        "conversion/mx-z11-ptrcast/hole.zig",
+        "destructure/mx-z11-tuple/hole.zig",
+        "inline_loop/mx-z11-inline_tuple/hole.zig",
+        "jump/mx-z11-label_break/hole.zig",
+        "unwrap/mx-z11-optional_unwrap/hole.zig",
+    },
     .na = .{
         // No operator yields a function: arithmetic, bit and comparison operators take
         // numbers, bools and many-item pointers, never a callable.

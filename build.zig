@@ -222,6 +222,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
         .portable_tests = true,
+        // A hang guard, not a measurement: the whole suite on a loaded Mac took 1236 s (11-29,
+        // four workers on two cores), and the default bound is 300 s.
+        .run_bounds = &.{.{ .step = "run exe glint-soundness", .limit = .fromSeconds(2400), .reason = "each soundness case is compiled twice (its declarations and its tests, as Zig compiles test blocks of a root module alone) before glint judges it by that DWARF" }},
         .bench = .{
             .programs = &.{ .{ .name = "glint-scan", .source = "bench/scan.zig" }, .{ .name = "glint-aegis", .source = "bench/aegis.zig" } },
             .imports = &tools.preflight.Bench.Imports{
