@@ -19,8 +19,19 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - P007 reports an `@import` of an external module (`--external NAME`, `Project.Input.external`: translate-c's C bindings, a Run step's output), one site a seam answers: glint reads none of it, so C reached through it was no site and passed. A package that imports one declares it in a seam with its reason.
 - Z057 and P014 are hygiene, no longer bans, and so is the new Z058: each names forms it does not follow (an alias the syntax does not show; a `var`, a parameter or a field; options that are no literal), and a ban never misses. Each reports what it shows and its silence claims nothing: under the family's policy they report where they failed the run, and P014's site whose value glint does not know is silent where it was counted or a run error.
 
+- The reader types more sites from the compiled roots, each once counted untyped. Five forms are covered:
+  - A literal's call (`.init(a)`) by the type of the place its value is written to, where the place is any of: a declaration, an assignment's target, a function's result, the parameter of the one function a call passes it to, or a struct literal's field. The value may reach the place through an `if` or `switch` branch, the fallback of `orelse` or `catch`, `try` or parentheses, and is looked up through an optional or error union around the type.
+  - A container written in place as a field's, a parameter's, a variable's or a result's type (`kind: enum { ... }`, `Error!union(enum) { ... }`), which the compilation names with no line.
+  - A capture the compiler emits no local for, by its operand:
+    - `catch |err|`'s and `else |err|`'s error, of the error set the called function's result holds;
+    - `if`'s and `while`'s payload;
+    - `for`'s element, or a range's `usize`.
+  - The error set of a call's error union.
+  - A type function that returns its own call as well as a container (std's `array_list.Aligned`).
+
 ### Added
 
+- `glint.Value.error_set`: an error of an error set, by the name the compilation gives the set (`anyerror`, or `error{A,B}` with Zig's own order), one name whatever declaration names it. An exhaustive switch over `glint.Value` names it.
 - **New rule:** Z058, hygiene on by default: a file opened write-only, then `stat` or a read through the same handle in the same function. A read fails on every system, and Windows refuses the stat too, as the handle lacks read-attributes access. Write-only is std's `createFile`/`createFileAbsolute` given literal options with no `.read = true`, or `openFile`/`openFileAbsolute` a literal `.mode = .write_only`. The fix: `.read = true` (`.mode = .read_write`), or `length()` for the size.
 - `cli.configure` reads a configuration document (`--config`, a repository's glint.json) as glint does: `cli.Configured` holds its profile's rules, code options and rule settings by name, and `cli.ConfigureError` says why a document is refused. A caller reads glint.json through it rather than parsing `cli.Configuration` itself.
 

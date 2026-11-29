@@ -313,8 +313,9 @@ pub fn declared(gpa: std.mem.Allocator, project: *const Project, decl: Decl) Err
 }
 
 /// What each `return` in `function`'s own body gives as a namespace: a type function's
-/// containers (`fn Box(comptime T: type) type { return struct { ... }; }`). Empty where it
-/// returns no value or is no function.
+/// containers (`fn Box(comptime T: type) type { return struct { ... }; }`). A return of the
+/// function's own call (`return Aligned(T, null);`) gives one of the containers its other
+/// returns give, and is not counted. Empty where it returns no value or is no function.
 pub fn returned(gpa: std.mem.Allocator, project: *const Project, function: Decl) Error![]const Holder {
     return returnedAt(gpa, project, function, 0);
 }
@@ -334,9 +335,30 @@ fn returnedAt(gpa: std.mem.Allocator, project: *const Project, function: Decl, d
         const proto = if (tree.nodeTag(scope_node) == .fn_decl) tree.nodeData(scope_node).node_and_node[0] else scope_node;
         if (proto != record.node) continue;
         const operand = tree.nodeData(node).opt_node.unwrap() orelse continue;
+        if (try callsItself(gpa, project, function, operand)) continue;
         try found.append(gpa, try holderAt(gpa, project, function.file, operand, depth + 1));
     }
     return found.toOwnedSlice(gpa);
+}
+
+/// Whether `operand`, in `function`'s body, is a direct call of `function` itself.
+fn callsItself(gpa: std.mem.Allocator, project: *const Project, function: Decl, operand: Ast.Node.Index) Error!bool {
+    const tree = &project.at(function.file).file.tree;
+    var buffer: [1]Ast.Node.Index = undefined;
+    const call = tree.fullCall(&buffer, ungrouped(tree, operand)) orelse return false;
+    const callee = ungrouped(tree, call.ast.fn_expr);
+    if (tree.nodeTag(callee) != .identifier) return false;
+    return switch (try definition(gpa, project, function.file, callee)) {
+        .decl => |decl| std.meta.eql(decl, function),
+        .none, .unknown, .typed => false,
+    };
+}
+
+/// `node` through its parentheses (`syntax.ungrouped`, which imports this file).
+fn ungrouped(tree: *const Ast, node: Ast.Node.Index) Ast.Node.Index {
+    var at = node;
+    while (tree.nodeTag(at) == .grouped_expression) at = tree.nodeData(at).node_and_token[0];
+    return at;
 }
 
 /// The node of the function whose own body holds `token`; null outside every function.

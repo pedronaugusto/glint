@@ -62,6 +62,8 @@ pub const Value = union(enum) {
     optional: *const Value,
     /// An error union, by its payload: `E!T` (its error set is not read).
     error_union: *const Value,
+    /// An error of an error set, by the set's compiled name (`Answers.Type.error_set`).
+    error_set: []const u8,
     alternatives: []const Value,
 
     pub fn known(self: Value) bool {
@@ -128,6 +130,7 @@ pub fn same(a: Value, b: Value) bool {
         .array => |inner| b == .array and same(inner.*, b.array.*),
         .optional => |inner| b == .optional and same(inner.*, b.optional.*),
         .error_union => |inner| b == .error_union and same(inner.*, b.error_union.*),
+        .error_set => |name| b == .error_set and std.mem.eql(u8, name, b.error_set),
         .alternatives => false,
     };
 }
@@ -146,6 +149,7 @@ fn valueOf(self: *Typed, t: answers.Type) Error!Value {
         .array => |inner| .{ .array = try self.boxed(try self.valueOf(inner.*)) },
         .optional => |inner| .{ .optional = try self.boxed(try self.valueOf(inner.*)) },
         .error_union => |inner| .{ .error_union = try self.boxed(try self.valueOf(inner.*)) },
+        .error_set => |name| .{ .error_set = name },
         .container => |c| .{ .instance = .{ .file = c.file, .scope = c.scope } },
         .instance => |i| .{ .instance = .{ .file = i.file, .scope = i.scope, .made = i } },
     };
@@ -397,7 +401,12 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
     const record = model.declarations[@backingInt(decl.index)];
     switch (record.kind) {
         .function => return .{ .function = decl },
-        .parameter, .capture => return self.local(decl),
+        .parameter => return self.local(decl),
+        .capture => {
+            const compiled = try self.local(decl);
+            if (compiled != .unknown or compiled.unknown != .untyped) return compiled;
+            return self.captured(decl, depth);
+        },
         .field => {
             const container: Container = .{ .file = decl.file, .scope = record.scope };
             if (self.kindOf(container) == .keyword_enum) return .{ .instance = container };
@@ -442,6 +451,55 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
     }
 }
 
+/// A capture the compilation emits no local for (one only switched on or handed along), by
+/// the operand it captures from: `catch |err|`'s and `else |err|`'s error, of the error set the
+/// called function's result holds; `if (x) |v|`'s and `while (x) |v|`'s payload, of the optional
+/// or error union `x` is (`|*v|` a pointer to it); `for (x) |v|`'s element of its input (a
+/// range's index a `usize`). Untyped for any other capture.
+fn captured(self: *Typed, decl: Decl, depth: usize) Error!Value {
+    const source = self.project.at(decl.file);
+    const tree = &source.file.tree;
+    const record = source.model.declarations[@backingInt(decl.index)];
+    const at = record.node;
+    if (tree.nodeTag(at) == .@"catch") return self.errorsOf(decl.file, tree.nodeData(at).node_and_node[0], depth);
+    if (tree.fullFor(at)) |loop| {
+        const position = Model.capturePosition(tree, loop, record.token) orelse return .{ .unknown = .untyped };
+        if (position >= loop.ast.inputs.len) return .{ .unknown = .untyped };
+        const input = loop.ast.inputs[position];
+        // A range's capture is its index.
+        if (tree.nodeTag(input) == .for_range) return .{ .primitive = "usize" };
+        const element = elementOf(try self.resolveAt(decl.file, input, depth + 1));
+        if (element == .unknown) return element;
+        return if (tree.tokenTag(record.token - 1) == .asterisk) .{ .pointer = .{ .child = try self.boxed(element), .size = .one } } else element;
+    }
+    const condition, const payload, const error_token = if (tree.fullIf(at)) |branch|
+        .{ branch.ast.cond_expr, branch.payload_token, branch.error_token }
+    else if (tree.fullWhile(at)) |loop|
+        .{ loop.ast.cond_expr, loop.payload_token, loop.error_token }
+    else
+        return .{ .unknown = .untyped };
+    if (error_token == record.token) return self.errorsOf(decl.file, condition, depth);
+    const first = payload orelse return .{ .unknown = .untyped };
+    const by_pointer = tree.tokenTag(first) == .asterisk;
+    if ((if (by_pointer) first + 1 else first) != record.token) return .{ .unknown = .untyped };
+    const operand = try self.resolveAt(decl.file, condition, depth + 1);
+    const inner = switch (operand) {
+        .optional, .error_union => |inner| inner.*,
+        .unknown => return operand,
+        else => return .{ .unknown = .untyped },
+    };
+    return if (by_pointer) .{ .pointer = .{ .child = try self.boxed(inner), .size = .one } } else inner;
+}
+
+/// An error of the error set the error union at `node` holds: one a call returns.
+fn errorsOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    const tree = &self.project.at(file).file.tree;
+    const at = syntax.ungrouped(tree, node);
+    var buffer: [1]Ast.Node.Index = undefined;
+    if (tree.fullCall(&buffer, at) == null) return .{ .unknown = .untyped };
+    return self.callAnswer(file, at, depth + 1, .result_errors);
+}
+
 /// The type the compiled roots give a local, a parameter or a capture: a value of each type
 /// their instances give it.
 fn local(self: *Typed, decl: Decl) Error!Value {
@@ -461,6 +519,7 @@ fn declaredType(self: *Typed, container: Container, name: []const u8, of: answer
         const t = switch (of) {
             .field => try answers.member(self.gpa, self.project, made, name),
             .result => try answers.result(self.gpa, self.project, made, name),
+            .result_errors => try answers.resultErrors(self.gpa, self.project, made, name),
             .global => null,
         };
         return if (t) |found| self.valueOf(found) else self.missing();
@@ -507,7 +566,7 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
         },
         // An array's own `len`; an optional or error union has no members until unwrapped.
         .array => if (std.mem.eql(u8, name, "len")) .{ .primitive = "usize" } else .{ .unknown = .untyped },
-        .primitive, .function, .optional, .error_union => .{ .unknown = .untyped },
+        .primitive, .function, .optional, .error_union, .error_set => .{ .unknown = .untyped },
     };
 }
 
@@ -530,6 +589,12 @@ fn fieldOf(self: *Typed, c: Container, name: []const u8, depth: usize) Error!Val
 /// What a call at `node` gives: the compiled result of the function it calls, where it is a
 /// written container's or an instance's.
 fn resultOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    return self.callAnswer(file, node, depth, .result);
+}
+
+/// What a call at `node` answers as `of` asks (`result`, or `result_errors`: an error of the
+/// error set its result's error union holds): the compiled answer for the function it calls.
+fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize, comptime of: answers.Of) Error!Value {
     const call = (try calls.at(self, file, node)) orelse return .{ .unknown = .untyped };
     const function = switch (call.callee) {
         .function => |decl| decl,
@@ -539,7 +604,7 @@ fn resultOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usi
     _ = depth;
     const record = self.project.at(function.file).model.declarations[@backingInt(function.index)];
     // A type function's call: the container it returns, as the source writes it.
-    const returned = if (binding.typeFunction(self.project, function)) try binding.returned(self.gpa, self.project, function) else &.{};
+    const returned = if (of == .result and binding.typeFunction(self.project, function)) try binding.returned(self.gpa, self.project, function) else &.{};
     if (returned.len > 0) {
         var parts: std.ArrayList(Value) = .empty;
         var all_namespaces = true;
@@ -553,9 +618,9 @@ fn resultOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usi
     if (call.receiver == .bound) {
         const holder = try self.resolve(file, call.receiver.bound);
         const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
-        if (inner == .instance) return self.declaredType(inner.instance, record.name, .result);
+        if (inner == .instance) return self.declaredType(inner.instance, record.name, of);
     }
-    return self.declaredType(.{ .file = function.file, .scope = record.scope }, record.name, .result);
+    return self.declaredType(.{ .file = function.file, .scope = record.scope }, record.name, of);
 }
 
 /// The keyword a container is declared with; a file is a struct.
@@ -640,7 +705,9 @@ pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.In
             at = parent;
         };
     }
-    const value = try self.placeType(file, at);
+    // Zig looks a literal up in the place's type through an optional and an error union.
+    var value = try self.placeType(file, at);
+    while (value == .optional or value == .error_union) value = if (value == .optional) value.optional.* else value.error_union.*;
     if (value == .unknown) return .{ .unknown = value.unknown };
     var found: std.ArrayList(Container) = .empty;
     try self.containersOf(value, &found);
@@ -648,6 +715,38 @@ pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.In
     var decls: std.ArrayList(Decl) = .empty;
     for (found.items) |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |one| try decls.append(self.gpa, one);
     return .{ .decls = decls.items };
+}
+
+/// Whether `place` writes its operand `at`'s value where its own goes: parentheses, `try`, a
+/// branch of an `if` or a `switch` (not its condition), the fallback of `orelse` or `catch`.
+fn passesPlace(tree: *const Ast, place: Ast.Node.Index, at: Ast.Node.Index) bool {
+    switch (tree.nodeTag(place)) {
+        .grouped_expression, .@"try" => return true,
+        .@"orelse", .@"catch" => return tree.nodeData(place).node_and_node[1] == at,
+        else => {},
+    }
+    if (tree.fullIf(place)) |branch| return branch.ast.then_expr == at or branch.ast.else_expr.unwrap() == at;
+    if (tree.fullSwitchCase(place)) |case| return case.ast.target_expr == at;
+    if (tree.fullSwitch(place)) |whole| return whole.ast.condition != at;
+    return false;
+}
+
+/// The parameter `index` of the function `function`, in its declared order; null where it has no
+/// name (`_`) or the function no prototype.
+fn parameterOf(self: *const Typed, function: Decl, index: usize) ?Decl {
+    const model = &self.project.at(function.file).model;
+    const tree = &self.project.at(function.file).file.tree;
+    var buffer: [1]Ast.Node.Index = undefined;
+    const proto = tree.fullFnProto(&buffer, model.declarations[@backingInt(function.index)].node) orelse return null;
+    var it = proto.iterate(tree);
+    var i: usize = 0;
+    const token = while (it.next()) |param| : (i += 1) {
+        if (i == index) break param.name_token orelse return null;
+    } else return null;
+    for (model.declarations, 0..) |record, n| {
+        if (record.kind == .parameter and record.token == token) return .{ .file = function.file, .index = @fromBackingInt(@intCast(n)) };
+    }
+    return null;
 }
 
 fn declarationOfVar(model: *const Model, file: Project.FileId, node: Ast.Node.Index) ?Decl {
@@ -663,18 +762,56 @@ pub fn castType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!
 }
 
 /// The compiled type of the place a value at `node` is written to: the declaration it
-/// initializes, the result of the function it is returned from, or the type `@as` writes
-/// around it. Untyped at any other place: its result location's, which the compilation does not
-/// name at the site.
+/// initializes, the place an assignment writes, the result of the function it is returned from,
+/// the parameter of the one function a call passes it to, the field of a struct literal it
+/// initializes, or the type `@as` writes around it; through parentheses, `try`, a branch of an
+/// `if` or a `switch`, and the fallback of `orelse` or `catch`, each of which writes its value
+/// where the whole expression's goes. Untyped at any other place: its result location's, which
+/// the compilation does not name at the site.
 pub fn placeType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
+    return self.placeTypeAt(file, node, 0);
+}
+
+fn placeTypeAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
+    if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
     const model = &self.project.at(file).model;
     const tree = &self.project.at(file).file.tree;
     var at = node;
     var place = model.parentOf(at) orelse return .{ .unknown = .untyped };
-    while (tree.nodeTag(place) == .grouped_expression or tree.nodeTag(place) == .@"try") {
+    while (passesPlace(tree, place, at)) {
         at = place;
         place = model.parentOf(at) orelse return .{ .unknown = .untyped };
     }
+    if (tree.nodeTag(place) == .assign and tree.nodeData(place).node_and_node[1] == at) return self.resolve(file, tree.nodeData(place).node_and_node[0]);
+    var struct_buffer: [2]Ast.Node.Index = undefined;
+    if (tree.fullStructInit(&struct_buffer, place)) |literal| if (std.mem.findScalar(Ast.Node.Index, literal.ast.fields, at) != null) {
+        // `.{ .name = at }`: its name is the token two before the value.
+        const name = try binding.memberName(self.gpa, tree.tokenSlice(tree.firstToken(at) - 2));
+        const whole = if (literal.ast.type_expr.unwrap()) |written| try self.typeValue(file, written, 0) else try self.placeTypeAt(file, place, depth + 1);
+        if (whole == .unknown) return whole;
+        var found: std.ArrayList(Container) = .empty;
+        try self.containersOf(whole, &found);
+        if (found.items.len == 0) return .{ .unknown = .untyped };
+        var parts: std.ArrayList(Value) = .empty;
+        for (found.items) |c| try parts.append(self.gpa, try self.declaredType(c, name, .field));
+        return self.choose(parts.items);
+    };
+    var call_buffer: [1]Ast.Node.Index = undefined;
+    if (tree.fullCall(&call_buffer, place)) |full| if (full.ast.fn_expr != at) {
+        const call = (try calls.at(self, file, place)) orelse return .{ .unknown = .untyped };
+        const function = switch (call.callee) {
+            .function => |function| function,
+            .choice => return .{ .unknown = .untyped },
+            .any => |why| return .{ .unknown = why },
+        };
+        const args = switch (call.args) {
+            .known => |args| args,
+            .unknown => |why| return .{ .unknown = why },
+        };
+        const index = std.mem.findScalar(Ast.Node.Index, args, at) orelse return .{ .unknown = .untyped };
+        const parameter = self.parameterOf(function, index) orelse return .{ .unknown = .untyped };
+        return self.declaration(parameter);
+    };
     if (tree.fullVarDecl(place)) |variable| {
         if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
         const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
@@ -1378,6 +1515,30 @@ pub const calls = struct {
                 .none => .{ .receiver = .none, .callee = .{ .any = .unresolved } },
                 .unknown => |why| .{ .receiver = .none, .callee = .{ .any = why } },
             } else return .{ .receiver = .none, .callee = .{ .any = .untyped } },
+            // `.init(a)`: the declaration the literal names in the type of the place the call's
+            // value is written to (`literalDeclarations`), as `T.init(a)` names it: no receiver.
+            .enum_literal => {
+                const name = try binding.memberName(typed.gpa, tree.tokenSlice(tree.nodeMainToken(callee_node)));
+                const decls = switch (try typed.literalDeclarations(file, callee_node, name)) {
+                    .decls => |decls| decls,
+                    .unknown => |why| return .{ .receiver = .none, .callee = .{ .any = why } },
+                };
+                var functions: std.ArrayList(Decl) = .empty;
+                for (decls) |decl| switch (try calleeOf(typed, decl)) {
+                    .function => |function| {
+                        for (functions.items) |seen| {
+                            if (std.meta.eql(seen, function)) break;
+                        } else try functions.append(typed.gpa, function);
+                    },
+                    .choice => unreachable, // unreachable: calleeOf names one function or none
+                    .any => |why| return .{ .receiver = .none, .callee = .{ .any = why } },
+                };
+                return .{ .receiver = .none, .callee = switch (functions.items.len) {
+                    0 => .{ .any = .unresolved },
+                    1 => .{ .function = functions.items[0] },
+                    else => .{ .choice = functions.items },
+                } };
+            },
             else => return .{ .receiver = .none, .callee = .{ .any = .untyped } },
         }
         switch (try binding.definition(typed.gpa, typed.project, file, callee_node)) {
@@ -1455,7 +1616,7 @@ pub const Path = struct {
 fn pointing(value: Value) bool {
     return switch (value) {
         .pointer => true,
-        .instance, .container, .primitive, .function, .array, .optional, .error_union => false,
+        .instance, .container, .primitive, .function, .array, .optional, .error_union, .error_set => false,
         .unknown, .alternatives => true,
     };
 }

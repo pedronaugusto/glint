@@ -8,6 +8,7 @@ const Model = @import("../Model.zig");
 const Project = @import("../Project.zig");
 const Compiled = @import("../Compiled.zig");
 const binding = @import("../binding.zig");
+const syntax = @import("../syntax.zig");
 
 /// A type as the compilation gives it: a primitive, a pointer to one of these, an array, an
 /// optional or an error union of one (by its payload: an error union's error set is not read),
@@ -18,6 +19,9 @@ pub const Type = union(enum) {
     array: *const Type,
     optional: *const Type,
     error_union: *const Type,
+    /// An error set, by the name the compilation gives it: `anyerror`, or `error{A,B}` with its
+    /// errors in Zig's own order, one name for one set whatever declaration names it.
+    error_set: []const u8,
     container: struct { file: Project.FileId, scope: Model.Scope.Id },
     /// A type function's instance (`Checked(u32)`): the container its function returns, which
     /// alone would lose the arguments it was made with, and the compilation's own entry for it,
@@ -46,10 +50,24 @@ pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, nam
     return typeOf(gpa, project, of.compiled, t, 0);
 }
 
+/// The error set of the error union `of`'s function `name` returns, read with its arguments;
+/// null where it returns none or its type is not read yet.
+pub fn resultErrors(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8) error{OutOfMemory}!?Type {
+    const t = errorsOf(of.compiled, of.compiled.result(of.entry, name) orelse return null) orelse return null;
+    return typeOf(gpa, project, of.compiled, t, 0);
+}
+
+/// The error set member of the error union `ty`; null where `ty` is none.
+fn errorsOf(c: *const Compiled, ty: u32) ?u32 {
+    const union_type = c.strip(ty, false);
+    if (c.dwarf.entries.items(.kind)[union_type] == .enumeration) return null;
+    return c.member(union_type, "error");
+}
+
 /// What the compilation gives a declaration of a written container (not a type function's,
 /// whose every instance has its own: `member`, `result`): a field's type, a function's result,
-/// or a `const` or `var`'s type.
-pub const Of = enum { field, result, global };
+/// a `const` or `var`'s type, or the error set of the error union a function returns.
+pub const Of = enum { field, result, global, result_errors };
 
 /// The type the compiled roots give the declaration `name` of the container `scope` of `file`,
 /// as `of` asks: the one every root that answers it gives. Null where no root is given, none
@@ -63,6 +81,8 @@ pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: [
         const t = switch (of) {
             .field => c.member(container, name),
             .result => c.result(container, name),
+            // The error set of the error union the function returns.
+            .result_errors => errorsOf(c, c.result(container, name) orelse continue),
             .global => global: {
                 const decl = c.declaration(container, name) orelse break :global null;
                 const e = c.dwarf.entries.slice();
@@ -73,12 +93,88 @@ pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: [
                 break :global c.dwarf.at(e.items(.type)[decl]);
             },
         } orelse continue;
-        const answered = (try typeOf(gpa, project, c, t, 0)) orelse return null;
+        const answered = (if (writtenNode(project, file, scope, name, of)) |node| try written(gpa, project, c, t, file, node, 0) else try typeOf(gpa, project, c, t, 0)) orelse return null;
         if (found) |seen| {
             if (!same(seen, answered)) return null;
         } else found = answered;
     }
     return found;
+}
+
+/// The type `ty` read through the type expression `node` the source writes for it, where
+/// `typeOf` places none: a container written in place (`kind: enum { a, b }`, a result's
+/// `Error!union(enum) { ... }`), which Zig names (`Holder__enum_N`) with a file and no line, is
+/// the container written at `node`, through an optional and an error union written around it
+/// (an inferred error set writes none). Null where `node` writes no such container.
+fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, file: Project.FileId, node: Ast.Node.Index, depth: u8) error{OutOfMemory}!?Type {
+    if (depth > 16) return null;
+    if (try typeOf(gpa, project, c, ty, depth)) |t| return t;
+    const source = project.at(file);
+    const tree = &source.file.tree;
+    const at = syntax.ungrouped(tree, node);
+    const stripped = c.strip(ty, false);
+    const e = c.dwarf.entries.slice();
+    switch (e.items(.kind)[stripped]) {
+        .structure, .@"union", .enumeration => {},
+        else => return null,
+    }
+    const name = e.items(.name)[stripped];
+    if (std.mem.startsWith(u8, name, "?")) {
+        if (tree.nodeTag(at) != .optional_type) return null;
+        const inner = c.member(stripped, "?") orelse return null;
+        const t = (try written(gpa, project, c, inner, file, tree.nodeData(at).node, depth + 1)) orelse return null;
+        return .{ .optional = try boxed(gpa, t) };
+    }
+    // An error union is a union named `E!T`; an error set an enumeration.
+    if (e.items(.kind)[stripped] != .enumeration and std.mem.findScalar(u8, name, '!') != null) {
+        const inner = c.member(stripped, "value") orelse return null;
+        const payload = if (tree.nodeTag(at) == .error_union) tree.nodeData(at).node_and_node[1] else at;
+        const t = (try written(gpa, project, c, inner, file, payload, depth + 1)) orelse return null;
+        return .{ .error_union = try boxed(gpa, t) };
+    }
+    if (c.placeOf(stripped) != null) return null;
+    for (source.model.scopes, 0..) |s, i| {
+        if (s.kind == .container and s.node == at) return .{ .container = .{ .file = file, .scope = @fromBackingInt(@intCast(i)) } }; // safe: scopes are counted in u32
+    }
+    return null;
+}
+
+/// The type expression the source writes for `scope`'s declaration `name` as `of` reads it: a
+/// field's type, a function's result; null for a global's or where none is written.
+fn writtenNode(project: *const Project, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) ?Ast.Node.Index {
+    const decl = binding.member(project, .{ .file = file, .scope = scope }, name) orelse return null;
+    const source = project.at(file);
+    const record = source.model.declarations[@backingInt(decl.index)];
+    switch (of) {
+        .field => {
+            if (record.kind != .field) return null;
+            const field = source.model.containerField(&source.file.tree, record.node) orelse return null;
+            return field.ast.type_expr.unwrap();
+        },
+        .result => {
+            if (record.kind != .function) return null;
+            var buffer: [1]Ast.Node.Index = undefined;
+            const proto = source.file.tree.fullFnProto(&buffer, record.node) orelse return null;
+            return proto.ast.return_type.unwrap();
+        },
+        .global, .result_errors => return null,
+    }
+}
+
+/// The type expression the source writes for a local or a parameter: a parameter's type, a
+/// variable's written type; null for a capture, `anytype`, or a variable that writes none.
+fn writtenLocal(source: *const Project.Source, record: Model.Declaration) ?Ast.Node.Index {
+    const tree = &source.file.tree;
+    switch (record.kind) {
+        .parameter => {
+            var buffer: [1]Ast.Node.Index = undefined;
+            // A parameter with no type expression is declared at its function's node.
+            if (tree.fullFnProto(&buffer, record.node) != null) return null;
+            return record.node;
+        },
+        .variable => return (tree.fullVarDecl(record.node) orelse return null).ast.type_node.unwrap(),
+        else => return null,
+    }
 }
 
 /// What the compiled roots give a local or parameter: not reached (roots are given and none
@@ -107,7 +203,7 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
         if (!c.holds(place)) continue;
         held = true;
         for (try c.localTypes(gpa, place, record.name)) |t| {
-            const answered = (try typeOf(gpa, project, c, t, 0)) orelse return null;
+            const answered = (if (writtenLocal(source, record)) |node| try written(gpa, project, c, t, file, node, 0) else try typeOf(gpa, project, c, t, 0)) orelse return null;
             for (types.items) |seen| {
                 if (same(seen, answered)) break;
             } else try types.append(gpa, answered);
@@ -260,6 +356,7 @@ fn same(a: Type, b: Type) bool {
         .array => |inner| b == .array and same(inner.*, b.array.*),
         .optional => |inner| b == .optional and same(inner.*, b.optional.*),
         .error_union => |inner| b == .error_union and same(inner.*, b.error_union.*),
+        .error_set => |name| b == .error_set and std.mem.eql(u8, name, b.error_set),
         .container => |container| b == .container and container.file == b.container.file and container.scope == b.container.scope,
         // One instance is one entry of one compilation: Zig makes one type per function and arguments.
         .instance => |inst| b == .instance and inst.compiled == b.instance.compiled and inst.entry == b.instance.entry,
@@ -307,6 +404,7 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
             return try pointerTo(gpa, child, size);
         },
         .structure, .@"union", .enumeration => {
+            if (e.items(.kind)[ty] == .enumeration and (std.mem.eql(u8, name, "anyerror") or std.mem.startsWith(u8, name, "error{"))) return .{ .error_set = name };
             if (std.mem.startsWith(u8, name, "[]")) {
                 // A slice: a pointer to its elements, as glint holds one.
                 const ptr = c.member(ty, "ptr") orelse return null;
