@@ -31,6 +31,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
   - The error set of a call's error union.
   - A generic function's result, and its error set, by the instances the call may be: every compiled instance of it (its own uncompiled entry, whose result Zig gives as `anytype`, is none), those the call's compile-time arguments pick where it names them by enum literal (`slice.items(.kind)`: the compilation keeps each instance's comptime values), a method's those of the receiver's instance; one type where they all give one (`std.json.parseFromSlice(T, ...)`'s errors).
   - A type function that returns its own call as well as a container (std's `array_list.Aligned`).
+- Z039 reads its operands through the compilation: the value is unsigned where the compilation types it an unsigned integer in every build (any field or expression, where only a slice's or an array's `len` was read), and the `0` is one fixed at compile time (a `const` written as `0` too). Where the compilation gives no type, a name whose declaration writes an unsigned integer type reads as before.
+- A value one build's choice gives (a per-target `switch` or `if` of types) is read part by part: an element, a dereference, a capture's payload, a sum and a slice of a choice are the choice of each part's; Z006's and P007's readers, A001's governed holders and P009's held local read each part, and P009 reports a local held in its own memory in every build.
 
 ### Added
 

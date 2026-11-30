@@ -251,6 +251,7 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
     };
     const found = switch (at) {
         .instance, .container => |found| found,
+        .alternatives => unreachable, // unreachable: a choice is read part by part above
         else => return null,
     };
     for (types) |t| if (t.file == found.file and t.scope == found.scope) return t;

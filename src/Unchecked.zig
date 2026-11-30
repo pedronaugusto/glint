@@ -230,18 +230,23 @@ fn lengthless(c: *Context, rule: Rule) Context.Error!void {
         if (c.inTest(token) or !try atRuntime(c, node) or try c.guardedOut(c.file, node)) continue;
         if (prefetched(c, tree, node)) continue;
         const value = try c.resolveIn(c.file, operand);
-        const size: Typed.Size = if (try slicePointer(c, tree, operand)) .many else switch (value) {
-            // A null size is a slicing's (a slice or a pointer to an array, never lengthless), or
-            // one only a binding decides: no pass.
-            .pointer => |pointer| pointer.size,
-            // An operand whose type is unknown may be a many-item pointer: no pass.
-            .unknown => |why| {
-                try c.unknownAt(rule, token, why);
-                continue;
+        // Lengthless in any build's part is the finding; a part whose type is unknown may be a
+        // many-item pointer: no pass.
+        var lengthless_size: ?Typed.Size = if (try slicePointer(c, tree, operand)) .many else null;
+        var unknown: ?binding.Unknown = null;
+        if (lengthless_size == null) for (Typed.valueParts(&value)) |part| switch (part) {
+            .pointer => |pointer| if (pointer.size == .many or pointer.size == .c) {
+                lengthless_size = pointer.size;
+                break;
             },
-            else => continue,
+            .unknown => |why| unknown = why,
+            .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
+            else => {},
         };
-        if (size != .many and size != .c) continue;
+        const size = lengthless_size orelse {
+            if (unknown) |why| try c.unknownAt(rule, token, why);
+            continue;
+        };
         try c.at(rule, token, try c.allocator.print("{s} a {s} pointer, which carries no length to check", .{ what, if (size == .many) "many-item" else "C" }));
     }
 }
@@ -339,6 +344,7 @@ fn namespaceBinding(c: *Context, value: Typed.Value) Context.Error!Binding {
             if (try bindingOf(c, container.file)) |raw| return .{ .binding = raw };
         },
         .unknown => |why| return .{ .unknown = why },
+        .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
         else => {},
     };
     return .none;

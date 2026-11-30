@@ -1,12 +1,14 @@
 //! Hygiene: a comparison whose result is fixed by its operand's type: an unsigned value compared
-//! with a written `0` by `<` (never true) or `>=` (always true), either side: `x < 0`, `0 > x`,
-//! `x >= 0`, `0 <= x`. The unsigned value is a slice's or an array's `len` (a `usize`, read where
-//! the holder resolves to a slice or an array, never another struct's `len` field), or a name
+//! with `0` by `<` (never true) or `>=` (always true), either side: `x < 0`, `0 > x`, `x >= 0`,
+//! `0 <= x`. The `0` is one fixed at compile time (Typed.comptimeValue: written, or a `const`
+//! written as one). The value is unsigned where the compilation types it an unsigned integer in
+//! every build (a slice's or an array's `len` is a `usize`), or, where it gives no type, a name
 //! whose declaration writes an unsigned integer type. Zig compiles both forms.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
+const Typed = @import("Typed.zig");
 const Written = @import("Written.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
@@ -18,11 +20,11 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             else => continue,
         };
         // The unsigned operand and whether the comparison is `value < 0` (else `value >= 0`).
-        const value: Ast.Node.Index, const never: bool = if (zero(tree, rhs)) switch (tag) {
+        const value: Ast.Node.Index, const never: bool = if (try zero(c, rhs)) switch (tag) {
             .less_than => .{ lhs, true },
             .greater_or_equal => .{ lhs, false },
             else => continue,
-        } else if (zero(tree, lhs)) switch (tag) {
+        } else if (try zero(c, lhs)) switch (tag) {
             .greater_than => .{ rhs, true },
             .less_or_equal => .{ rhs, false },
             else => continue,
@@ -32,24 +34,26 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-fn zero(tree: *const Ast, node: Ast.Node.Index) bool {
-    const at = Written.ungrouped(tree, node);
-    return tree.nodeTag(at) == .number_literal and Written.literalInteger(tree, at) == 0;
+/// Whether `node` is the integer 0, fixed at compile time.
+fn zero(c: *Context, node: Ast.Node.Index) Context.Error!bool {
+    const value = (try c.comptimeValue(c.file, node)) orelse return false;
+    return value == .integer and value.integer == 0;
 }
 
-/// Whether `node` is unsigned by its form or its written type: `h.len` of a slice or an array,
-/// or a name declared `uN` / `usize` / an unsigned C integer.
+/// Whether `node` is unsigned: by the compilation's type of it, an unsigned integer in every
+/// build; where it gives none, a name declared `uN` / `usize` / an unsigned C integer.
 fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
     const at = Written.ungrouped(tree, node);
-    if (tree.nodeTag(at) == .field_access) {
-        const holder, const name = tree.nodeData(at).node_and_token;
-        if (!std.mem.eql(u8, tree.tokenSlice(name), "len")) return false;
-        return switch (try c.resolveIn(c.file, holder)) {
-            .array => true,
-            .pointer => |p| p.size == .slice or p.child.* == .array,
-            else => false,
-        };
+    const value = try c.resolveIn(c.file, at);
+    if (value != .unknown) {
+        var each: Typed.Join = .{};
+        for (Typed.valueParts(&value)) |part| each.add(part, switch (Typed.integerType(part, 64)) {
+            .int => |int| !int.signed and !int.either,
+            .literal, .unknown => false,
+        });
+        return each.all() == true;
     }
+    if (tree.nodeTag(at) == .field_access) return false;
     const written = Written.typeOf(tree, &c.project.at(c.file).model, at) orelse return false;
     return switch (Written.primitive(tree, written) orelse return false) {
         .sized => |sized| !sized.signed,

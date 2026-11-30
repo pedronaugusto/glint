@@ -523,13 +523,17 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
 }
 
 /// Why a value is unknown, read through pointers, optionals and error unions as `madeType` reads
-/// it: null where it is known (a choice holds no unknown).
+/// it, in any build's part of a choice: null where every part is known.
 pub fn unknownIn(value: Typed.Value) ?binding.Unknown {
     var at = value;
     while (true) at = switch (at) {
         .pointer => |inner| inner.child.*,
         .optional, .error_union => |inner| inner.*,
         .unknown => |why| return why,
+        .alternatives => |parts| {
+            for (parts) |part| if (unknownIn(part)) |why| return why;
+            return null;
+        },
         else => return null,
     };
 }

@@ -20,6 +20,7 @@ const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const syntax = @import("syntax.zig");
+const Typed = @import("Typed.zig");
 const Ast = std.zig.Ast;
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
@@ -125,20 +126,23 @@ const Walk = struct {
         return d;
     }
 
-    /// Whether the local's value is held in its own memory: its type is known and no pointer
-    /// (`array`, an array). A local in code no compiled root holds is no pass: its site is
-    /// counted not reached (`Context.unknownAt`).
+    /// Whether the local's value is held in its own memory in every build: its type is known
+    /// and no pointer (`array`, an array). A local in code no compiled root holds is no pass:
+    /// its site is counted not reached (`Context.unknownAt`).
     fn held(self: Walk, identifier: Ast.Node.Index, array: bool) Context.Error!bool {
         const value = try self.c.resolveIn(self.c.file, identifier);
-        return switch (value) {
+        var each: Typed.Join = .{};
+        for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
             .array => true,
             .instance, .primitive, .optional, .error_union => !array,
-            .unknown => |why| {
+            .unknown => |why| blk: {
                 if (why == .not_reached) try self.c.unknownAt(self.rule, self.tree.nodeMainToken(identifier), why);
-                return false;
+                break :blk null;
             },
+            .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
             else => false,
-        };
+        });
+        return each.all() == true;
     }
 
     /// Whether an assignment's target outlives the call: a container's variable, or a place

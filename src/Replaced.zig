@@ -209,10 +209,15 @@ fn typeComparison(c: *Context, node: Ast.Node.Index) Context.Error!bool {
     // Zig compares a type only with a type: one operand that is one makes the comparison one of
     // types, the other a type too, where it does not resolve (`K.SecretKey` of a comptime `K`).
     const lhs, const rhs = tree.nodeData(parent).node_and_node;
-    for ([_]Ast.Node.Index{ lhs, rhs }) |operand| switch (try c.resolveIn(c.file, operand)) {
-        .container => return true,
-        else => {},
-    };
+    for ([_]Ast.Node.Index{ lhs, rhs }) |operand| {
+        const value = try c.resolveIn(c.file, operand);
+        // A type in any build's part makes it a comparison of types.
+        for (Typed.valueParts(&value)) |part| switch (part) {
+            .container => return true,
+            .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
+            else => {},
+        };
+    }
     return false;
 }
 
@@ -336,15 +341,31 @@ fn inStruct(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
 /// through optionals, arrays and error unions.
 fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl) Context.Error!binding.Is {
     const made = try c.declaration(target);
+    // Held where it holds any build's type of the target.
+    if (made == .alternatives) {
+        var unknown: ?binding.Unknown = null;
+        for (made.alternatives) |part| switch (try heldByType(c, value, part)) {
+            .yes => return .yes,
+            .no => {},
+            .unknown => |why| unknown = why,
+        };
+        return if (unknown) |why| .{ .unknown = why } else .no;
+    }
+    return heldByType(c, value, made);
+}
+
+/// Whether a field's type `value` holds `made`, one build's type of the target, by value.
+fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value) Context.Error!binding.Is {
     const want = switch (made) {
         .container, .instance => |container| container,
+        .alternatives => unreachable, // unreachable: heldBy reads a choice part by part
         else => return .no,
     };
     switch (value) {
-        .optional, .array, .error_union => |inner| return heldBy(c, inner.*, target),
+        .optional, .array, .error_union => |inner| return heldByType(c, inner.*, made),
         .container, .instance => |container| return if (container.file == want.file and container.scope == want.scope) .yes else .no,
         .alternatives => |parts| {
-            for (parts) |part| if (try heldBy(c, part, target) == .yes) return .yes;
+            for (parts) |part| if (try heldByType(c, part, made) == .yes) return .yes;
             return .no;
         },
         .unknown => |why| return .{ .unknown = why },

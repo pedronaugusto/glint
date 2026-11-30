@@ -35,13 +35,11 @@ const Allowed = struct { file: []const u8, function: []const u8, reason: []const
 /// with the guard's owner.
 const allowed = [_]Allowed{
     .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "a member read is written `a.b` or `@field` (read apart by Typed.reflected); Typed.definition decides what each names" },
-    .{ .file = "src/Builtins.zig", .function = "priorityRules", .reason = "picks the token a finding is reported at; Typed.calls and Typed.definition decide the callee" },
     .{ .file = "src/Builtins.zig", .function = "privateType", .reason = "Z012 judges a signature as written: a type written there is what callers must name; each name is decided by Typed.definition" },
-    .{ .file = "src/Builtins.zig", .function = "genericReads", .reason = "a generic reads its type parameter's member by name: Zig resolves `T.name` in whatever type T is" },
-    .{ .file = "src/Metrics.zig", .function = "spelledLike", .reason = "the metric counts calls spelled like an assertion that no resolution decides: the spelling is what it reports" },
-    .{ .file = "src/Escapes.zig", .function = "Walk.enclosing", .reason = "the function a node runs in is the declaration its syntax sits in" },
-    .{ .file = "src/Escapes.zig", .function = "Walk.escaping", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local; a name holding one is not followed: P009 follows nothing" },
-    .{ .file = "src/Escapes.zig", .function = "compiledIn", .reason = "a literal as written is compiled into the program, never the frame's memory" },
+    .{ .file = "src/Escapes.zig", .function = "check", .reason = "P009 reports what one statement shows (a `return`, an assignment, an `@atomicStore`), as written: it follows no alias, copy or callee" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.frameAddress", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local, as the statement writes it; the local's type is the compilation's (Walk.held)" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.outlives", .reason = "the place a statement stores into, as written: a container's variable or a path through a parameter, each named by the binder" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.restored", .reason = "a `defer`'s own assignment statements, as written; Typed.samePlace decides whether each writes the place" },
 };
 
 /// VALUE_SWITCHES: a switch on a value the run resolved (`Typed.Value`) that names no `.alternatives`

@@ -161,15 +161,69 @@ fn comptimeNumber(name: []const u8) bool {
 
 /// An element of `holder`: an array's, a many-item pointer's or slice's, or the one of an
 /// array a single pointer points at.
-fn elementOf(holder: Value) Value {
+fn elementOf(self: *Typed, holder: Value) Error!Value {
     return switch (holder) {
         .array => |inner| inner.*,
-        .pointer => |p| if (p.size != .one) p.child.* else switch (p.child.*) {
-            .array => |inner| inner.*,
-            .unknown => p.child.*,
-            else => .{ .unknown = .untyped },
-        },
+        .pointer => |p| if (p.size != .one) p.child.* else self.arrayElement(p.child.*),
         .unknown => holder,
+        .alternatives => |parts| self.eachOf(parts, elementOf),
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// The element of the array a single pointer points at.
+fn arrayElement(self: *Typed, child: Value) Error!Value {
+    return switch (child) {
+        .array => |inner| inner.*,
+        .unknown => child,
+        .alternatives => |parts| self.eachOf(parts, arrayElement),
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// `read` of each part of a choice, chosen as one: a choice of what each build's part gives.
+fn eachOf(self: *Typed, parts: []const Value, comptime read: fn (*Typed, Value) Error!Value) Error!Value {
+    var found: std.ArrayList(Value) = .empty;
+    for (parts) |part| try found.append(self.gpa, try read(self, part));
+    return self.choose(found.items);
+}
+
+/// What a pointer points at, dereferenced (`p.*`): a single or C pointer's child.
+fn derefOf(self: *Typed, operand: Value) Error!Value {
+    return switch (operand) {
+        .pointer => |p| if (p.size == .one or p.size == .c) p.child.* else .{ .unknown = .untyped },
+        .unknown => operand,
+        .alternatives => |parts| self.eachOf(parts, derefOf),
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// The payload an `if`'s or `while`'s capture takes: an optional's or an error union's.
+fn capturedPayload(self: *Typed, operand: Value) Error!Value {
+    return switch (operand) {
+        .optional, .error_union => |inner| inner.*,
+        .unknown => operand,
+        .alternatives => |parts| self.eachOf(parts, capturedPayload),
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// The peer type of `moved + other` (`moved - other`), each one part: a pointer moved by a
+/// number is a pointer of its type; two numbers are one where the language fixes it: one
+/// integer type twice, or one with a comptime number.
+fn sumOf(moved: Value, other: Value) Value {
+    return switch (moved) {
+        .pointer => |p| if (p.size == .many or p.size == .c) moved else .{ .unknown = .untyped },
+        .unknown => moved,
+        .primitive => |l| {
+            if (other != .primitive) return if (other == .unknown) other else .{ .unknown = .untyped };
+            const r = other.primitive;
+            if (std.mem.eql(u8, l, r)) return moved;
+            if (comptimeNumber(r) and integerType(moved, 64) == .int) return moved;
+            if (comptimeNumber(l) and integerType(other, 64) == .int) return other;
+            return .{ .unknown = .untyped };
+        },
+        .alternatives => unreachable, // unreachable: a sum reads each part (valueParts)
         else => .{ .unknown = .untyped },
     };
 }
@@ -180,14 +234,21 @@ fn sliceOf(self: *Typed, file: Project.FileId, at: Ast.Node.Index, depth: usize)
     const tree = &self.project.at(file).file.tree;
     const full = tree.fullSlice(at).?; // unreachable: the caller's tag is a slice's
     const holder = try self.resolveAt(file, full.ast.sliced, depth);
-    const element = elementOf(holder);
-    if (element == .unknown) return element;
     const fixed_start = (try self.comptimeValueAt(file, full.ast.start, depth)) != null;
-    const sized = holder == .array or (holder == .pointer and holder.pointer.size == .one);
-    const fixed_end = if (full.ast.end.unwrap()) |end| (try self.comptimeValueAt(file, end, depth)) != null else sized;
-    const child = try self.boxed(element);
-    if (fixed_start and fixed_end) return .{ .pointer = .{ .child = try self.boxed(.{ .array = child }), .size = .one } };
-    return .{ .pointer = .{ .child = child, .size = .slice } };
+    const fixed_end: ?bool = if (full.ast.end.unwrap()) |end| (try self.comptimeValueAt(file, end, depth)) != null else null;
+    var found: std.ArrayList(Value) = .empty;
+    // Each build's holder sliced: a choice of what each gives.
+    for (valueParts(&holder)) |part| {
+        const element = try self.elementOf(part);
+        if (element == .unknown) return element;
+        const sized = part == .array or (part == .pointer and part.pointer.size == .one);
+        const child = try self.boxed(element);
+        try found.append(self.gpa, if (fixed_start and (fixed_end orelse sized))
+            .{ .pointer = .{ .child = try self.boxed(.{ .array = child }), .size = .one } }
+        else
+            .{ .pointer = .{ .child = child, .size = .slice } });
+    }
+    return self.choose(found.items);
 }
 
 /// The payload of `wrapped`, an optional or an error union as `kind` says.
@@ -241,16 +302,11 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             return .{ .pointer = .{ .child = try self.boxed(operand), .size = .one } };
         },
         .deref => {
-            const operand = try self.resolveAt(file, tree.nodeData(at).node, depth + 1);
-            return switch (operand) {
-                .pointer => |p| if (p.size == .one or p.size == .c) p.child.* else .{ .unknown = .untyped },
-                .unknown => operand,
-                else => .{ .unknown = .untyped },
-            };
+            return self.derefOf(try self.resolveAt(file, tree.nodeData(at).node, depth + 1));
         },
         .array_access => {
             const holder = try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1);
-            return elementOf(holder);
+            return self.elementOf(holder);
         },
         .slice_open, .slice, .slice_sentinel => return self.sliceOf(file, at, depth + 1),
         // `x.?` and `x orelse y` are `x`'s payload (`y` coerces to it or leaves); `try x` and
@@ -259,26 +315,15 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
         .@"orelse" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .optional),
         .@"try" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node, depth + 1), .error_union),
         .@"catch" => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1), .error_union),
-        // A pointer moved by a number (`p + n`, `p - n`) is a pointer of its type; two numbers
-        // are their peer type where the language fixes it: one integer type twice, or one with
-        // a comptime number.
+        // `p + n`, `a - b`: their peer type (sumOf), each build's part with each.
         .add, .sub => {
             const left, const right = tree.nodeData(at).node_and_node;
             const moved = try self.resolveAt(file, left, depth + 1);
-            return switch (moved) {
-                .pointer => |p| if (p.size == .many or p.size == .c) moved else .{ .unknown = .untyped },
-                .unknown => moved,
-                .primitive => |l| blk: {
-                    const other = try self.resolveAt(file, right, depth + 1);
-                    if (other != .primitive) break :blk if (other == .unknown) other else .{ .unknown = .untyped };
-                    const r = other.primitive;
-                    if (std.mem.eql(u8, l, r)) break :blk moved;
-                    if (comptimeNumber(r) and integerType(moved, 64) == .int) break :blk moved;
-                    if (comptimeNumber(l) and integerType(other, 64) == .int) break :blk other;
-                    break :blk .{ .unknown = .untyped };
-                },
-                else => .{ .unknown = .untyped },
-            };
+            if (moved == .unknown) return moved;
+            const other = try self.resolveAt(file, right, depth + 1);
+            var found: std.ArrayList(Value) = .empty;
+            for (valueParts(&moved)) |l| for (valueParts(&other)) |r| try found.append(self.gpa, sumOf(l, r));
+            return self.choose(found.items);
         },
         .call_one, .call_one_comma, .call, .call_comma => return self.resultOf(file, at, depth + 1),
         // A number or character literal: the language's own comptime number.
@@ -398,6 +443,7 @@ pub fn typeValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth
             for (each) |one| try parts.append(self.gpa, switch (one) {
                 .container => |c| .{ .instance = c },
                 .primitive => one,
+                .alternatives => unreachable, // unreachable: choose flattens a choice into its parts
                 else => break :blk .{ .unknown = .untyped },
             });
             break :blk self.choose(parts.items);
@@ -495,7 +541,7 @@ fn captured(self: *Typed, decl: Decl, depth: usize) Error!Value {
         const input = loop.ast.inputs[position];
         // A range's capture is its index.
         if (tree.nodeTag(input) == .for_range) return .{ .primitive = "usize" };
-        const element = elementOf(try self.resolveAt(decl.file, input, depth + 1));
+        const element = try self.elementOf(try self.resolveAt(decl.file, input, depth + 1));
         if (element == .unknown) return element;
         return if (tree.tokenTag(record.token - 1) == .asterisk) .{ .pointer = .{ .child = try self.boxed(element), .size = .one } } else element;
     }
@@ -509,12 +555,8 @@ fn captured(self: *Typed, decl: Decl, depth: usize) Error!Value {
     const first = payload orelse return .{ .unknown = .untyped };
     const by_pointer = tree.tokenTag(first) == .asterisk;
     if ((if (by_pointer) first + 1 else first) != record.token) return .{ .unknown = .untyped };
-    const operand = try self.resolveAt(decl.file, condition, depth + 1);
-    const inner = switch (operand) {
-        .optional, .error_union => |inner| inner.*,
-        .unknown => return operand,
-        else => return .{ .unknown = .untyped },
-    };
+    const inner = try self.capturedPayload(try self.resolveAt(decl.file, condition, depth + 1));
+    if (inner == .unknown) return inner;
     return if (by_pointer) .{ .pointer = .{ .child = try self.boxed(inner), .size = .one } } else inner;
 }
 
@@ -721,8 +763,12 @@ fn memberDecl(self: *Typed, holder: Value, name: []const u8) Error!Named {
     if (holder == .unknown) return .{ .unknown = holder.unknown };
     var found: std.ArrayList(Container) = .empty;
     try self.containersOf(holder, &found);
+    // No container: a primitive has no member, in every build.
     if (found.items.len == 0) return switch (holder) {
         .primitive => .none,
+        .alternatives => |parts| for (parts) |part| {
+            if (part != .primitive) break .{ .unknown = .untyped };
+        } else .none,
         else => .{ .unknown = .untyped },
     };
     var one: ?Decl = null;
@@ -1462,6 +1508,18 @@ pub fn integerType(value: Value, pointer: u16) IntegerType {
             if (name.len < 2 or (name[0] != 'u' and name[0] != 'i')) return .unknown;
             const bits = std.fmt.parseUnsigned(u16, name[1..], 10) catch return .unknown;
             return .{ .int = .{ .bits = bits, .signed = name[0] == 'i' } };
+        },
+        // One integer type where every build's is the same one.
+        .alternatives => |parts| {
+            var one: ?IntegerType = null;
+            for (parts) |part| {
+                const each = integerType(part, pointer);
+                if (each == .unknown) return .unknown;
+                if (one) |seen| {
+                    if (!std.meta.eql(seen, each)) return .unknown;
+                } else one = each;
+            }
+            return one orelse .unknown;
         },
         else => return .unknown,
     }
