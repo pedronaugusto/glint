@@ -549,7 +549,51 @@ fn containerOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compil
     // A file's own structure.
     if (c.file_structs.get(file)) |s| if (s == ty) return .{ .container = .{ .file = project_file, .scope = model.root() } };
     if (c.instance(ty)) return instanceNamed(gpa, project, c, ty, project_file);
-    return null;
+    return writtenInFunction(c, ty, project_file, model, tree);
+}
+
+/// An enum written in place in a function's body (`std.meta.stringToEnum(enum { a, b }, s)`),
+/// which Zig names `Holder.function__enum_N` with a file and no line: the one enum written in
+/// that function whose fields are the compiled enumerators, in order, with the compilation's
+/// entry. Null where none or more than one is.
+fn writtenInFunction(c: *const Compiled, ty: u32, file: Project.FileId, model: *const Model, tree: *const Ast) ?Type {
+    const e = c.dwarf.entries.slice();
+    if (e.items(.kind)[ty] != .enumeration) return null;
+    const name = e.items(.name)[ty];
+    const mark = std.mem.find(u8, name, "__enum_") orelse return null;
+    const function_name = name[(if (std.mem.findScalarLast(u8, name[0..mark], '.')) |dot| dot + 1 else 0)..mark];
+    var found: ?Model.Scope.Id = null;
+    scopes: for (model.scopes, 0..) |s, i| {
+        if (s.kind != .container) continue;
+        var buffer: [2]Ast.Node.Index = undefined;
+        const decl = tree.fullContainerDecl(&buffer, s.node) orelse continue;
+        if (tree.tokenTag(decl.ast.main_token) != .keyword_enum) continue;
+        const function = functionNode(model, tree, s.parent orelse continue) orelse continue;
+        if (tree.nodeTag(function) != .fn_decl) continue;
+        var proto_buffer: [1]Ast.Node.Index = undefined;
+        const proto = tree.fullFnProto(&proto_buffer, function) orelse continue;
+        const named = proto.name_token orelse continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(named), function_name)) continue;
+        // Its fields against the enumerators, in order.
+        var j = ty + 1;
+        var field: usize = 0;
+        for (decl.ast.members) |each| {
+            const field_decl = tree.fullContainerField(each) orelse continue;
+            while (j < e.len and e.items(.parent)[j] != Compiled.none and e.items(.parent)[j] >= ty and !(e.items(.parent)[j] == ty and e.items(.kind)[j] == .enumerator)) j += 1;
+            if (j >= e.len or e.items(.parent)[j] != ty) continue :scopes;
+            if (!std.mem.eql(u8, tree.tokenSlice(field_decl.ast.main_token), e.items(.name)[j])) continue :scopes;
+            j += 1;
+            field += 1;
+        }
+        while (j < e.len and e.items(.parent)[j] != Compiled.none and e.items(.parent)[j] >= ty) : (j += 1) {
+            if (e.items(.parent)[j] == ty and e.items(.kind)[j] == .enumerator) continue :scopes;
+        }
+        if (field == 0) continue;
+        if (found != null) return null;
+        found = @fromBackingInt(@intCast(i)); // safe: scopes are counted in u32
+    }
+    const scope = found orelse return null;
+    return .{ .instance = .{ .file = file, .scope = scope, .compiled = c, .entry = ty } };
 }
 
 /// An instance Zig names and places in its file but gives no line (one whose container's
