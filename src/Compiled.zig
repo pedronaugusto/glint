@@ -39,6 +39,12 @@ module_roots: std.array_hash_map.String(u32),
 containers: std.AutoHashMapUnmanaged(Place, u32),
 /// Each inlined call's callee origin, by its file, line and column.
 inlined: std.AutoHashMapUnmanaged(Site, u32),
+/// Each declaration of a constant or variable Zig states apart from its instances (`declaration`:
+/// one a type function's container declares), by its file and line.
+declared: std.AutoHashMapUnmanaged(Place, std.ArrayList(u32)),
+/// Each instance's own constant or variable a declaration of `declared` is the origin of: what
+/// each instance of the container holds for it, by the declaration.
+realized: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)),
 
 pub const Place = struct { file: u32, line: u32 };
 pub const Site = struct { file: u32, line: u32, column: u32 };
@@ -68,6 +74,8 @@ pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfM
         .module_roots = .empty,
         .containers = .empty,
         .inlined = .empty,
+        .declared = .empty,
+        .realized = .empty,
     };
     errdefer c.deinit();
     try c.build();
@@ -91,6 +99,11 @@ pub fn deinit(c: *Compiled) void {
     c.module_roots.deinit(gpa);
     c.containers.deinit(gpa);
     c.inlined.deinit(gpa);
+    inline for (.{ &c.declared, &c.realized }) |table| {
+        var it = table.valueIterator();
+        while (it.next()) |list| list.deinit(gpa);
+        table.deinit(gpa);
+    }
     c.dwarf.deinit(gpa);
     gpa.free(c.root);
 }
@@ -341,6 +354,18 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
                 try add(gpa, &c.locals, c.origin(owner), name, t);
             },
             else => {},
+        }
+        if (kinds[i] == .variable or kinds[i] == .constant) {
+            if (e.items(.declaration)[i] and e.items(.line)[i] != 0) if (c.placeOf(i)) |place| {
+                const got = try c.declared.getOrPut(gpa, place);
+                if (!got.found_existing) got.value_ptr.* = .empty;
+                try got.value_ptr.append(gpa, i);
+            };
+            if (e.items(.zig_parent)[i] != none) if (c.dwarf.at(e.items(.abstract_origin)[i])) |o| {
+                const got = try c.realized.getOrPut(gpa, o);
+                if (!got.found_existing) got.value_ptr.* = .empty;
+                try got.value_ptr.append(gpa, i);
+            };
         }
         // A declaration of a container: named, or a method named by its origin.
         const zp = c.dwarf.at(e.items(.zig_parent)[i]) orelse continue;

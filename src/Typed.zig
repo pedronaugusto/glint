@@ -527,6 +527,12 @@ fn errorsOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usi
     return self.callAnswer(file, at, depth + 1, .result_errors);
 }
 
+/// Whether a compiled instance of a type function's container holds its declaration `decl` as a
+/// value (`Answers.realizedValue`).
+pub fn realizedValue(self: *const Typed, decl: Decl) Error!bool {
+    return answers.realizedValue(self.project, self.compiled, decl.file, decl.index);
+}
+
 /// The type the compiled roots give a local, a parameter or a capture: a value of each type
 /// their instances give it.
 fn local(self: *Typed, decl: Decl) Error!Value {

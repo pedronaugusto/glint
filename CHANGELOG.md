@@ -42,6 +42,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - P014 reports a standard stream a function of the program returns as a literal's call (`fn out() std.Io.File { return .stdout(); }`, then `out().writer(...)`): the literal's callee now resolves by the function's result type, where it was unknown and the site silent. A009's, A001's and P007's cases read the same way: two holes counted are now reported, seven twins counted are now clean (P007's `s[5..6][0]` through a slice is a pointer to an array, its index checked; its sum of a `const` chosen by an `if` is a number's).
 - P012 reads a `@panic` message written as string literals joined by `++` as the one text the compiler makes of them: `@panic("TO" ++ "DO")` was not reported.
+- Z006 reports a type-cased declaration in a type function's container that an instance of it holds as a value (`fn Library(comptime R: u8) type { return struct { pub const Role = R; }; }`, where `Library(5).Role` is a `u8`): the compilation gives the declaration's type only per instance, which the reader now maps to the declaration, where it was silent. One whose every instance holds a type (`comptime R: type`) is a type and stays clean.
 
 ## [0.8.0] - 2026-11-25
 

@@ -1,14 +1,4 @@
 .{
     .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
     .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
-    // An alias of a type function's comptime parameter that is a value (`comptime R: u8`,
-    // `anytype` given 5, the program's own struct): the parameter's written type is source-side
-    // typing, which glint does not do, and the compilation gives the alias's type only on each
-    // instance of the container (`Library(5).Role`, `const u8`), which the reader does not map
-    // to the container's declaration yet. A hygiene rule is silent where it cannot show.
-    .outside = .{
-        "compile_time/rs-z06-number_parameter/hole.zig",
-        "compile_time/rs-z06-type_parameter/hole.zig",
-        "compile_time/rs-z06-type_alias_parameter/hole.zig",
-    },
 }

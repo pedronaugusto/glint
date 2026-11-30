@@ -255,6 +255,29 @@ fn writtenLocal(source: *const Project.Source, record: Model.Declaration) ?Ast.N
     }
 }
 
+/// Whether a compiled instance of a type function's container holds the declaration `index` of
+/// `file` as a value: Zig states the container's declaration apart (`Role`, by its file and
+/// line) and gives each instance its own entry of it, a typed variable where the instance's
+/// `Role` is a value (`hole.Library(5).Role`, `const u8`), none where it is a type. One such
+/// variable makes the declaration a value in that instance.
+pub fn realizedValue(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, index: Model.Declaration.Id) error{OutOfMemory}!bool {
+    const source = project.at(file);
+    const record = source.model.declarations[@backingInt(index)];
+    if (record.kind != .variable) return false;
+    const line = lineOf(&source.file.tree, record.token);
+    for (compiled) |c| {
+        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const stated = c.declared.getPtr(.{ .file = compiled_file, .line = line }) orelse continue;
+        const e = c.dwarf.entries.slice();
+        for (stated.items) |d| {
+            if (!std.mem.eql(u8, e.items(.name)[d], record.name)) continue;
+            const realized = c.realized.getPtr(d) orelse continue;
+            for (realized.items) |instance| if (c.entry(e.items(.type)[instance]) != null) return true;
+        }
+    }
+    return false;
+}
+
 /// What the compiled roots give a local or parameter: not reached (roots are given and none
 /// holds its function), or the types its function's compiled instances give it, each once.
 pub const Local = union(enum) {

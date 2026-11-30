@@ -125,6 +125,11 @@ pub fn literalDeclarations(self: *const RuleContext, file: Project.FileId, node:
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
     return self.typed().literalDeclarations(file, node, name);
 }
+/// Whether a compiled instance of a type function's container holds its declaration `decl` as a
+/// value (`Typed.realizedValue`).
+pub fn realizedValue(self: *const RuleContext, decl: binding.Decl) Error!bool {
+    return self.typed().realizedValue(decl);
+}
 /// The type a cast at `node` makes, by its place (`Typed.castType`).
 pub fn castType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };

@@ -581,7 +581,7 @@ fn syntaxRules(self: *Context) RunError!void {
         if (!names.isPascalCase(source.input.stem)) try self.emit(.Z009, 0, 0, "file struct label should use TitleCase; caller owns file naming");
         break;
     };
-    for (model.declarations) |decl| {
+    for (model.declarations, 0..) |decl, index| {
         if (decl.kind != .variable and decl.kind != .function) continue;
         const name = decl.name;
         if (decl.exported) continue; // An external ABI fixes this spelling.
@@ -636,8 +636,12 @@ fn syntaxRules(self: *Context) RunError!void {
                 switch (value) {
                     // A parameter declared `type` is a type whatever each binding gives it; a value
                     // that does not resolve is no sure shape, and a style rule says nothing of it.
+                    // A type function's container's alias of what it is given: a value where an
+                    // instance the compilation made holds it as one (`Library(5).Role`).
                     .unknown => if (try typeParameter(self, expr)) {
                         if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in type names as ordinary words, for example XmlParser");
+                    } else if (try self.realizedValue(.{ .file = self.file, .index = @fromBackingInt(@intCast(index)) })) {
+                        if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case");
                     },
                     // A primitive is the type or a value of it alike (`comptime R: u8`'s `R`):
                     // the expression says which (`Typed.isValue`).
