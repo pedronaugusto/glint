@@ -50,14 +50,14 @@ pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, nam
     return typeOf(gpa, project, of.compiled, t, 0);
 }
 
-/// The result of the instance of the generic function `function` that a call's compile-time
-/// arguments pick, among the instances the compilation made of it: those of the instance
-/// `made`, where the call binds one as the receiver (its first parameter `made` or a pointer to
-/// it), whose compile-time parameters hold the enumerators the call names by enum literal
-/// (`literals`, by parameter position, a bound receiver first; null where an argument is no
-/// literal). The type every root and every picked instance gives; null where none is picked,
-/// two differ, or one is not read yet.
-pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, function: binding.Decl, made: ?Instance, literals: []const ?[]const u8) error{OutOfMemory}!?Type {
+/// The result of the generic function `function` a call makes (`errors`: the error set of its
+/// error union), by the instances the compilation made of it that the call may be: those of
+/// the instance `made`, where the call binds one as the receiver (its first parameter `made` or
+/// a pointer to it), whose compile-time parameters hold the enumerators the call names by enum
+/// literal (`literals`, by parameter position, a bound receiver first; null where an argument is
+/// no literal). A reached call's instance is among them. The type every root and every such
+/// instance gives; null where none is, two differ, or one is not read yet.
+pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, function: binding.Decl, made: ?Instance, literals: []const ?[]const u8, errors: bool) error{OutOfMemory}!?Type {
     const source = project.at(function.file);
     const tree = &source.file.tree;
     const record = source.model.declarations[@backingInt(function.index)];
@@ -84,8 +84,12 @@ pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: [
                 const wanted = c.enumeratorValue(ty, spelled) orelse continue :instances;
                 if (wanted != value) continue :instances;
             }
-            const returned = c.entry(e.items(.type)[instance]) orelse return null;
-            const answered = (try typeOf(gpa, project, c, returned, 0)) orelse return null;
+            // The generic function's own entry, no instance: no code, and its result Zig's
+            // `anytype`, which no instance returns.
+            const generic = !e.items(.code)[instance];
+            const returned = c.entry(e.items(.type)[instance]) orelse if (generic) continue else return null;
+            if (generic and e.items(.kind)[returned] == .base and std.mem.eql(u8, e.items(.name)[returned], "anytype")) continue;
+            const answered = (try typeOf(gpa, project, c, if (errors) errorsOf(c, returned) orelse return null else returned, 0)) orelse return null;
             if (found) |seen| {
                 if (!same(seen, answered)) return null;
             } else found = answered;

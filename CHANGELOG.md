@@ -27,7 +27,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
     - `if`'s and `while`'s payload;
     - `for`'s element, or a range's `usize`.
   - The error set of a call's error union.
-  - A generic function's result where its instances differ, by the instance the call's compile-time arguments pick when it names them by enum literal (`slice.items(.kind)`): the compilation keeps each instance's comptime values, and a method's instance is the receiver's.
+  - A generic function's result, and its error set, by the instances the call may be: every compiled instance of it (its own uncompiled entry, whose result Zig gives as `anytype`, is none), those the call's compile-time arguments pick where it names them by enum literal (`slice.items(.kind)`: the compilation keeps each instance's comptime values), a method's those of the receiver's instance; one type where they all give one (`std.json.parseFromSlice(T, ...)`'s errors).
   - A type function that returns its own call as well as a container (std's `array_list.Aligned`).
 
 ### Added
