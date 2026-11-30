@@ -356,16 +356,18 @@ fn emptyHandler(tree: *const Ast, written: Ast.Node.Index) bool {
     var buffer: [2]Ast.Node.Index = undefined;
     if (tree.blockStatements(&buffer, node)) |statements| {
         for (statements) |statement| {
-            if (tree.nodeTag(statement) == .assign) {
-                const target, const value = tree.nodeData(statement).node_and_node;
-                if (isName(tree, target, "_")) {
-                    if (!quiet(tree, value)) return false;
-                    continue;
-                }
+            if (syntax.discarded(tree, statement)) |value| {
+                if (!quiet(tree, value)) return false;
+                continue;
             }
             if (!emptyHandler(tree, statement)) return false;
         }
         return true;
+    }
+    // `@as(void, h)` of an empty `h`.
+    if (syntax.isBuiltin(tree, node, "@as")) {
+        const args = syntax.builtinArgs(tree, node, &buffer);
+        return args.len == 2 and isName(tree, args[0], "void") and emptyHandler(tree, args[1]);
     }
     switch (tree.nodeTag(node)) {
         .@"comptime", .@"defer" => return emptyHandler(tree, tree.nodeData(node).node),
@@ -375,10 +377,6 @@ fn emptyHandler(tree: *const Ast, written: Ast.Node.Index) bool {
         .@"return" => return if (tree.nodeData(node).opt_node.unwrap()) |given| emptyHandler(tree, given) else true,
         .@"break" => return if (tree.nodeData(node).opt_token_and_opt_node[1].unwrap()) |given| emptyHandler(tree, given) else true,
         .@"continue" => return tree.nodeData(node).opt_token_and_opt_node[1] == .none,
-        .builtin_call_two, .builtin_call_two_comma => {
-            const args = tree.builtinCallParams(&buffer, node).?; // unreachable: the node is a builtin call
-            return std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@as") and args.len == 2 and isName(tree, args[0], "void") and emptyHandler(tree, args[1]);
-        },
         .if_simple, .@"if" => {
             const branch = tree.fullIf(node).?; // unreachable: the node is an if
             if (!quiet(tree, branch.ast.cond_expr) or !emptyHandler(tree, branch.ast.then_expr)) return false;
@@ -408,18 +406,15 @@ fn quiet(tree: *const Ast, node: Ast.Node.Index) bool {
     const first = tree.firstToken(node);
     const last = tree.lastToken(node);
     if (first == last) return true;
-    for (tree.nodes.items(.tag), tree.nodes.items(.main_token)) |tag, token| {
+    for (tree.nodes.items(.main_token), 0..) |token, n| {
         if (token < first or token > last) continue;
-        switch (tag) {
-            .call_one, .call_one_comma, .call, .call_comma => return false,
-            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
-                const name = tree.tokenSlice(token);
-                for ([_][]const u8{ "@intFromError", "@errorName", "@errorCast", "@as", "@intCast", "@truncate", "@TypeOf" }) |each| {
-                    if (std.mem.eql(u8, name, each)) break;
-                } else return false;
-            },
-            else => {},
-        }
+        const at: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        var call: [1]Ast.Node.Index = undefined;
+        if (tree.fullCall(&call, at) != null) return false;
+        const name = syntax.builtinName(tree, at) orelse continue;
+        for ([_][]const u8{ "@intFromError", "@errorName", "@errorCast", "@as", "@intCast", "@truncate", "@TypeOf" }) |each| {
+            if (std.mem.eql(u8, name, each)) break;
+        } else return false;
     }
     return true;
 }

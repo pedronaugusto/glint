@@ -315,3 +315,97 @@ fn givesItself(tree: *const Ast, node: Ast.Node.Index) bool {
 pub fn discard(tree: *const Ast, node: Ast.Node.Index) bool {
     return tree.nodeTag(node) == .identifier and std.zig.isUnderscore(tree.tokenSlice(tree.nodeMainToken(node)));
 }
+
+/// The operator an arithmetic or bit operation applies, its own or a compound assignment's.
+pub const Operator = enum { add, sub, mul, div, mod, add_wrap, sub_wrap, mul_wrap, add_sat, sub_sat, mul_sat, shl, shl_sat, shr, bit_and, bit_or, bit_xor };
+
+/// An assignment statement as written: `target = value`, or `target op= value` with its operator.
+pub const Assignment = struct { target: Ast.Node.Index, value: Ast.Node.Index, operator: ?Operator };
+
+/// The assignment `node` is (`formOf`'s `.assign` and `.compound_assign`); null for any other.
+pub fn assignment(tree: *const Ast, node: Ast.Node.Index) ?Assignment {
+    const operator: ?Operator = switch (tree.nodeTag(node)) {
+        .assign => null,
+        .assign_add => .add,
+        .assign_sub => .sub,
+        .assign_mul => .mul,
+        .assign_div => .div,
+        .assign_mod => .mod,
+        .assign_add_wrap => .add_wrap,
+        .assign_sub_wrap => .sub_wrap,
+        .assign_mul_wrap => .mul_wrap,
+        .assign_add_sat => .add_sat,
+        .assign_sub_sat => .sub_sat,
+        .assign_mul_sat => .mul_sat,
+        .assign_shl => .shl,
+        .assign_shl_sat => .shl_sat,
+        .assign_shr => .shr,
+        .assign_bit_and => .bit_and,
+        .assign_bit_or => .bit_or,
+        .assign_bit_xor => .bit_xor,
+        else => return null,
+    };
+    const target, const value = tree.nodeData(node).node_and_node;
+    return .{ .target = target, .value = value, .operator = operator };
+}
+
+/// The value a discard statement drops (`_ = value`); null for any other statement.
+pub fn discarded(tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.Index {
+    const assigned = assignment(tree, node) orelse return null;
+    if (assigned.operator != null or !discard(tree, assigned.target)) return null;
+    return assigned.value;
+}
+
+/// An arithmetic or bit operation as written, a compound assignment's too: its operator and its
+/// left operand (what it moves or what it assigns); `negation` (`-x`) is `sub` with none.
+pub const Arithmetic = struct { operator: Operator, left: ?Ast.Node.Index, assigns: bool };
+
+/// The arithmetic `node` is: a binary operator's, a compound assignment's or `-x`; null for any
+/// other form.
+pub fn arithmetic(tree: *const Ast, node: Ast.Node.Index) ?Arithmetic {
+    if (assignment(tree, node)) |assigned| {
+        const operator = assigned.operator orelse return null;
+        return .{ .operator = operator, .left = assigned.target, .assigns = true };
+    }
+    const operator: Operator = switch (tree.nodeTag(node)) {
+        .negation => return .{ .operator = .sub, .left = null, .assigns = false },
+        .add => .add,
+        .sub => .sub,
+        .mul => .mul,
+        .div => .div,
+        .mod => .mod,
+        .add_wrap => .add_wrap,
+        .sub_wrap => .sub_wrap,
+        .mul_wrap => .mul_wrap,
+        .add_sat => .add_sat,
+        .sub_sat => .sub_sat,
+        .mul_sat => .mul_sat,
+        .shl => .shl,
+        .shl_sat => .shl_sat,
+        .shr => .shr,
+        .bit_and => .bit_and,
+        .bit_or => .bit_or,
+        .bit_xor => .bit_xor,
+        else => return null,
+    };
+    return .{ .operator = operator, .left = tree.nodeData(node).node_and_node[0], .assigns = false };
+}
+
+/// Whether Zig checks an operator for overflow or a zero divisor in a safe build: `+ - * / %`
+/// and `-x`, not the wrapping, saturating, shifting or bit ones.
+pub fn checked(operator: Operator) bool {
+    return switch (operator) {
+        .add, .sub, .mul, .div, .mod => true,
+        else => false,
+    };
+}
+
+/// The text a string literal writes, its escapes decoded (`"na\x6de"` is `name`); null for any
+/// other form, a multiline literal, or one that does not decode.
+pub fn stringText(gpa: std.mem.Allocator, tree: *const Ast, node: Ast.Node.Index) error{OutOfMemory}!?[]u8 {
+    if (tree.nodeTag(node) != .string_literal) return null;
+    return std.zig.string_literal.parseAlloc(gpa, tree.tokenSlice(tree.nodeMainToken(node))) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+}

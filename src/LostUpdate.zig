@@ -22,6 +22,7 @@ const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
 const Model = @import("Model.zig");
+const syntax = @import("syntax.zig");
 
 /// The most steps a left side is read through; a longer one is not read.
 const max_steps = 16;
@@ -42,21 +43,18 @@ const Place = struct {
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
-    const tags = tree.nodes.items(.tag);
-    var calls: std.ArrayList(Ast.Node.Index) = .empty;
-    defer calls.deinit(c.allocator);
-    for (tags, 0..) |tag, i| switch (tag) {
-        .call_one, .call_one_comma, .call, .call_comma => try calls.append(c.allocator, @fromBackingInt(@intCast(i))),
-        else => {},
-    };
-    for (tags, 0..) |tag, i| {
-        if (!compound(tag)) continue;
+    const calls = try c.callsIn(c.file);
+    for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const target, const value = tree.nodeData(node).node_and_node;
+        const assigned = syntax.assignment(tree, node) orelse continue;
+        if (assigned.operator == null) continue;
+        const target = assigned.target;
+        const value = assigned.value;
         const place = read(tree, target) orelse continue;
         const first = tree.firstToken(value);
         const last = tree.lastToken(value);
-        for (calls.items) |call_node| {
+        for (calls) |made| {
+            const call_node = made.node;
             if (tree.firstToken(call_node) < first or tree.lastToken(call_node) > last) continue;
             var buffer: [1]Ast.Node.Index = undefined;
             const call = tree.fullCall(&buffer, call_node) orelse continue;
@@ -70,13 +68,6 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             break;
         }
     }
-}
-
-fn compound(tag: Ast.Node.Tag) bool {
-    return switch (tag) {
-        .assign_mul, .assign_div, .assign_mod, .assign_add, .assign_sub, .assign_shl, .assign_shl_sat, .assign_shr, .assign_bit_and, .assign_bit_xor, .assign_bit_or, .assign_mul_wrap, .assign_add_wrap, .assign_sub_wrap, .assign_mul_sat, .assign_add_sat, .assign_sub_sat => true,
-        else => false,
-    };
 }
 
 /// The left side's steps, or null where it is not a name followed by field accesses,
@@ -132,13 +123,9 @@ fn hands(tree: *const Ast, model: *const Model, place: *const Place, argument: A
 fn uncast(tree: *const Ast, argument: Ast.Node.Index) Ast.Node.Index {
     var node = Written.ungrouped(tree, argument);
     for (0..max_steps) |_| {
-        switch (tree.nodeTag(node)) {
-            .builtin_call_two, .builtin_call_two_comma => {},
-            else => return node,
-        }
-        const name = tree.tokenSlice(tree.nodeMainToken(node));
+        const name = syntax.builtinName(tree, node) orelse return node;
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = tree.builtinCallParams(&buffer, node) orelse return node;
+        const args = syntax.builtinArgs(tree, node, &buffer);
         if (std.mem.eql(u8, name, "@as") and args.len == 2) {
             node = Written.ungrouped(tree, args[1]);
             continue;

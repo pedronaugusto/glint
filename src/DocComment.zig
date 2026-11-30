@@ -59,9 +59,9 @@ fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
             if (!syntax.isBuiltin(tree, value, "@import")) continue;
             var buffer: [2]Ast.Node.Index = undefined;
             const args = syntax.builtinArgs(tree, value, &buffer);
-            if (args.len != 1 or tree.nodeTag(args[0]) != .string_literal) continue;
-            const literal = tree.tokenSlice(tree.nodeMainToken(args[0]));
-            const target = project.imported(at, literal[1 .. literal.len - 1]) orelse continue;
+            if (args.len != 1) continue;
+            const path = (try syntax.stringText(c.allocator, tree, args[0])) orelse continue;
+            const target = project.imported(at, path) orelse continue;
             if (!project.at(target).input.selected) continue;
             if ((try reached.getOrPut(c.allocator, target)).found_existing) continue;
             try next.append(c.allocator, target);

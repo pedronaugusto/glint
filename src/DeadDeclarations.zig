@@ -16,6 +16,7 @@
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
+const syntax = @import("syntax.zig");
 const Ast = std.zig.Ast;
 
 const Candidate = struct {
@@ -86,22 +87,14 @@ pub fn check(context: *Context) Context.Error!void {
     if (candidates.list.items.len == 0) return;
     // A `@field` names a declaration by its literal name; a computed name may name any, so the
     // file's findings are withheld.
-    for (tree.nodes.items(.tag), 0..) |tag, n| {
-        switch (tag) {
-            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {},
-            else => continue,
-        }
+    for (0..tree.nodes.len) |n| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        if (!syntax.isBuiltin(tree, node, "@field")) continue;
         const main = tree.nodeMainToken(node);
-        if (!std.mem.eql(u8, tree.tokenSlice(main), "@field")) continue;
         var buffer: [2]Ast.Node.Index = undefined;
-        const args = tree.builtinCallParams(&buffer, node) orelse continue;
+        const args = syntax.builtinArgs(tree, node, &buffer);
         if (args.len != 2) continue;
-        if (tree.nodeTag(args[1]) != .string_literal) return;
-        const name = std.zig.string_literal.parseAlloc(a, tree.tokenSlice(tree.nodeMainToken(args[1]))) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return,
-        };
+        const name = (try syntax.stringText(a, tree, args[1])) orelse return;
         candidates.spelled(model, name, main);
     }
     const resolved = try a.alloc(?Model.Declaration.Id, tree.tokens.len);

@@ -22,10 +22,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             else => {},
         };
         for (container.ast.members) |member| {
-            const field = tree.fullContainerField(member) orelse continue;
-            // A tuple's fields have no names: its main token is the field's type. An enum's tag
-            // reads as tuple-like too (no `:`), and is a name.
-            if (field.ast.tuple_like and tree.tokenTag(container.ast.main_token) != .keyword_enum) continue;
+            // An enum's or a union's tag with no type is a name (Model.containerField); a
+            // tuple's fields have none: its main token is the field's type.
+            const field = c.project.at(c.file).model.containerField(tree, member) orelse continue;
+            if (field.ast.tuple_like) continue;
             const token = field.ast.main_token;
             if (tree.tokenTag(token) != .identifier) continue;
             const name = tree.tokenSlice(token);

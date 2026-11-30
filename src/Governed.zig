@@ -926,6 +926,41 @@ pub fn isStd(c: *Context, function: binding.Decl, path: []const u8) Context.Erro
     return .no;
 }
 
+/// Whether `fixed`, the value `node` is fixed to at compile time (`Context.comptimeValue`), is
+/// std's enum field at `path` (`builtin.FloatMode.optimized`): by the enum a full name names
+/// (`FloatMode.optimized`), else by the type of the place an enum literal takes (`.optimized`,
+/// `Context.literalDeclarations`). Where no place types it and `fixed_place` says the language
+/// fixes the place to the enum `path` names (a builtin's argument), by that enum. No where it is
+/// another value; null where its declaration does not resolve.
+pub fn stdTag(c: *Context, node: Ast.Node.Index, fixed: Typed.Comptime, path: []const u8, fixed_place: bool) Context.Error!?bool {
+    if (fixed != .tag) return false;
+    const name = fixed.tag.name;
+    if (fixed.tag.of) |of| {
+        const decl = c.member(of, name) orelse return null;
+        return try isStd(c, decl, path) == .yes;
+    }
+    switch (try c.literalDeclarations(c.file, node, name)) {
+        .decls => |decls| {
+            for (decls) |decl| if (try isStd(c, decl, path) == .yes) return true;
+            return false;
+        },
+        .unknown => if (!fixed_place) return null,
+    }
+    const enum_path = path[0 .. std.mem.findScalarLast(u8, path, '.') orelse return null];
+    const enums = switch (try declarations(c, "std", enum_path)) {
+        .decls => |decls| decls,
+        .none, .unknown => return null,
+    };
+    var found: std.ArrayList(Typed.Container) = .empty;
+    for (enums) |decl| try containers(c, try c.declaration(decl), &found);
+    if (found.items.len == 0) return null;
+    for (found.items) |container| {
+        const decl = c.member(container, name) orelse continue;
+        if (try isStd(c, decl, path) == .yes) return true;
+    }
+    return false;
+}
+
 /// Whether the call at `node` calls std's declaration at `path` (`mem.asBytes`): yes where
 /// every function it may call is that one, no where none is. A callee that does not resolve is
 /// unknown, unless it cannot be that declaration by what Zig allows: its name (as written)

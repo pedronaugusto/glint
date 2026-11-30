@@ -22,14 +22,12 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         // The destination's written type and the value it is given.
-        const destination: Ast.Node.Index, const value: Ast.Node.Index = switch (tag) {
-            .builtin_call_two, .builtin_call_two_comma => blk: {
-                if (!syntax.isBuiltin(tree, node, "@as")) continue;
-                var buffer: [2]Ast.Node.Index = undefined;
-                const args = syntax.builtinArgs(tree, node, &buffer);
-                if (args.len != 2) continue;
-                break :blk .{ args[0], args[1] };
-            },
+        const destination: Ast.Node.Index, const value: Ast.Node.Index = if (syntax.isBuiltin(tree, node, "@as")) blk: {
+            var buffer: [2]Ast.Node.Index = undefined;
+            const args = syntax.builtinArgs(tree, node, &buffer);
+            if (args.len != 2) continue;
+            break :blk .{ args[0], args[1] };
+        } else switch (tag) {
             .simple_var_decl, .local_var_decl, .global_var_decl, .aligned_var_decl => blk: {
                 const declared = tree.fullVarDecl(node) orelse continue;
                 break :blk .{ declared.ast.type_node.unwrap() orelse continue, declared.ast.init_node.unwrap() orelse continue };

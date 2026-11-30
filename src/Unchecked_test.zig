@@ -383,11 +383,12 @@ test "P007 finds the unchecked operations, a cast nested in another once, a supp
     // type a plain run does not have: counted not reached, neither a finding nor a pass.
 }
 
-test "P007 reads a slice's .ptr as the many-item pointer it is; @fieldParentPtr, bare or under @alignCast, stays unread" {
+test "P007 counts a slice's .ptr no compilation types, never a pass; @fieldParentPtr, bare or under @alignCast, stays unread" {
+    // A plain run types no parameter: `b.ptr` is the many-item pointer only where the compiler
+    // says `b` is a slice (the compiled soundness case slice_ptr_arithmetic), so the arithmetic
+    // is counted, and so is the member read, whose holder may be a raw binding.
+    try unknowns("pub fn f(b: []const u8) [*]const u8 {\n    return b.ptr + 1;\n}\n", 0, 0, 2, true);
     try expect(.P007,
-        \\pub fn f(b: []const u8) usize {
-        \\    return @intFromPtr(b.ptr + 1);
-        \\}
         \\const Node = struct { value: u32, link: u32 };
         \\pub fn bare(link: *u32) *Node {
         \\    return @fieldParentPtr("link", link);
@@ -395,7 +396,7 @@ test "P007 reads a slice's .ptr as the many-item pointer it is; @fieldParentPtr,
         \\pub fn idiom(link: *u32) *Node {
         \\    return @alignCast(@fieldParentPtr("link", link));
         \\}
-    , 1);
+    , 0);
 }
 
 /// P007 alone over `program`: its findings, its sites outside the ban, those not reached, and

@@ -11,6 +11,7 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -19,8 +20,9 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         const loop = tree.fullWhile(node) orelse continue;
         const step = loop.ast.cont_expr.unwrap() orelse continue;
-        if (tree.nodeTag(step) != .assign_add) continue;
-        const stepped = tree.nodeData(step).node_and_node[0];
+        const stepping = syntax.assignment(tree, step) orelse continue;
+        if (stepping.operator != .add) continue;
+        const stepped = stepping.target;
         const condition = Written.ungrouped(tree, loop.ast.cond_expr);
         const lhs, const rhs = switch (tree.nodeTag(condition)) {
             .less_than, .less_or_equal, .greater_than, .greater_or_equal => tree.nodeData(condition).node_and_node,

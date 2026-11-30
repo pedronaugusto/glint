@@ -10,6 +10,7 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -34,16 +35,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 /// tried, discarded, or a declaration's value.
 fn callsSelf(tree: *const Ast, model: *const @import("Model.zig"), statement: Ast.Node.Index, self: @import("Model.zig").Declaration.Id) bool {
     var at = Written.ungrouped(tree, statement);
-    switch (tree.nodeTag(at)) {
+    if (syntax.discarded(tree, at)) |value| {
+        at = value;
+    } else switch (tree.nodeTag(at)) {
         .@"return" => at = tree.nodeData(at).opt_node.unwrap() orelse return false,
-        .assign => {
-            const target, const value = tree.nodeData(at).node_and_node;
-            if (tree.nodeTag(target) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "_")) return false;
-            at = value;
-        },
         else => if (tree.fullVarDecl(at)) |declared| {
             at = declared.ast.init_node.unwrap() orelse return false;
-        },
+        } else if (syntax.assignment(tree, at) != null) return false,
     }
     at = Written.ungrouped(tree, at);
     if (tree.nodeTag(at) == .@"try") at = Written.ungrouped(tree, tree.nodeData(at).node);

@@ -108,14 +108,7 @@ fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!?struct { kind:
 fn modeIsWriteOnly(c: *Context, value: Ast.Node.Index) Context.Error!?bool {
     const fixed = (try c.comptimeValue(c.file, value)) orelse return null;
     if (fixed != .tag) return null;
-    if (fixed.tag.of) |of| {
-        const decl = c.member(of, fixed.tag.name) orelse return null;
-        return try isAny(c, &[_]binding.Decl{decl}, write_only);
-    }
-    return switch (try c.literalDeclarations(c.file, value, fixed.tag.name)) {
-        .decls => |decls| try isAny(c, decls, write_only),
-        .unknown => null,
-    };
+    return Governed.stdTag(c, value, fixed, write_only, false);
 }
 
 /// Whether any of `decls` is std's declaration at `path`.

@@ -7,6 +7,7 @@ const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Model = @import("Model.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -31,12 +32,7 @@ fn readAsValue(tree: *const Ast, model: *const Model, decl: Model.Declaration.Id
         if (array) if (model.parentOf(reference.node)) |parent| if (tree.nodeTag(parent) == .field_access and std.mem.eql(u8, tree.tokenSlice(tree.nodeData(parent).node_and_token[1]), "len")) continue;
         var at = reference.node;
         const typed = while (model.parentOf(at)) |parent| : (at = parent) {
-            switch (tree.nodeTag(parent)) {
-                .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
-                    if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(parent)), "@TypeOf")) break true;
-                },
-                else => {},
-            }
+            if (syntax.isBuiltin(tree, parent, "@TypeOf")) break true;
         } else false;
         if (!typed) return true;
     }

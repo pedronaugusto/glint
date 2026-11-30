@@ -127,12 +127,8 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     // A governed type or value named to one of std's readers or makers of a value (fmt, json, zon,
     // hash, testing, mem, meta: `Governed.namedStd`, one table each).
     // of its own `comptime T: type`): fmt, json, hash, mem, testing (`Governed.handedToStd`).
-    for (tree.nodes.items(.tag), 0..) |tag, raw| {
-        switch (tag) {
-            .call, .call_comma, .call_one, .call_one_comma => {},
-            else => continue,
-        }
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(raw));
+    for (try c.callsIn(c.file)) |made| {
+        const node = made.node;
         const token = tree.nodeMainToken(node);
         if (c.inTest(token)) continue;
         const at = tree.firstToken(node);
@@ -272,12 +268,8 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     if (!any) return;
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
-    for (tree.nodes.items(.tag), 0..) |tag, raw| {
-        switch (tag) {
-            .call, .call_comma, .call_one, .call_one_comma => {},
-            else => continue,
-        }
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(raw));
+    for (try c.callsIn(c.file)) |made| {
+        const node = made.node;
         const token = tree.nodeMainToken(node);
         if (c.inTest(token)) continue;
         const call = (try c.callAt(c.file, node)) orelse continue;
@@ -324,12 +316,12 @@ fn reportBare(c: *Context, definition: Rule.Definition, entry: Entry, token: Ast
 fn bareUse(c: *Context, tree: *const Ast, model: *const Model, value: Ast.Node.Index) Context.Error!?[]const u8 {
     var parent = model.parentOf(value) orelse return null;
     while (tree.nodeTag(parent) == .grouped_expression) parent = model.parentOf(parent) orelse return null;
-    return switch (tree.nodeTag(parent)) {
-        // The arithmetic Zig checks. Bits, shifts and wrapping or saturating arithmetic check
-        // nothing to lose, and a type has no operation of its own for them (a parity bit, a
-        // wheel's slot of a raw instant).
-        .add, .sub, .mul, .div, .mod, .negation, .assign_add, .assign_sub, .assign_mul, .assign_div, .assign_mod => "arithmetic",
-        .equal_equal, .bang_equal, .less_than, .greater_than, .less_or_equal, .greater_or_equal => "a comparison",
+    // The arithmetic Zig checks. Bits, shifts and wrapping or saturating arithmetic check
+    // nothing to lose, and a type has no operation of its own for them (a parity bit, a wheel's
+    // slot of a raw instant).
+    if (syntax.arithmetic(tree, parent)) |operation| return if (syntax.checked(operation.operator)) "arithmetic" else null;
+    return switch (syntax.formOf(tree.nodeTag(parent))) {
+        .comparison => "a comparison",
         else => {
             const builtin = syntax.builtinName(tree, parent) orelse return null;
             if (!std.mem.eql(u8, builtin, "@intCast") and !std.mem.eql(u8, builtin, "@truncate")) return null;

@@ -129,8 +129,8 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
 fn applies(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error!bool {
     if (!entry.package.eql(PackageRules.Identity.of(c.project, c.file))) return true;
     const holder = holderOf(c, node) orelse return true;
-    const record = c.project.at(c.file).model.declarations[@backingInt(holder.index)];
-    if (std.mem.eql(u8, record.name, "lint_rules")) return false;
+    // The package's own `lint_rules`, as PackageRules reads it from the file.
+    if ((try c.packageRules(c.file)).declared) |declared| if (std.meta.eql(declared, holder)) return false;
     for (entry.replacement.door orelse return false) |door| {
         const decl = door.declaration() orelse continue;
         if (std.meta.eql(decl, holder)) return false;
@@ -300,16 +300,12 @@ fn builtinSites(c: *Context, definition: Rule.Definition, all: []const Entry, in
 fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const Entry, indexes: []const usize) Context.Error!void {
     if (indexes.len == 0) return;
     const tree = &c.project.at(c.file).file.tree;
-    for (tree.nodes.items(.tag), 0..) |tag, i| {
-        switch (tag) {
-            .container_field, .container_field_init, .container_field_align => {},
-            else => continue,
-        }
+    const model = &c.project.at(c.file).model;
+    for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const field = tree.fullContainerField(node) orelse continue;
-        // A field written without `name:` is a tuple's only in a struct: an enum's (`ltr`) and
-        // a union's untyped one (`none`) write their name there, no type.
-        if (field.ast.tuple_like and !inStruct(c, tree, node)) continue;
+        // An enum's tag (`ltr`) and a union's untyped one (`none`) write no type; a tuple's
+        // field writes no name, its main token its type.
+        const field = model.containerField(tree, node) orelse continue;
         const written = field.ast.type_expr.unwrap() orelse continue;
         const token = if (field.ast.tuple_like) tree.firstToken(written) else field.ast.main_token;
         const value = try c.resolveIn(c.file, written);
@@ -327,14 +323,6 @@ fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const E
             }
         }
     }
-}
-
-/// Whether the field at `node` is a `struct`'s (a tuple's, written without names, among them).
-fn inStruct(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
-    const container = c.project.at(c.file).model.parentOf(node) orelse return false;
-    var buffer: [2]Ast.Node.Index = undefined;
-    const full = tree.fullContainerDecl(&buffer, container) orelse return false;
-    return tree.tokenTag(full.ast.main_token) == .keyword_struct;
 }
 
 /// Whether a field's type `value` holds `target`'s type by value, as the compilation types it,
@@ -504,11 +492,11 @@ fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error
 fn importSpelling(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     const variable = tree.fullVarDecl(node) orelse return null;
     const init = variable.ast.init_node.unwrap() orelse return null;
-    if (!std.mem.eql(u8, syntax.builtinName(tree, init) orelse return null, "@import")) return null;
+    if (!syntax.isBuiltin(tree, init, "@import")) return null;
     var buffer: [2]Ast.Node.Index = undefined;
-    const arguments = tree.builtinCallParams(&buffer, init) orelse return null;
-    if (arguments.len != 1 or tree.nodeTag(arguments[0]) != .string_literal) return null;
-    return std.zig.string_literal.parseAlloc(c.allocator, tree.tokenSlice(tree.nodeMainToken(arguments[0]))) catch null;
+    const arguments = syntax.builtinArgs(tree, init, &buffer);
+    if (arguments.len != 1) return null;
+    return syntax.stringText(c.allocator, tree, arguments[0]) catch null;
 }
 
 /// Where an added import goes: the line after the file's last container-level import, or

@@ -28,7 +28,6 @@ const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
 const Typed = @import("Typed.zig");
 const syntax = @import("syntax.zig");
-const Written = @import("Written.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Rule = @import("Rule.zig").Rule;
@@ -114,8 +113,14 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             // The mode is a compile-time value, read as the program fixes it: written (`.optimized`),
             // through a constant holding it, or by its full name (`std.builtin.FloatMode.optimized`).
             if (try c.comptimeValue(c.file, args[0])) |mode| {
-                if (mode == .tag and std.mem.eql(u8, mode.tag.name, "optimized"))
-                    try c.at(rule, token, "@setFloatMode(.optimized): float results no build checks; only a measured hot loop validated at its boundary");
+                // The mode std's `FloatMode` names, the place the builtin fixes.
+                switch (try Governed.stdTag(c, args[0], mode, "builtin.FloatMode.optimized", true) orelse {
+                    try c.unknownAt(rule, token, .unresolved);
+                    continue;
+                }) {
+                    true => try c.at(rule, token, "@setFloatMode(.optimized): float results no build checks; only a measured hot loop validated at its boundary"),
+                    false => {},
+                }
                 continue;
             }
             // Not fixed where it is written: a `comptime` parameter's is the instantiation's to
@@ -219,11 +224,14 @@ fn lengthless(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     for (tree.nodes.items(.tag), 0..) |tag, raw| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(raw));
-        const operand: Ast.Node.Index, const what: []const u8 = switch (tag) {
-            .add, .sub, .assign_add, .assign_sub, .add_wrap, .sub_wrap => .{ tree.nodeData(node).node_and_node[0], "arithmetic on" },
+        const operand: Ast.Node.Index, const what: []const u8 = if (syntax.arithmetic(tree, node)) |operation| switch (operation.operator) {
+            // A pointer moves by `+` and `-` alone.
+            .add, .sub, .add_wrap, .sub_wrap => .{ operation.left orelse continue, "arithmetic on" },
+            else => continue,
+        } else switch (syntax.formOf(tag)) {
             .array_access => .{ tree.nodeData(node).node_and_node[0], "an index into" },
             // A slice's length is the program's word: `p[0..n]` checks no `n` against the memory.
-            .slice_open, .slice, .slice_sentinel => .{ (tree.fullSlice(node) orelse continue).ast.sliced, "a slice of" },
+            .slice => .{ (tree.fullSlice(node) orelse continue).ast.sliced, "a slice of" },
             else => continue,
         };
         const token = tree.nodeMainToken(node);
@@ -232,9 +240,9 @@ fn lengthless(c: *Context, rule: Rule) Context.Error!void {
         const value = try c.resolveIn(c.file, operand);
         // Lengthless in any build's part is the finding; a part whose type is unknown may be a
         // many-item pointer: no pass.
-        var lengthless_size: ?Typed.Size = if (try slicePointer(c, tree, operand)) .many else null;
+        var lengthless_size: ?Typed.Size = null;
         var unknown: ?binding.Unknown = null;
-        if (lengthless_size == null) for (Typed.valueParts(&value)) |part| switch (part) {
+        for (Typed.valueParts(&value)) |part| switch (part) {
             .pointer => |pointer| if (pointer.size == .many or pointer.size == .c) {
                 lengthless_size = pointer.size;
                 break;
@@ -259,35 +267,16 @@ fn prefetched(c: *Context, tree: *const Ast, node: Ast.Node.Index) bool {
     var at = node;
     var parent = model.parentOf(at) orelse return false;
     while (tree.nodeTag(parent) == .grouped_expression) : (parent = model.parentOf(at) orelse return false) at = parent;
-    if (tree.nodeTag(node) == .array_access) {
-        if (tree.nodeTag(parent) != .address_of) return false;
+    if (syntax.formOf(tree.nodeTag(node)) == .array_access) {
+        if (syntax.formOf(tree.nodeTag(parent)) != .address_of) return false;
         at = parent;
         parent = model.parentOf(at) orelse return false;
         while (tree.nodeTag(parent) == .grouped_expression) : (parent = model.parentOf(at) orelse return false) at = parent;
-    } else switch (tree.nodeTag(node)) {
-        .add, .sub, .add_wrap, .sub_wrap => {},
-        else => return false,
-    }
+    } else if (syntax.arithmetic(tree, node) == null) return false;
     if (!syntax.isBuiltin(tree, parent, "@prefetch")) return false;
     var buffer: [2]Ast.Node.Index = undefined;
     const args = syntax.builtinArgs(tree, parent, &buffer);
     return args.len != 0 and args[0] == at;
-}
-
-/// Whether `node` is a slice's `.ptr`, its many-item pointer (`b.ptr + 1`), past parentheses.
-fn slicePointer(c: *Context, tree: *const Ast, written: Ast.Node.Index) Context.Error!bool {
-    var node = written;
-    while (tree.nodeTag(node) == .grouped_expression) node = tree.nodeData(node).node_and_token[0];
-    if (tree.nodeTag(node) != .field_access) return false;
-    const object, const field = tree.nodeData(node).node_and_token;
-    if (!std.mem.eql(u8, tree.tokenSlice(field), "ptr")) return false;
-    var value = try c.resolveIn(c.file, object);
-    if (value == .pointer and value.pointer.size == .one) value = value.pointer.child.*;
-    if (value == .pointer and value.pointer.size == .slice) return true;
-    // A name whose declaration writes a slice type (`b: []const u8`), where the value is not read.
-    const declared = Written.typeOf(tree, &c.project.at(c.file).model, object) orelse return false;
-    const pointer = tree.fullPtrType(declared) orelse return false;
-    return pointer.size == .slice;
 }
 
 /// std's reinterpretations by name: `mem.bytesAsValue` and `mem.bytesAsSlice`. A reference spelling

@@ -46,7 +46,12 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 fn rewrite(c: *Context, tree: *const Ast, callee: Ast.Node.Index, comparison: Ast.Node.Index, edits: *std.ArrayList(Report.Edit)) Context.Error!bool {
     if (tree.nodeTag(callee) != .field_access) return false;
     const name = tree.nodeData(callee).node_and_token[1];
-    if (!std.mem.eql(u8, tree.tokenSlice(name), "expect")) return false;
+    // The member names std's `expect` itself, not an alias of it: the fix renames what is written.
+    const named = switch (try c.definition(c.file, callee)) {
+        .decl => |decl| decl,
+        else => return false,
+    };
+    if (try Governed.isStd(c, named, "testing.expect") != .yes) return false;
     const lhs, const rhs = tree.nodeData(comparison).node_and_node;
     const left = literal(tree, lhs);
     if (left == literal(tree, rhs)) return false;

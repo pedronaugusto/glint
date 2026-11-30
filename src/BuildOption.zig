@@ -36,16 +36,28 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (written.len <= position) continue;
         var buffer: [2]Ast.Node.Index = undefined;
         const options = tree.fullStructInit(&buffer, Written.ungrouped(tree, written[position])) orelse continue;
+        const literal = Written.ungrouped(tree, written[position]);
         for (options.ast.fields) |field| {
-            const name = tree.tokenSlice(tree.firstToken(field) - 2);
-            if (reads_optimize and std.mem.eql(u8, name, "optimize") and tree.nodeTag(Written.ungrouped(tree, field)) == .enum_literal) {
+            // Each field by the declaration of std's module options it names.
+            const decls = switch (try c.literalDeclarations(c.file, literal, tree.tokenSlice(tree.firstToken(field) - 2))) {
+                .decls => |decls| decls,
+                .unknown => continue,
+            };
+            // A mode fixed at compile time (`.ReleaseFast`, or a `const` holding one) is hard-coded.
+            if (reads_optimize and try isAny(c, decls, "Build.Module.CreateOptions.optimize") and try c.comptimeValue(c.file, field) != null) {
                 try c.at(rule, tree.firstToken(field), "a module built with a hard-coded optimize mode where the script reads -Doptimize (standardOptimizeOption): this module ignores it");
             }
-            if (reads_target and std.mem.eql(u8, name, "target") and syntax.written(tree, Written.ungrouped(tree, field)) and try Governed.stdCall(c, Written.ungrouped(tree, field), "Build.resolveTargetQuery") == .yes) {
+            if (reads_target and try isAny(c, decls, "Build.Module.CreateOptions.target") and syntax.written(tree, Written.ungrouped(tree, field)) and try Governed.stdCall(c, Written.ungrouped(tree, field), "Build.resolveTargetQuery") == .yes) {
                 try c.at(rule, tree.firstToken(field), "a module built for a hard-coded target where the script reads -Dtarget (standardTargetOptions): this module ignores it");
             }
         }
     }
+}
+
+/// Whether any of `decls` is std's declaration at `path`.
+fn isAny(c: *Context, decls: []const @import("binding.zig").Decl, path: []const u8) Context.Error!bool {
+    for (decls) |decl| if (try Governed.isStd(c, decl, path) == .yes) return true;
+    return false;
 }
 
 const breadth = @import("breadth_test.zig");

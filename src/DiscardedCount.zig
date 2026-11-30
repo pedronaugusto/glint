@@ -33,11 +33,9 @@ pub const counted = [_][]const u8{
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
-    for (tree.nodes.items(.tag), 0..) |tag, i| {
-        if (tag != .assign) continue;
+    for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const target, const value = tree.nodeData(node).node_and_node;
-        if (tree.nodeTag(target) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "_")) continue;
+        const value = syntax.discarded(tree, node) orelse continue;
         var call = Written.ungrouped(tree, value);
         if (tree.nodeTag(call) == .@"try") call = Written.ungrouped(tree, tree.nodeData(call).node);
         if (!syntax.written(tree, call)) continue;
