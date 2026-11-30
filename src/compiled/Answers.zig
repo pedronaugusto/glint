@@ -194,7 +194,27 @@ fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, 
     for (source.model.scopes, 0..) |s, i| {
         if (s.kind == .container and s.node == at) return .{ .instance = .{ .file = file, .scope = @fromBackingInt(@intCast(i)), .compiled = c, .entry = stripped } }; // safe: scopes are counted in u32
     }
-    return null;
+    // A name the source binds to a declaration of a container (a function's own `const Major =
+    // enum { ... }`, which Zig names `File.function.Major` with a file and no line).
+    switch (tree.nodeTag(at)) {
+        .identifier, .field_access => {},
+        else => return null,
+    }
+    const bound = binding.definition(gpa, project, file, at) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidIdentifier => return null,
+    };
+    const decl = switch (bound) {
+        .decl => |decl| decl,
+        .none, .unknown, .typed => return null,
+    };
+    const held = binding.declared(gpa, project, decl) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidIdentifier => return null,
+    };
+    if (held != .namespace) return null;
+    if (project.at(held.namespace.file).model.scopes[@backingInt(held.namespace.scope)].kind != .container) return null;
+    return .{ .instance = .{ .file = held.namespace.file, .scope = held.namespace.scope, .compiled = c, .entry = stripped } };
 }
 
 /// The type expression the source writes for `scope`'s declaration `name` as `of` reads it: a

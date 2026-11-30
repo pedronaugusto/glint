@@ -21,7 +21,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - The reader types more sites from the compiled roots, each once counted untyped. Five forms are covered:
   - A literal's call (`.init(a)`) by the type of the place its value is written to, where the place is any of: a declaration, an assignment's target, a function's result, the parameter of the one function a call passes it to, or a struct literal's field. The value may reach the place through an `if` or `switch` branch, the fallback of `orelse` or `catch`, `try` or parentheses, and is looked up through an optional or error union around the type.
-  - A container written in place as a field's, a parameter's, a variable's or a result's type (`kind: enum { ... }`, `Error!union(enum) { ... }`, `[16]struct { ... }`), which the compilation names with no line: its members read from the compilation's entry for it.
+  - A container written in place as a field's, a parameter's, a variable's or a result's type (`kind: enum { ... }`, `Error!union(enum) { ... }`, `[16]struct { ... }`), which the compilation names with no line: its members read from the compilation's entry for it. So too a name the source binds to such a container's declaration (a function's own `const Major = enum { ... }`, written as `m: Major`).
   - A slice expression (`x[a..b]`): a slice of `x`'s elements, or a pointer to an array of them where both bounds are fixed at compile time (or no end on an array).
   - A capture the compiler emits no local for, by its operand:
     - `catch |err|`'s and `else |err|`'s error, of the error set the called function's result holds;
