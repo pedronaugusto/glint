@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-30
+
 ### Changed
 
 - Pins aegis 0.5.0 and ensign c2c13f5, on aegis 0.5.0. Development on shakedown b99b768.
