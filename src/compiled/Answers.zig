@@ -152,8 +152,9 @@ pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: [
 /// The type `ty` read through the type expression `node` the source writes for it, where
 /// `typeOf` places none: a container written in place (`kind: enum { a, b }`, a result's
 /// `Error!union(enum) { ... }`), which Zig names (`Holder__enum_N`) with a file and no line, is
-/// the container written at `node`, through an optional and an error union written around it
-/// (an inferred error set writes none). Null where `node` writes no such container.
+/// the container written at `node` with the compilation's entry, through an optional, an error
+/// union (an inferred error set writes none) and an array written around it. Null where `node`
+/// writes no such container.
 fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, file: Project.FileId, node: Ast.Node.Index, depth: u8) error{OutOfMemory}!?Type {
     if (depth > 16) return null;
     if (try typeOf(gpa, project, c, ty, depth)) |t| return t;
@@ -164,6 +165,13 @@ fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, 
     const e = c.dwarf.entries.slice();
     switch (e.items(.kind)[stripped]) {
         .structure, .@"union", .enumeration => {},
+        // `[N]T`: its element read through the element type written.
+        .array => {
+            const array = tree.fullArrayType(at) orelse return null;
+            const element = c.entry(e.items(.type)[stripped]) orelse return null;
+            const t = (try written(gpa, project, c, element, file, array.ast.elem_type, depth + 1)) orelse return null;
+            return .{ .array = try boxed(gpa, t) };
+        },
         else => return null,
     }
     const name = e.items(.name)[stripped];
@@ -181,8 +189,10 @@ fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, 
         return .{ .error_union = try boxed(gpa, t) };
     }
     if (c.placeOf(stripped) != null) return null;
+    // The written container, with the compilation's entry for it (`Type.instance`): placed
+    // nowhere, its members are read from that entry.
     for (source.model.scopes, 0..) |s, i| {
-        if (s.kind == .container and s.node == at) return .{ .container = .{ .file = file, .scope = @fromBackingInt(@intCast(i)) } }; // safe: scopes are counted in u32
+        if (s.kind == .container and s.node == at) return .{ .instance = .{ .file = file, .scope = @fromBackingInt(@intCast(i)), .compiled = c, .entry = stripped } }; // safe: scopes are counted in u32
     }
     return null;
 }

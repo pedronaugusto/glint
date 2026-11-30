@@ -174,6 +174,22 @@ fn elementOf(holder: Value) Value {
     };
 }
 
+/// `x[a..b]`: a slice of `x`'s elements, or a pointer to an array of them where Zig knows its
+/// length at compile time (both bounds fixed then, or no end on an array).
+fn sliceOf(self: *Typed, file: Project.FileId, at: Ast.Node.Index, depth: usize) Error!Value {
+    const tree = &self.project.at(file).file.tree;
+    const full = tree.fullSlice(at).?; // unreachable: the caller's tag is a slice's
+    const holder = try self.resolveAt(file, full.ast.sliced, depth);
+    const element = elementOf(holder);
+    if (element == .unknown) return element;
+    const fixed_start = (try self.comptimeValueAt(file, full.ast.start, depth)) != null;
+    const sized = holder == .array or (holder == .pointer and holder.pointer.size == .one);
+    const fixed_end = if (full.ast.end.unwrap()) |end| (try self.comptimeValueAt(file, end, depth)) != null else sized;
+    const child = try self.boxed(element);
+    if (fixed_start and fixed_end) return .{ .pointer = .{ .child = try self.boxed(.{ .array = child }), .size = .one } };
+    return .{ .pointer = .{ .child = child, .size = .slice } };
+}
+
 /// The payload of `wrapped`, an optional or an error union as `kind` says.
 fn payloadOf(wrapped: Value, comptime kind: std.meta.Tag(Value)) Value {
     if (wrapped == .unknown) return wrapped;
@@ -236,6 +252,7 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             const holder = try self.resolveAt(file, tree.nodeData(at).node_and_node[0], depth + 1);
             return elementOf(holder);
         },
+        .slice_open, .slice, .slice_sentinel => return self.sliceOf(file, at, depth + 1),
         // `x.?` and `x orelse y` are `x`'s payload (`y` coerces to it or leaves); `try x` and
         // `x catch y` are its error union's.
         .unwrap_optional => return payloadOf(try self.resolveAt(file, tree.nodeData(at).node_and_token[0], depth + 1), .optional),
