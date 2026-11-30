@@ -267,7 +267,10 @@ pub fn instance(c: *const Compiled, container: u32) bool {
 /// Whether `name` is one Zig gives a file's own structure: a module-qualified path, never an
 /// instance's arguments or a function's anonymous structure.
 fn fileStructName(name: []const u8) bool {
-    return name.len != 0 and std.mem.findScalar(u8, name, '(') == null and std.mem.find(u8, name, "__struct_") == null;
+    if (name.len == 0 or std.mem.findScalar(u8, name, '(') != null) return false;
+    // A container written in place: `X__struct_N`, `X__enum_N`, `X__union_N`, `X__opaque_N`.
+    for ([_][]const u8{ "__struct_", "__enum_", "__union_", "__opaque_" }) |mark| if (std.mem.find(u8, name, mark) != null) return false;
+    return true;
 }
 
 fn build(c: *Compiled) error{OutOfMemory}!void {
@@ -303,10 +306,11 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
         switch (kinds[i]) {
             .structure, .@"union", .enumeration => {
                 // A file's structure names its file and no line, under a dotted path: a type
-                // function's instance (`Keyed(.x)`) and a function's anonymous structure
-                // (`initialGroups__struct_4146`) name their file and no line too. A module's root
-                // is the one the module's entry encloses under the module's name.
-                if (e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and files[i] != none and fileStructName(names[i])) {
+                // function's instance (`Keyed(.x)`) and a container written in place
+                // (`initialGroups__struct_4146`, `Io.File.Permissions__enum_0`) name their file
+                // and no line too. A file is a structure, never an enum or a union. A module's
+                // root is the one the module's entry encloses under the module's name.
+                if (kinds[i] == .structure and e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and files[i] != none and fileStructName(names[i])) {
                     _ = try c.file_structs.getOrPutValue(gpa, files[i], i);
                     const p = parents[i];
                     if (p != none and kinds[p] == .module and std.mem.eql(u8, names[p], names[i])) _ = try c.module_roots.getOrPutValue(gpa, names[i], i);
