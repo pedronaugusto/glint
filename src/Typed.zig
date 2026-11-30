@@ -432,7 +432,17 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
         .variable => {
             const tree = &source.file.tree;
             const variable = tree.fullVarDecl(record.node) orelse return .{ .unknown = .invalid_front_end };
+            const in_function = switch (model.scopes[@backingInt(record.scope)].kind) {
+                .file, .container => false,
+                else => true,
+            };
             if (tree.tokenTag(variable.ast.mut_token) == .keyword_const) {
+                // A function's `const` the compilation holds as a local: the type it gives it.
+                // One it holds none for is an alias, a type or a value fixed at compile time.
+                if (in_function) {
+                    const compiled = try self.local(decl);
+                    if (compiled != .unknown) return compiled;
+                }
                 // An alias (`const assert = std.debug.assert;`): what its chain ends at.
                 switch (try binding.origin(self.gpa, self.project, decl)) {
                     .decl => |end| if (!std.meta.eql(end, decl)) return self.declarationAt(end, depth + 1),

@@ -22,6 +22,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - The reader types more sites from the compiled roots, each once counted untyped. Five forms are covered:
   - A literal's call (`.init(a)`) by the type of the place its value is written to, where the place is any of: a declaration, an assignment's target, a function's result, the parameter of the one function a call passes it to, or a struct literal's field. The value may reach the place through an `if` or `switch` branch, the fallback of `orelse` or `catch`, `try` or parentheses, and is looked up through an optional or error union around the type.
   - A container written in place as a field's, a parameter's, a variable's or a result's type (`kind: enum { ... }`, `Error!union(enum) { ... }`, `[16]struct { ... }`), which the compilation names with no line: its members read from the compilation's entry for it. So too a name the source binds to such a container's declaration (a function's own `const Major = enum { ... }`, written as `m: Major`).
+  - A function's `const` by the type the compilation gives its local, before its value is read (`const n = if (c) f() else 0;` is the `usize` the compiler holds); one it holds none for (an alias, a type) reads as before.
   - A slice expression (`x[a..b]`): a slice of `x`'s elements, or a pointer to an array of them where both bounds are fixed at compile time (or no end on an array).
   - A capture the compiler emits no local for, by its operand:
     - `catch |err|`'s and `else |err|`'s error, of the error set the called function's result holds;
@@ -39,7 +40,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Fixed
 
-- P014 reports a standard stream a function of the program returns as a literal's call (`fn out() std.Io.File { return .stdout(); }`, then `out().writer(...)`): the literal's callee now resolves by the function's result type, where it was unknown and the site silent. A009's, A001's and P007's cases read the same way: two holes counted are now reported, six twins counted are now clean (P007's `s[5..6][0]` through a slice is a pointer to an array, its index checked).
+- P014 reports a standard stream a function of the program returns as a literal's call (`fn out() std.Io.File { return .stdout(); }`, then `out().writer(...)`): the literal's callee now resolves by the function's result type, where it was unknown and the site silent. A009's, A001's and P007's cases read the same way: two holes counted are now reported, seven twins counted are now clean (P007's `s[5..6][0]` through a slice is a pointer to an array, its index checked; its sum of a `const` chosen by an `if` is a number's).
 - P012 reads a `@panic` message written as string literals joined by `++` as the one text the compiler makes of them: `@panic("TO" ++ "DO")` was not reported.
 
 ## [0.8.0] - 2026-11-25
