@@ -387,7 +387,8 @@ fn builtSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const 
     if (c.inTest(builtin_token)) return;
     var params_buffer: [2]Ast.Node.Index = undefined;
     const params = tree.builtinCallParams(&params_buffer, node) orelse return;
-    const elements = writtenTypes(tree, if (types_at < params.len) params[types_at] else null);
+    var elements_buffer: [2]Ast.Node.Index = undefined;
+    const elements = writtenTypes(tree, &elements_buffer, if (types_at < params.len) params[types_at] else null);
     const decl = builtDeclaration(tree, model, node);
     for (indexes, stops) |index, answers| {
         const entry = all[index];
@@ -421,14 +422,14 @@ fn builtSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const 
 }
 
 /// A field-types argument as written: its elements in place (`&.{ A, B }`, `&[_]type{ A, B }`),
-/// the one type every field takes (`&@splat(T)`), or none written in place.
+/// the one type every field takes (`&@splat(T)`), or none written in place. A short literal's
+/// elements are held in `buffer`, which the caller keeps while it reads them.
 const Written = union(enum) { each: []const Ast.Node.Index, all: Ast.Node.Index, none };
-fn writtenTypes(tree: *const Ast, argument: ?Ast.Node.Index) Written {
+fn writtenTypes(tree: *const Ast, buffer: *[2]Ast.Node.Index, argument: ?Ast.Node.Index) Written {
     const at = syntax.ungrouped(tree, argument orelse return .none);
     if (tree.nodeTag(at) != .address_of) return .none;
     const operand = syntax.ungrouped(tree, tree.nodeData(at).node);
-    var buffer: [2]Ast.Node.Index = undefined;
-    if (tree.fullArrayInit(&buffer, operand)) |literal| return .{ .each = literal.ast.elements };
+    if (tree.fullArrayInit(buffer, operand)) |literal| return .{ .each = literal.ast.elements };
     var params_buffer: [2]Ast.Node.Index = undefined;
     const params = tree.builtinCallParams(&params_buffer, operand) orelse return .none;
     if (params.len != 1 or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(operand)), "@splat")) return .none;
