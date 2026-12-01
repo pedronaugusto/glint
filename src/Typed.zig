@@ -1679,7 +1679,27 @@ pub const calls = struct {
         switch (try binding.definition(typed.gpa, typed.project, file, callee_node)) {
             .decl => |decl| return .{ .receiver = .none, .callee = try calleeOf(typed, decl) },
             .none => return .{ .receiver = .none, .callee = .{ .any = .unresolved } },
-            .unknown => |why| return .{ .receiver = .{ .unknown = why }, .callee = .{ .any = why } },
+            // `std.posix.system.fcntl`: one function in each build's part, a choice of them.
+            .unknown => |why| {
+                if (why == .unsupported) if (try binding.choiceMembers(typed.gpa, typed.project, file, callee_node)) |each| {
+                    var functions: std.ArrayList(Decl) = .empty;
+                    for (each) |decl| switch (try calleeOf(typed, decl)) {
+                        .function => |function| {
+                            for (functions.items) |seen| {
+                                if (std.meta.eql(seen, function)) break;
+                            } else try functions.append(typed.gpa, function);
+                        },
+                        .choice => unreachable, // unreachable: calleeOf names one function or none
+                        .any => |other| return .{ .receiver = .none, .callee = .{ .any = other } },
+                    };
+                    return .{ .receiver = .none, .callee = switch (functions.items.len) {
+                        0 => .{ .any = .unresolved },
+                        1 => .{ .function = functions.items[0] },
+                        else => .{ .choice = functions.items },
+                    } };
+                };
+                return .{ .receiver = .{ .unknown = why }, .callee = .{ .any = why } };
+            },
             .typed => {},
         }
         // `x.f`: a method of `x`'s compiled type, or a function value its field holds.

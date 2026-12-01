@@ -160,6 +160,32 @@ fn definitionAt(gpa: std.mem.Allocator, project: *const Project, file: Project.F
     }
 }
 
+/// The declarations a member access through a per-build choice names, one per part that
+/// declares it (`std.posix.system.fcntl`: libc's in one build, Linux's in another), each once;
+/// null where `node` is no member access of a choice, or a part is not read.
+pub fn choiceMembers(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index) Error!?[]const Decl {
+    const tree = &project.at(file).file.tree;
+    if (tree.nodeTag(node) != .field_access) return null;
+    const data = tree.nodeData(node).node_and_token;
+    const parts = switch (try holder(gpa, project, file, data[0])) {
+        .choice => |parts| parts,
+        else => return null,
+    };
+    const name = try memberName(gpa, tree.tokenSlice(data[1]));
+    var found: std.ArrayList(Decl) = .empty;
+    for (parts) |part| switch (part) {
+        .namespace => |of| if (member(project, of, name)) |decl| {
+            for (found.items) |seen| {
+                if (std.meta.eql(seen, decl)) break;
+            } else try found.append(gpa, decl);
+        },
+        .none => {},
+        .typed, .unknown => return null,
+        .choice => unreachable, // unreachable: a choice's parts are never choices (`choiceOf`)
+    };
+    return found.items;
+}
+
 /// The declaration every part of a choice that declares `name` names; unknown where they differ
 /// or a part is not read, none where no part declares it.
 fn memberOfChoice(project: *const Project, parts: []const Holder, name: []const u8) Bound {
@@ -516,5 +542,9 @@ test "binding: a type function's returned container and a per-target choice's me
     const boxed: Decl = .{ .file = root, .index = source.model.scopes[@backingInt(source.model.root())].names.get("Boxed").? };
     try testing.expectEqual(made[0].namespace, (try returned(a, &project, boxed))[0].namespace);
     try testing.expectEqual(Unknown.unsupported, (try definition(a, &project, root, initNode(&project, root, "sync"))).unknown);
+    // The member each build's part names, as a choice of them.
+    const each = (try choiceMembers(a, &project, root, initNode(&project, root, "sync"))).?;
+    try testing.expectEqual(2, each.len);
+    try testing.expect(!std.meta.eql(each[0], each[1]));
     try testing.expectEqualStrings("sync", nameOf(&project, (try definition(a, &project, root, initNode(&project, root, "one"))).decl));
 }
