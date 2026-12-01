@@ -5,6 +5,7 @@
 //! infers no type: a type is the compiler's or unknown, and a declaration no compiled root
 //! holds is not reached. Files are named relative to the package's root, as glint names its
 //! inputs; a file outside it keeps its absolute path.
+const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 pub const Dwarf = @import("compiled/zig-0.17/Dwarf.zig");
@@ -55,7 +56,7 @@ pub const Names = std.array_hash_map.String(std.ArrayList(u32));
 /// Indexes `dwarf`, which it then owns. `root` is the package's directory, absolute: a file
 /// under it is named relative to it.
 pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfMemory}!Compiled {
-    const resolved_root = std.fs.path.resolveAllocPosix(gpa, &.{root}) catch |err| {
+    const resolved_root = canonical(gpa, root) catch |err| {
         var owned = dwarf;
         owned.deinit(gpa);
         return err;
@@ -118,9 +119,9 @@ fn freeNames(gpa: std.mem.Allocator, names: *Names) void {
 /// or absolute, resolved and named relative to the root where it is under it.
 pub fn fileId(c: *const Compiled, path: []const u8) error{OutOfMemory}!?u32 {
     if (c.paths.getIndex(path)) |index| return @intCast(index); // safe: paths are counted in u32, as `files` holds them
-    if (!std.fs.path.isAbsolutePosix(path)) return null;
-    const resolved = try std.fs.path.resolveAllocPosix(c.gpa, &.{path});
+    const resolved = try canonical(c.gpa, path);
     defer c.gpa.free(resolved);
+    if (!std.fs.path.isAbsolute(path)) return if (c.paths.getIndex(resolved)) |index| @intCast(index) else null; // safe: as above
     const index = c.paths.getIndex(relative(c.root, resolved)) orelse return null;
     return @intCast(index); // safe: as above
 }
@@ -291,7 +292,7 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
             got.value_ptr.* = none;
             if (c.dwarf.path(unit, file)) |p| {
                 // A module's path may climb (`.zig-cache/bay/../../src`): named as resolved.
-                const resolved = try std.fs.path.resolveAllocPosix(gpa, &.{p});
+                const resolved = try canonical(gpa, p);
                 defer gpa.free(resolved);
                 got.value_ptr.* = try c.intern(relative(c.root, resolved));
             }
@@ -429,6 +430,15 @@ fn intern(c: *Compiled, path: []const u8) error{OutOfMemory}!u32 {
     errdefer c.gpa.free(owned);
     try c.paths.put(c.gpa, owned, {});
     return aegis.int.narrow(u32, c.paths.count() - 1) orelse error.OutOfMemory;
+}
+
+/// `path` resolved as the host resolves it, named with `/` on every host: on Windows the
+/// compilation's files, the root and glint's inputs come as `D:\a\src\x.zig`, and a file is one
+/// name whichever spelling reached it.
+fn canonical(gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
+    const resolved = try std.fs.path.resolveAlloc(gpa, &.{path});
+    if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, resolved, '\\', '/');
+    return resolved;
 }
 
 /// `path` relative to `root` where it is under it; itself otherwise.
