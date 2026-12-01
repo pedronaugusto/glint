@@ -38,6 +38,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A value one build's choice gives (a per-target `switch` or `if` of types) is read part by part: an element, a dereference, a capture's payload, a sum and a slice of a choice are the choice of each part's; Z006's and P007's readers, A001's governed holders and P009's held local read each part, and P009 reports a local held in its own memory in every build.
 
 - A suppression over a site its rule counts and does not decide (outside the rule's language, or code no compiled root holds) is met, not stale: its reason stands for the run that decides the site, and that run reports the suppression stale where the site resolves clean.
+- So too a suppression over a hygiene rule's site the rule cannot decide (what it reads there does not resolve: an aegis `.exits` rule's call whose callee does not, or a narrowing cast whose widths the run does not read): the site stays silent and uncounted, as hygiene is, but the suppression met it, and is stale only where a run decides the site clean. A project rule says so with `RuleContext.undecidedAt` (`RuleContext.Sink.undecided`, whose default judges nothing).
 
 ### Added
 

@@ -257,7 +257,10 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
 /// A rule that reads `.exits`: an exit's result given to arithmetic, a comparison or a narrowing
 /// cast, straight or through a const local it initializes (and the const locals that alias it), at
 /// each use of the local that is one. A var takes the value out of this reading, as a call's
-/// argument does: what it is given to is no longer this function's expression.
+/// argument does: what it is given to is no longer this function's expression. A call whose
+/// callee does not resolve, or may be an exit or another function, in that same shape is a site
+/// the rule cannot decide: silent, as hygiene is, but met by a suppression of the rule on its
+/// line (`Context.undecidedAt`).
 pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     const declared = definition.declared orelse return;
     const all = try entries(c, declared.package);
@@ -273,13 +276,23 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
         const token = tree.nodeMainToken(node);
         if (c.inTest(token)) continue;
         const call = (try c.callAt(c.file, node)) orelse continue;
-        const callee = switch (call.callee) {
-            .function => |function| function,
-            .choice, .any => continue,
+        // The exit's entry where the callee is one; null where the rule cannot decide whether it
+        // is (no callee resolves, or the choice holds an exit and another function).
+        const entry: ?Entry = switch (call.callee) {
+            .function => |function| ofExit(all, function) orelse continue,
+            .choice => |each| undecided: {
+                var exit: ?Entry = null;
+                var other = false;
+                for (each) |function| {
+                    if (ofExit(all, function)) |found| exit = found else other = true;
+                }
+                const found = exit orelse continue;
+                break :undecided if (other) null else found;
+            },
+            .any => null,
         };
-        const entry = ofExit(all, callee) orelse continue;
-        if (try bareUse(c, tree, model, node)) |shape| {
-            try reportBare(c, definition, entry, token, shape);
+        if (try bareUse(c, tree, model, node)) |use| {
+            try bare(c, definition, entry, token, use);
             continue;
         }
         // The const local the result initializes, then each const local that aliases one.
@@ -294,8 +307,8 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
             for (model.references) |reference| {
                 const declaration = reference.declaration orelse continue;
                 if (declaration != held[next]) continue;
-                if (try bareUse(c, tree, model, reference.node)) |shape| {
-                    try reportBare(c, definition, entry, reference.token, shape);
+                if (try bareUse(c, tree, model, reference.node)) |use| {
+                    try bare(c, definition, entry, reference.token, use);
                 } else if (constLocal(tree, model, reference.node)) |alias| {
                     if (count < held.len and std.mem.findScalar(Model.Declaration.Id, held[0..count], alias) == null) {
                         held[count] = alias;
@@ -307,30 +320,45 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     }
 }
 
+/// An exit's bare value given to `use` at `token`: a finding where the call is `entry`'s exit
+/// and the use loses its checks, a site the rule cannot decide where either is unknown.
+fn bare(c: *Context, definition: Rule.Definition, entry: ?Entry, token: Ast.TokenIndex, use: Use) Context.Error!void {
+    const exit = entry orelse return c.undecidedAt(definition.id, token);
+    switch (use) {
+        .loses => |shape| try reportBare(c, definition, exit, token, shape),
+        .undecided => try c.undecidedAt(definition.id, token),
+    }
+}
+
+/// What a bare value is given to: a use that loses its checks (`loses`, its shape), or a cast
+/// whose widths the run does not read (`undecided`).
+const Use = union(enum) { loses: []const u8, undecided };
+
 fn reportBare(c: *Context, definition: Rule.Definition, entry: Entry, token: Ast.TokenIndex, shape: []const u8) Context.Error!void {
     try c.at(definition.id, token, try c.allocator.print("{s}'s bare value given to {s} loses its checks: use the type's own operation", .{ typeName(c, entry), shape }));
 }
 
 /// What `value`, an exit's bare result, is given to past parentheses, where that loses its checks:
-/// checked arithmetic, a comparison or a narrowing cast; null for anything else.
-fn bareUse(c: *Context, tree: *const Ast, model: *const Model, value: Ast.Node.Index) Context.Error!?[]const u8 {
+/// checked arithmetic, a comparison or a narrowing cast; undecided for a cast either of whose
+/// widths the run does not read; null for anything else.
+fn bareUse(c: *Context, tree: *const Ast, model: *const Model, value: Ast.Node.Index) Context.Error!?Use {
     var parent = model.parentOf(value) orelse return null;
     while (tree.nodeTag(parent) == .grouped_expression) parent = model.parentOf(parent) orelse return null;
     // The arithmetic Zig checks. Bits, shifts and wrapping or saturating arithmetic check
     // nothing to lose, and a type has no operation of its own for them (a parity bit, a wheel's
     // slot of a raw instant).
-    if (syntax.arithmetic(tree, parent)) |operation| return if (syntax.checked(operation.operator)) "arithmetic" else null;
+    if (syntax.arithmetic(tree, parent)) |operation| return if (syntax.checked(operation.operator)) .{ .loses = "arithmetic" } else null;
     return switch (syntax.formOf(tree.nodeTag(parent))) {
-        .comparison => "a comparison",
+        .comparison => .{ .loses = "a comparison" },
         else => {
             const builtin = syntax.builtinName(tree, parent) orelse return null;
             if (!std.mem.eql(u8, builtin, "@intCast") and !std.mem.eql(u8, builtin, "@truncate")) return null;
             // Only a cast into a type that cannot hold every value of the exit's: a widening
             // loses nothing, and a width either side's build decides is not read (hygiene).
-            const from = intType(try c.resolveIn(c.file, value)) orelse return null;
-            const into = intType(try c.castType(c.file, parent)) orelse return null;
+            const from = intType(try c.resolveIn(c.file, value)) orelse return .undecided;
+            const into = intType(try c.castType(c.file, parent)) orelse return .undecided;
             if (holdsAll(into, from)) return null;
-            return "a narrowing cast";
+            return .{ .loses = "a narrowing cast" };
         },
     };
 }

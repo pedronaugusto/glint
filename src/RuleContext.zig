@@ -66,6 +66,11 @@ pub const Sink = struct {
     /// (`binding.Unknown.not_reached`): counted per rule apart from `outside`, never a finding.
     /// A sink that counts nothing drops it.
     not_reached: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
+    /// A site of a hygiene rule at the offset that the rule cannot decide (what it reads there
+    /// does not resolve): no finding and no count, but a suppression of the rule on its line
+    /// met a site and is not stale, its staleness judged only where a run decides the site. A
+    /// sink that judges no suppression drops it.
+    undecided: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
 
     fn suppressesNothing(_: *Sink, _: rules.Rule, _: u32) bool {
         return false;
@@ -415,6 +420,13 @@ pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, wh
             try self.refuse(try self.allocator.print("{d}:{d}: {s} cannot read `{s}`: glint does not resolve what it reads there ({t}), so it can neither report nor pass the site", .{ location.line + 1, location.column + 1, named, tree.tokenSlice(token), why }));
         },
     }
+}
+/// A site of a hygiene rule at `token` that the rule cannot decide: silent, as hygiene is where
+/// it does not know, but a suppression of the rule on its line met it (`Sink.undecided`).
+pub fn undecidedAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex) Error!void {
+    const tree = try self.project.syntax(try self.source());
+    if (token >= tree.tokens.len) return error.InvalidHandle;
+    return self.sink.undecided(self.sink, rule, tree.tokenStart(token));
 }
 /// Whether a token is test code: inside a `test` block, or in an input the caller classifies as a
 /// test or the configuration's `test_inputs` names, whoever runs glint. Nothing else is: a file
