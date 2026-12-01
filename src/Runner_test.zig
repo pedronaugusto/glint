@@ -1181,3 +1181,32 @@ test "P007 reads nothing in a branch an @hasDecl guard keeps from every build, a
         \\
     , 0);
 }
+
+test "P007 counts arithmetic on a value through a member of a build's choice of namespaces, and the run is complete" {
+    // shuttle's x86_64.zig: `const rc = linux.syscall3(...); rc + usable`, `syscall3` a member of
+    // the per-architecture choice std's linux.zig makes; its type is the compilation's.
+    try check(.P007,
+        \\const builtin = @import("builtin");
+        \\const A = struct {
+        \\    pub fn call() usize {
+        \\        return 1;
+        \\    }
+        \\};
+        \\const B = struct {
+        \\    pub fn call() usize {
+        \\        return 2;
+        \\    }
+        \\};
+        \\const impl = if (builtin.cpu.arch == .x86_64) impl: {
+        \\    break :impl A;
+        \\} else impl: {
+        \\    break :impl B;
+        \\};
+        \\pub const call = impl.call;
+        \\pub fn f(n: usize) usize {
+        \\    const rc = call();
+        \\    return rc + n;
+        \\}
+        \\
+    , 0);
+}

@@ -509,8 +509,10 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
                     // A member of a choice its parts name differently: the value's.
                     .unknown => |why| {
                         const init = variable.ast.init_node.unwrap() orelse return .{ .unknown = why };
-                        if (why != .unsupported or tree.nodeTag(syntax.ungrouped(tree, init)) != .field_access) return .{ .unknown = why };
-                        return self.resolveAt(decl.file, init, depth + 1);
+                        if (why != .unsupported) return .{ .unknown = why };
+                        if (tree.nodeTag(syntax.ungrouped(tree, init)) == .field_access) return self.resolveAt(decl.file, init, depth + 1);
+                        // A value through what the binder does not read (`linux.syscall3(...)`, a
+                        // member of a build's choice): its type is the compilation's, below.
                     },
                     .none => if (variable.ast.init_node.unwrap()) |init| {
                         const at = syntax.ungrouped(tree, init);

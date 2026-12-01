@@ -308,6 +308,18 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
             for (full.ast.cases) |case| try parts.append(gpa, tree.fullSwitchCase(case).?.ast.target_expr);
             return choiceOf(gpa, project, file, parts.items, depth);
         },
+        // `impl: { break :impl @import("aes/soft.zig"); }`: a block whose one statement breaks
+        // out of it with a value holds that value.
+        .block_two, .block_two_semicolon, .block, .block_semicolon => {
+            var buffer: [2]Ast.Node.Index = undefined;
+            const statements = tree.blockStatements(&buffer, node) orelse return .typed;
+            if (statements.len != 1 or tree.nodeTag(statements[0]) != .@"break") return .typed;
+            const label, const value = tree.nodeData(statements[0]).opt_token_and_opt_node;
+            const broke = label.unwrap() orelse return .typed;
+            const lbrace = tree.nodeMainToken(node);
+            if (lbrace < 2 or tree.tokenTag(lbrace - 1) != .colon or !std.mem.eql(u8, tree.tokenSlice(lbrace - 2), tree.tokenSlice(broke))) return .typed;
+            return holderAt(gpa, project, file, value.unwrap() orelse return .typed, depth + 1);
+        },
         .@"if", .if_simple => {
             const full = tree.fullIf(node).?;
             const otherwise = full.ast.else_expr.unwrap() orelse return .typed;
@@ -585,4 +597,21 @@ test "binding: a type function's returned container and a per-target choice's me
     try testing.expectEqual(2, each.len);
     try testing.expect(!std.meta.eql(each[0], each[1]));
     try testing.expectEqualStrings("sync", nameOf(&project, (try definition(a, &project, root, initNode(&project, root, "one"))).decl));
+}
+
+test "a labeled block that only breaks out with a namespace holds it, a part of a build's choice" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // std's crypto/aes.zig: `const impl = if (...) impl: { break :impl @import(...); } else ...`.
+    var project = try Project.init(testing.allocator, &.{
+        .{ .name = "root.zig", .bytes = "const A = struct { pub fn f() void {} };\nconst B = struct { pub fn f() void {} };\nconst flag = true;\nconst impl = if (flag) impl: {\n    break :impl A;\n} else impl: {\n    break :impl B;\n};\nconst f = impl.f;\nconst other = if (flag) blk: {\n    const t = A;\n    break :blk t;\n} else B;\n" },
+    }, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    const names = project.at(root).model.scopes[@backingInt(project.at(root).model.root())].names;
+    try testing.expectEqual(2, (try originChoices(a, &project, .{ .file = root, .index = names.get("f").? })).decls.len);
+    // A block with more than its break is not read as a holder.
+    const other = try declared(a, &project, .{ .file = root, .index = names.get("other").? });
+    try testing.expect(other.choice[0] == .typed);
 }
