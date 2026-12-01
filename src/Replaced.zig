@@ -307,25 +307,44 @@ fn builtinSites(c: *Context, definition: Rule.Definition, all: []const Entry, in
 
 /// Each struct field whose type is an entry's target held by value (`.held = .field`): the
 /// type itself, or an optional, an array or an error union of it, each holding one or more by
-/// value, never a pointer, slice or optional pointer to it. Every field written in the file is
-/// read, a tuple's too (`struct { std.Io.File, u8 }`), which has no name and so no declaration:
-/// its site is its type's first token.
+/// value, never a pointer, slice or optional pointer to it; or a container no selected file
+/// declares (std's `EnumArray(E, File)`, another package's) whose compiled members hold it so,
+/// read through such containers alone, never into the entry's answers. Every field written in
+/// the file is read, a tuple's too (`struct { std.Io.File, u8 }`), which has no name and so no
+/// declaration: its site is its type's first token. A type a declaration builds with `@Struct`,
+/// `@Union` or `@Tuple` has no field written: its compiled members are read the same way, each
+/// at the element of a field-types argument written in place (`&.{ ... }`, `&[_]type{ ... }`,
+/// `&@splat(T)`), else at the builtin; one no compiled root emits is counted.
 fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const Entry, indexes: []const usize) Context.Error!void {
     if (indexes.len == 0) return;
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
+    var stops: std.ArrayList([]const Typed.Container) = .empty;
+    for (indexes) |index| try stops.append(c.allocator, try answerContainers(c, all[index]));
     for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (builtType(tree, node)) |types_at| {
+            try builtSites(c, definition, ban, all, indexes, stops.items, node, types_at);
+            continue;
+        }
         // An enum's tag (`ltr`) and a union's untyped one (`none`) write no type; a tuple's
         // field writes no name, its main token its type.
         const field = model.containerField(tree, node) orelse continue;
         const written = field.ast.type_expr.unwrap() orelse continue;
         const token = if (field.ast.tuple_like) tree.firstToken(written) else field.ast.main_token;
         const value = try c.resolveIn(c.file, written);
-        for (indexes) |index| {
+        var compiled: ?Typed.Value = null;
+        for (indexes, stops.items) |index, answers| {
             const entry = all[index];
             for (entry.replacement.declarations()) |target| {
-                const held = try heldBy(c, value, target);
+                var held = try heldBy(c, value, target, answers);
+                // A type the source does not read whole (`?std.Io.File`, a type function's
+                // instance, `std.EnumArray(E, File)`) is the compilation's type of the field.
+                if (held == .unknown and !field.ast.tuple_like) {
+                    if (compiled == null) compiled = if (fieldDeclaration(c.file, model, node)) |decl| try c.declaration(decl) else .{ .unknown = held.unknown };
+                    const again = try heldBy(c, compiled.?, target, answers);
+                    if (again != .unknown) held = again;
+                }
                 if (held == .no or c.inTest(token) or !try applies(c, entry, node)) continue;
                 // Under a ban, a field whose type is unknown is no pass (`Context.unknownAt`).
                 if (held == .unknown) {
@@ -338,35 +357,151 @@ fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const E
     }
 }
 
+/// The declaration of the named field at `node` of `file`.
+fn fieldDeclaration(file: Project.FileId, model: *const Model, node: Ast.Node.Index) ?binding.Decl {
+    for (model.declarations, 0..) |record, i| {
+        if (record.kind == .field and record.node == node) return .{ .file = file, .index = @fromBackingInt(@intCast(i)) }; // safe: declarations are counted in u32
+    }
+    return null;
+}
+
+/// The argument position of the field types a builtin that builds a type takes (`@Struct`,
+/// `@Union`: the fourth; `@Tuple`: the one); null for any other node.
+fn builtType(tree: *const Ast, node: Ast.Node.Index) ?usize {
+    switch (tree.nodeTag(node)) {
+        .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {},
+        else => return null,
+    }
+    const name = tree.tokenSlice(tree.nodeMainToken(node));
+    if (std.mem.eql(u8, name, "@Struct") or std.mem.eql(u8, name, "@Union")) return 3;
+    if (std.mem.eql(u8, name, "@Tuple")) return 0;
+    return null;
+}
+
+/// The sites of a type the builtin at `node` builds: the declaration it is the value of
+/// (`const Log = @Struct(...)`), its compiled members read by `Context.builtHolds`.
+fn builtSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const Entry, indexes: []const usize, stops: []const []const Typed.Container, node: Ast.Node.Index, types_at: usize) Context.Error!void {
+    const tree = &c.project.at(c.file).file.tree;
+    const model = &c.project.at(c.file).model;
+    const builtin_token = tree.nodeMainToken(node);
+    if (c.inTest(builtin_token)) return;
+    var params_buffer: [2]Ast.Node.Index = undefined;
+    const params = tree.builtinCallParams(&params_buffer, node) orelse return;
+    const elements = writtenTypes(tree, if (types_at < params.len) params[types_at] else null);
+    const decl = builtDeclaration(tree, model, node);
+    for (indexes, stops) |index, answers| {
+        const entry = all[index];
+        if (!try applies(c, entry, node)) continue;
+        for (entry.replacement.declarations()) |target| {
+            const want = switch (try c.declaration(target)) {
+                .container, .instance => |made| made,
+                else => continue,
+            };
+            const members = if (decl) |record| try c.builtHolds(c.file, record.scope, record.name, want, answers) else null;
+            // A type no compiled root emits as a declaration's is the compilation's to decide.
+            const held = members orelse {
+                if (ban) try c.unknownAt(definition.id, builtin_token, .comptime_dependent);
+                continue;
+            };
+            for (held, 0..) |is, member| {
+                if (is == .no) continue;
+                const token = switch (elements) {
+                    .each => |each| if (member < each.len) tree.firstToken(each[member]) else builtin_token,
+                    .all => |one| tree.firstToken(one),
+                    .none => builtin_token,
+                };
+                if (is == .unknown) {
+                    if (ban) try c.unknownAt(definition.id, token, is.unknown);
+                    continue;
+                }
+                try c.at(definition.id, token, try message(c, entry));
+            }
+        }
+    }
+}
+
+/// A field-types argument as written: its elements in place (`&.{ A, B }`, `&[_]type{ A, B }`),
+/// the one type every field takes (`&@splat(T)`), or none written in place.
+const Written = union(enum) { each: []const Ast.Node.Index, all: Ast.Node.Index, none };
+fn writtenTypes(tree: *const Ast, argument: ?Ast.Node.Index) Written {
+    const at = syntax.ungrouped(tree, argument orelse return .none);
+    if (tree.nodeTag(at) != .address_of) return .none;
+    const operand = syntax.ungrouped(tree, tree.nodeData(at).node);
+    var buffer: [2]Ast.Node.Index = undefined;
+    if (tree.fullArrayInit(&buffer, operand)) |literal| return .{ .each = literal.ast.elements };
+    var params_buffer: [2]Ast.Node.Index = undefined;
+    const params = tree.builtinCallParams(&params_buffer, operand) orelse return .none;
+    if (params.len != 1 or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(operand)), "@splat")) return .none;
+    return .{ .all = params[0] };
+}
+
+/// The declaration whose value the builtin at `node` is (`const Log = @Struct(...)`, through
+/// parentheses); null where it is no declaration's value.
+fn builtDeclaration(tree: *const Ast, model: *const Model, node: Ast.Node.Index) ?Model.Declaration {
+    var at = node;
+    var parent = model.parentOf(at) orelse return null;
+    while (tree.nodeTag(parent) == .grouped_expression) {
+        at = parent;
+        parent = model.parentOf(at) orelse return null;
+    }
+    const variable = tree.fullVarDecl(parent) orelse return null;
+    if (variable.ast.init_node.unwrap() != at) return null;
+    for (model.declarations) |record| if (record.kind == .variable and record.node == parent) return record;
+    return null;
+}
+
+/// The containers an entry's answers make (`own.OwnedIo`'s, `own.Unowned`): a value held in one
+/// is held as the ban means it to be.
+fn answerContainers(c: *Context, entry: Entry) Context.Error![]const Typed.Container {
+    var out: std.ArrayList(Typed.Container) = .empty;
+    for (entry.replacement.with) |answer| for (answer.declarations()) |decl| {
+        var value = try c.declaration(decl);
+        if (value == .function) value = (try c.template(decl)) orelse continue;
+        switch (value) {
+            .container, .instance => |made| try out.append(c.allocator, made),
+            else => {},
+        }
+    };
+    return out.items;
+}
+
 /// Whether a field's type `value` holds `target`'s type by value, as the compilation types it,
-/// through optionals, arrays and error unions.
-fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl) Context.Error!binding.Is {
+/// through optionals, arrays and error unions, and the members of containers no selected file
+/// declares but `answers`.
+fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl, answers: []const Typed.Container) Context.Error!binding.Is {
     const made = try c.declaration(target);
     // Held where it holds any build's type of the target.
     if (made == .alternatives) {
         var unknown: ?binding.Unknown = null;
-        for (made.alternatives) |part| switch (try heldByType(c, value, part)) {
+        for (made.alternatives) |part| switch (try heldByType(c, value, part, answers)) {
             .yes => return .yes,
             .no => {},
             .unknown => |why| unknown = why,
         };
         return if (unknown) |why| .{ .unknown = why } else .no;
     }
-    return heldByType(c, value, made);
+    return heldByType(c, value, made, answers);
 }
 
 /// Whether a field's type `value` holds `made`, one build's type of the target, by value.
-fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value) Context.Error!binding.Is {
+fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value, answers: []const Typed.Container) Context.Error!binding.Is {
     const want = switch (made) {
         .container, .instance => |container| container,
         .alternatives => unreachable, // unreachable: heldBy reads a choice part by part
         else => return .no,
     };
     switch (value) {
-        .optional, .array, .error_union => |inner| return heldByType(c, inner.*, made),
-        .container, .instance => |container| return if (container.file == want.file and container.scope == want.scope) .yes else .no,
+        .optional, .array, .error_union => |inner| return heldByType(c, inner.*, made, answers),
+        .container, .instance => |container| {
+            if (container.file == want.file and container.scope == want.scope) return .yes;
+            // A container a selected file declares has its own fields' sites; an answer holds
+            // the value as the ban means.
+            if (c.project.at(container.file).input.selected) return .no;
+            for (answers) |answer| if (answer.file == container.file and answer.scope == container.scope) return .no;
+            return c.containerHolds(container, want, answers);
+        },
         .alternatives => |parts| {
-            for (parts) |part| if (try heldByType(c, part, made) == .yes) return .yes;
+            for (parts) |part| if (try heldByType(c, part, made, answers) == .yes) return .yes;
             return .no;
         },
         .unknown => |why| return .{ .unknown = why },

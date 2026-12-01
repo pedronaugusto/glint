@@ -197,6 +197,14 @@ pub fn origins(self: *const RuleContext, decl: binding.Decl) Error!binding.Defin
 pub fn template(self: *const RuleContext, decl: binding.Decl) Error!?Typed.Value {
     return self.typed().template(decl);
 }
+/// Whether a container holds another by value in its compiled members (`Typed.containerHolds`).
+pub fn containerHolds(self: *const RuleContext, holder: Typed.Container, want: Typed.Container, stops: []const Typed.Container) Error!binding.Is {
+    return self.typed().containerHolds(holder, want, stops);
+}
+/// What each member of a type a declaration builds holds of a container (`Typed.builtHolds`).
+pub fn builtHolds(self: *const RuleContext, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, want: Typed.Container, stops: []const Typed.Container) Error!?[]const binding.Is {
+    return self.typed().builtHolds(file, scope, name, want, stops);
+}
 /// The expressions a function returns (`Typed.returnedValues`).
 pub fn returnedValues(self: *const RuleContext, function: binding.Decl) Error!?[]const Ast.Node.Index {
     return self.typed().returnedValues(function);
