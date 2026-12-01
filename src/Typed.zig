@@ -622,8 +622,10 @@ fn declaredType(self: *Typed, container: Container, name: []const u8, of: answer
         };
         return if (t) |found| self.valueOf(found) else self.missing();
     }
-    const t = (try answers.declaredType(self.gpa, self.project, self.compiled, container.file, container.scope, name, of)) orelse return self.missing();
-    return self.valueOf(t);
+    const types = (try answers.declaredType(self.gpa, self.project, self.compiled, container.file, container.scope, name, of)) orelse return self.missing();
+    var values: std.ArrayList(Value) = .empty;
+    for (types) |t| try values.append(self.gpa, try self.valueOf(t));
+    return self.choose(values.items);
 }
 
 /// What `x.name` is where `x` is a value (`binding.Bound.typed`).
@@ -718,6 +720,14 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
         const holder = try self.resolve(file, call.receiver.bound);
         const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
         if (inner == .instance) container = inner.instance;
+        // A receiver each compiled root or build gives its own instance (`.alternatives`: a type
+        // function's instance in the program's and its tests' compilations): each one's answer.
+        if (inner == .alternatives) if (try instancesOf(self.gpa, inner.alternatives)) |instances| {
+            var parts: std.ArrayList(Value) = .empty;
+            for (instances) |instance| try parts.append(self.gpa, try self.declaredType(instance, record.name, of));
+            const each = try self.choose(parts.items);
+            if (each != .unknown or each.unknown != .untyped) return each;
+        };
     }
     const answer = try self.declaredType(container, record.name, of);
     if (answer != .unknown or answer.unknown != .untyped) return answer;
@@ -727,6 +737,18 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
     const literals = try self.enumLiterals(file, call) orelse return answer;
     const picked = (try answers.resultPicked(self.gpa, self.project, self.compiled, function, container.made, literals, of == .result_errors)) orelse return answer;
     return self.valueOf(picked);
+}
+
+/// The instance each part of a choice is, a single pointer's child read through; null where a
+/// part is anything else.
+fn instancesOf(gpa: std.mem.Allocator, parts: []const Value) Error!?[]const Container {
+    var found: std.ArrayList(Container) = .empty;
+    for (parts) |part| {
+        const inner = if (part == .pointer and part.pointer.size == .one) part.pointer.child.* else part;
+        if (inner != .instance) return null;
+        try found.append(gpa, inner.instance);
+    }
+    return found.items;
 }
 
 /// A call's arguments written as enum literals, by parameter position (a bound receiver first):

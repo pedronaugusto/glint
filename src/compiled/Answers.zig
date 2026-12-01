@@ -117,12 +117,14 @@ fn errorsOf(c: *const Compiled, ty: u32) ?u32 {
 /// a `const` or `var`'s type, or the error set of the error union a function returns.
 pub const Of = enum { field, result, global, result_errors };
 
-/// The type the compiled roots give the declaration `name` of the container `scope` of `file`,
-/// as `of` asks: the one every root that answers it gives. Null where no root is given, none
-/// answers, or two give different types.
-pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) error{OutOfMemory}!?Type {
+/// The types the compiled roots give the declaration `name` of the container `scope` of `file`,
+/// as `of` asks: the one every root that answers it gives, or each root's instance of one type
+/// function's container (the program's and its tests' compilations each make their own entry of
+/// `Atomic(u32)`), each once. Null where no root is given, none answers, or two give different
+/// types.
+pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) error{OutOfMemory}!?[]const Type {
     const source = project.at(file);
-    var found: ?Type = null;
+    var found: std.ArrayList(Type) = .empty;
     for (compiled) |c| {
         const compiled_file = (try c.fileId(source.input.name)) orelse continue;
         const container = containerEntry(c, &source.model, &source.file.tree, compiled_file, scope) orelse continue;
@@ -142,11 +144,12 @@ pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: [
             },
         } orelse continue;
         const answered = (if (writtenNode(project, file, scope, name, of)) |node| try written(gpa, project, c, t, file, node, 0) else try typeOf(gpa, project, c, t, 0)) orelse return null;
-        if (found) |seen| {
-            if (!same(seen, answered)) return null;
-        } else found = answered;
+        for (found.items) |seen| {
+            if (same(seen, answered)) break;
+            if (!kin(seen, answered)) return null;
+        } else try found.append(gpa, answered);
     }
-    return found;
+    return if (found.items.len == 0) null else found.items;
 }
 
 /// The type `ty` read through the type expression `node` the source writes for it, where
@@ -448,6 +451,20 @@ fn containerDeclaration(model: *const Model, scope: Model.Scope.Id) ?Model.Decla
         if (record.kind == .variable and record.node == holder) return id.*;
     }
     return null;
+}
+
+/// Whether two types are one type function's container, through the same wrappings, whatever
+/// instance each is: each compilation's entry of one type, or of one function with other
+/// arguments, each read apart.
+fn kin(a: Type, b: Type) bool {
+    return switch (a) {
+        .pointer => |pointer| b == .pointer and pointer.size == b.pointer.size and kin(pointer.child.*, b.pointer.child.*),
+        .array => |inner| b == .array and kin(inner.*, b.array.*),
+        .optional => |inner| b == .optional and kin(inner.*, b.optional.*),
+        .error_union => |inner| b == .error_union and kin(inner.*, b.error_union.*),
+        .instance => |inst| b == .instance and inst.file == b.instance.file and inst.scope == b.instance.scope,
+        .primitive, .error_set, .container => same(a, b),
+    };
 }
 
 fn same(a: Type, b: Type) bool {
