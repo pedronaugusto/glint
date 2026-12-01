@@ -1683,7 +1683,9 @@ pub const calls = struct {
                         else => .{ .choice = functions.items },
                     } };
                 };
-                return .{ .receiver = .{ .unknown = why }, .callee = .{ .any = why } };
+                // A member of a value a choice holds (`c.basePoint.mul`, `c` one curve per
+                // build): a method of the value's compiled type, as `.typed` reads it.
+                if (why != .unsupported) return .{ .receiver = .{ .unknown = why }, .callee = .{ .any = why } };
             },
             .typed => {},
         }
