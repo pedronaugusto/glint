@@ -223,6 +223,40 @@ pub fn origin(gpa: std.mem.Allocator, project: *const Project, start: Decl) Erro
     }
 }
 
+/// The declarations an alias chain from `start` may end at: `origin`'s one, or where a step is a
+/// member of a per-build choice whose parts name different declarations (`pub const errno =
+/// system.errno;`), each part's chain's end, each once. Unknown where a step is not read.
+pub fn originChoices(gpa: std.mem.Allocator, project: *const Project, start: Decl) Error!Definitions {
+    var found: std.ArrayList(Decl) = .empty;
+    if (try originChoicesAt(gpa, project, start, 0, &found)) |why| return .{ .unknown = why };
+    return .{ .decls = found.items };
+}
+
+fn originChoicesAt(gpa: std.mem.Allocator, project: *const Project, start: Decl, depth: usize, found: *std.ArrayList(Decl)) Error!?Unknown {
+    var current = start;
+    var steps = depth;
+    while (true) : (steps += 1) {
+        if (steps >= depth_limit) return .cycle;
+        const expr = aliased(project, current) orelse break;
+        current = switch (try definitionAt(gpa, project, current.file, expr, steps)) {
+            .decl => |next| next,
+            .none => break,
+            .typed => return .unsupported,
+            .unknown => |why| {
+                if (why != .unsupported) return why;
+                const parts = (try choiceMembers(gpa, project, current.file, expr)) orelse return why;
+                for (parts) |part| if (try originChoicesAt(gpa, project, part, steps + 1, found)) |inner| return inner;
+                return null;
+            },
+        };
+    }
+    for (found.items) |seen| {
+        if (std.meta.eql(seen, current)) return null;
+    }
+    try found.append(gpa, current);
+    return null;
+}
+
 /// The name or member access a `const` aliases; null for any other declaration.
 fn aliased(project: *const Project, decl: Decl) ?Ast.Node.Index {
     const source = project.at(decl.file);
@@ -542,6 +576,10 @@ test "binding: a type function's returned container and a per-target choice's me
     const boxed: Decl = .{ .file = root, .index = source.model.scopes[@backingInt(source.model.root())].names.get("Boxed").? };
     try testing.expectEqual(made[0].namespace, (try returned(a, &project, boxed))[0].namespace);
     try testing.expectEqual(Unknown.unsupported, (try definition(a, &project, root, initNode(&project, root, "sync"))).unknown);
+    // An alias of a choice's member ends at each part's.
+    const sync_decl: Decl = .{ .file = root, .index = source.model.scopes[@backingInt(source.model.root())].names.get("sync").? };
+    try testing.expectEqual(2, (try originChoices(a, &project, sync_decl)).decls.len);
+    try testing.expectEqual(1, (try originChoices(a, &project, box)).decls.len);
     // The member each build's part names, as a choice of them.
     const each = (try choiceMembers(a, &project, root, initNode(&project, root, "sync"))).?;
     try testing.expectEqual(2, each.len);

@@ -1248,12 +1248,13 @@ pub fn origin(self: *Typed, decl: Decl) Error!Named {
     return binding.origin(self.gpa, self.project, decl);
 }
 
-/// The declarations an alias chain from `decl` may end at: the one it ends at.
+/// The declarations an alias chain from `decl` may end at: the one it ends at, or each build's
+/// where a step is a member of a per-build choice (`binding.originChoices`).
 pub fn origins(self: *Typed, decl: Decl) Error!binding.Definitions {
     return switch (try self.origin(decl)) {
         .decl => |one| .{ .decls = try self.gpa.dupe(Decl, &.{one}) },
         .none => .{ .decls = &.{} },
-        .unknown => |why| .{ .unknown = why },
+        .unknown => |why| if (why == .unsupported) binding.originChoices(self.gpa, self.project, decl) else .{ .unknown = why },
     };
 }
 
@@ -1659,15 +1660,7 @@ pub const calls = struct {
                     .unknown => |why| return .{ .receiver = .none, .callee = .{ .any = why } },
                 };
                 var functions: std.ArrayList(Decl) = .empty;
-                for (decls) |decl| switch (try calleeOf(typed, decl)) {
-                    .function => |function| {
-                        for (functions.items) |seen| {
-                            if (std.meta.eql(seen, function)) break;
-                        } else try functions.append(typed.gpa, function);
-                    },
-                    .choice => unreachable, // unreachable: calleeOf names one function or none
-                    .any => |why| return .{ .receiver = .none, .callee = .{ .any = why } },
-                };
+                if (try calleesOf(typed, decls, &functions)) |why| return .{ .receiver = .none, .callee = .{ .any = why } };
                 return .{ .receiver = .none, .callee = switch (functions.items.len) {
                     0 => .{ .any = .unresolved },
                     1 => .{ .function = functions.items[0] },
@@ -1683,15 +1676,7 @@ pub const calls = struct {
             .unknown => |why| {
                 if (why == .unsupported) if (try binding.choiceMembers(typed.gpa, typed.project, file, callee_node)) |each| {
                     var functions: std.ArrayList(Decl) = .empty;
-                    for (each) |decl| switch (try calleeOf(typed, decl)) {
-                        .function => |function| {
-                            for (functions.items) |seen| {
-                                if (std.meta.eql(seen, function)) break;
-                            } else try functions.append(typed.gpa, function);
-                        },
-                        .choice => unreachable, // unreachable: calleeOf names one function or none
-                        .any => |other| return .{ .receiver = .none, .callee = .{ .any = other } },
-                    };
+                    if (try calleesOf(typed, each, &functions)) |other| return .{ .receiver = .none, .callee = .{ .any = other } };
                     return .{ .receiver = .none, .callee = switch (functions.items.len) {
                         0 => .{ .any = .unresolved },
                         1 => .{ .function = functions.items[0] },
@@ -1728,19 +1713,38 @@ pub const calls = struct {
         return .{ .receiver = .{ .bound = lhs }, .callee = .{ .choice = methods.items } };
     }
 
-    /// What calling the declaration `decl` calls: the function an alias chain ends at; a
-    /// function value a `var`, a parameter, a capture or a field holds is erased.
+    /// What calling the declaration `decl` calls: the function an alias chain ends at, or the
+    /// choice of each build's where a step is a member of a per-build choice (`pub const errno =
+    /// system.errno;`); a function value a `var`, a parameter, a capture or a field holds is
+    /// erased.
     fn calleeOf(typed: *Typed, decl: Decl) Error!Callee {
-        const end = switch (try typed.origin(decl)) {
-            .decl => |one| one,
-            .none => return .{ .any = .unresolved },
+        const ends = switch (try typed.origins(decl)) {
+            .decls => |decls| decls,
             .unknown => |why| return .{ .any = why },
         };
-        const record = typed.project.at(end.file).model.declarations[@backingInt(end.index)];
-        return switch (record.kind) {
-            .function => .{ .function = end },
-            .variable, .parameter, .capture, .field => .{ .any = .erased_callee },
+        if (ends.len == 0) return .{ .any = .unresolved };
+        for (ends) |end| switch (typed.project.at(end.file).model.declarations[@backingInt(end.index)].kind) {
+            .function => {},
+            .variable, .parameter, .capture, .field => return .{ .any = .erased_callee },
         };
+        return if (ends.len == 1) .{ .function = ends[0] } else .{ .choice = ends };
+    }
+
+    /// The functions `decls` call, each once, into `functions`; the first unknown, where one is.
+    fn calleesOf(typed: *Typed, decls: []const Decl, functions: *std.ArrayList(Decl)) Error!?Unknown {
+        for (decls) |decl| {
+            const each: []const Decl = switch (try calleeOf(typed, decl)) {
+                .function => |function| &.{function},
+                .choice => |choice| choice,
+                .any => |why| return why,
+            };
+            for (each) |function| {
+                for (functions.items) |seen| {
+                    if (std.meta.eql(seen, function)) break;
+                } else try functions.append(typed.gpa, function);
+            }
+        }
+        return null;
     }
 };
 
