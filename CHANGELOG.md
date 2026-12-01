@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
 ### Breaking
 
 - A rule reaches the run's facts only through its context: `RuleContext.facts` is gone, and a `RuleContext` is built with `held` (`RuleContext.hold(&facts)`) where it took `facts`. Every query a rule asks is a `RuleContext` method (`c.resolveIn`, `c.definition`, `c.castType`, `c.comptimeValue`, `c.valuesOf`, ...); with compiled roots, those that answer a site's resolved declaration answer `.not_reached` where no root reaches it, and a syntactic finding stands in every file.
@@ -11,6 +13,12 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Types are the compiler's alone: glint's source-side type reader is gone, and every type a rule reads comes from the compiled roots' DWARF (`--compiled`) at what the source binds by its spelling. Without compiled roots no type is the compiler's: a ban's site that needs one is counted not reached, hygiene says nothing, and a syntactic finding stands. `glint.Value` holds what the compilation gives: `Value.unknown`, `Value.primitive`, `Value.container`, `Value.instance`, `Value.function`, `Value.pointer`, `Value.array`, `Value.optional`, `Value.error_union` (each by its element or payload, as before; an error union's error set is not read), `Value.error_set` and `Value.alternatives`. `Value.error_set` holds the error set's name as the compilation gives it (`anyerror`, or `error{A,B}` with Zig's own order), one name whatever declaration names it, where it held nothing. `Value.scalar`, `Value.literal`, `Value.reified`, `Value.reflected` and `Value.fn_type` are removed, and `Value.pointer`'s size is always given.
 - `glint.Unknown` has a new tag, `Unknown.untyped`: a type the compiler fixes where its compilation gives none for the site (an expression's own type, a value fixed at compile time, a result location's), counted as outside. An exhaustive switch over `glint.Unknown` names it.
 - `fact_budget` is gone: `glint.Config.fact_budget`, `glint.cli.Arguments.fact_budget` (`--fact-budget`) and `glint.cli.Configuration.fact_budget` (glint.json's `fact_budget`). Types are read whole from the compilation, with no budget, and a file's analysis no longer runs out of one. A glint.json that sets it is refused as an unknown field, and the flag as an unknown option: remove them (preflight 0.20.0 passes none).
+
+### Added
+
+- **New rule:** Z058, hygiene on by default: a file opened write-only, then `stat` or a read through the same handle in the same function. A read fails on every system, and Windows refuses the stat too, as the handle lacks read-attributes access. Write-only is std's `createFile`/`createFileAbsolute` given literal options with no `.read = true`, or `openFile`/`openFileAbsolute` a literal `.mode = .write_only`. The fix: `.read = true` (`.mode = .read_write`), or `length()` for the size.
+- `glint.samePath`: whether two paths are one with `/` or a Windows `\` between their parts, on every host alike, as glint compares a file's name against what names it. A caller matching an input's name (a project rule's allowance by file) compares as glint does.
+- `cli.configure` reads a configuration document (`--config`, a repository's glint.json) as glint does: `cli.Configured` holds its profile's rules, code options and rule settings by name, and `cli.ConfigureError` says why a document is refused. A caller reads glint.json through it rather than parsing `cli.Configuration` itself.
 
 ### Changed
 
@@ -36,15 +44,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z054 reads a module's options by std's declarations: `optimize` and `target` as `Build.Module.CreateOptions`' fields, and an optimize mode fixed at compile time (a `const` holding one too) as hard-coded.
 - P007 reads `@setFloatMode`'s mode as std's `builtin.FloatMode.optimized` by what it resolves to; one that does not resolve is counted. A slice's `.ptr` is the many-item pointer the compilation types: in a plain run its arithmetic is counted not reached, where a parameter's written slice type made it a finding.
 - A value one build's choice gives (a per-target `switch` or `if` of types) is read part by part: an element, a dereference, a capture's payload, a sum and a slice of a choice are the choice of each part's; Z006's and P007's readers, A001's governed holders and P009's held local read each part, and P009 reports a local held in its own memory in every build.
-
 - A suppression over a site its rule counts and does not decide (outside the rule's language, or code no compiled root holds) is met, not stale: its reason stands for the run that decides the site, and that run reports the suppression stale where the site resolves clean.
 - So too a suppression over a hygiene rule's site the rule cannot decide (what it reads there does not resolve: an aegis `.exits` rule's call whose callee does not, or a narrowing cast whose widths the run does not read): the site stays silent and uncounted, as hygiene is, but the suppression met it, and is stale only where a run decides the site clean. A project rule says so with `RuleContext.undecidedAt` (`RuleContext.Sink.undecided`, whose default judges nothing).
-
-### Added
-
-- **New rule:** Z058, hygiene on by default: a file opened write-only, then `stat` or a read through the same handle in the same function. A read fails on every system, and Windows refuses the stat too, as the handle lacks read-attributes access. Write-only is std's `createFile`/`createFileAbsolute` given literal options with no `.read = true`, or `openFile`/`openFileAbsolute` a literal `.mode = .write_only`. The fix: `.read = true` (`.mode = .read_write`), or `length()` for the size.
-- `glint.samePath`: whether two paths are one with `/` or a Windows `\` between their parts, on every host alike, as glint compares a file's name against what names it. A caller matching an input's name (a project rule's allowance by file) compares as glint does.
-- `cli.configure` reads a configuration document (`--config`, a repository's glint.json) as glint does: `cli.Configured` holds its profile's rules, code options and rule settings by name, and `cli.ConfigureError` says why a document is refused. A caller reads glint.json through it rather than parsing `cli.Configuration` itself.
 
 ### Fixed
 
