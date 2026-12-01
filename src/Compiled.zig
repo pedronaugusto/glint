@@ -53,6 +53,26 @@ pub const Function = struct { origins: std.ArrayList(u32) = .empty, code: bool =
 /// Names to entries: a declaration, a member's type, a local's types.
 pub const Names = std.array_hash_map.String(std.ArrayList(u32));
 
+/// The most a compiled root may hold, read whole: a package's test binary with its DWARF, in
+/// Debug, is tens to hundreds of MiB.
+pub const limit: u64 = 4 << 30;
+
+/// The compiled root at `path`, a binary Zig's self-hosted x86_64 backend built (-fno-llvm
+/// -fno-lld): read whole, at most `limit`, its bytes input until the DWARF reader has parsed
+/// them (the reader keeps the sections it reads, and the bytes go), then indexed with its files
+/// named under `root`, the package's directory. The one way a caller loads one: glint's
+/// `--compiled` and a host that runs glint as a library (preflight's lint). An error but
+/// `OutOfMemory` and `Canceled` says the file is not one: not read whole, past `limit`, or no
+/// x86_64 ELF holding Zig's DWARF.
+pub fn load(gpa: std.mem.Allocator, io: std.Io, path: []const u8, root: []const u8) !Compiled {
+    const dwarf = read: {
+        const bytes = try aegis.own.readFile(io, std.Io.Dir.cwd(), path, gpa, .fromRaw(limit));
+        defer gpa.free(bytes);
+        break :read try aegis.input.Untrusted([]const u8).init(bytes).parse(gpa, Dwarf.parse);
+    };
+    return init(gpa, dwarf, root);
+}
+
 /// Indexes `dwarf`, which it then owns. `root` is the package's directory, absolute: a file
 /// under it is named relative to it.
 pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfMemory}!Compiled {
@@ -447,6 +467,31 @@ fn relative(root: []const u8, path: []const u8) []const u8 {
     if (trimmed.len == 0 or path.len <= trimmed.len + 1) return path;
     if (!std.mem.startsWith(u8, path, trimmed) or path[trimmed.len] != '/') return path;
     return path[trimmed.len + 1 ..];
+}
+
+test "a compiled root loads from its binary's path, as glint's --compiled and a library host load it; a file that is none is refused" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const bytes = try Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "root", .data = bytes });
+    try tmp.dir.writeFile(io, .{ .sub_path = "text", .data = "no binary\n" });
+    const at = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(at);
+    const root = try std.fs.path.join(gpa, &.{ at, "root" });
+    defer gpa.free(root);
+    var c = try load(gpa, io, root, "/pkg");
+    defer c.deinit();
+    const file = (try c.fileId("src/s.zig")).?;
+    try std.testing.expect(c.compiled(.{ .file = file, .line = 5 }));
+    const text = try std.fs.path.join(gpa, &.{ at, "text" });
+    defer gpa.free(text);
+    try std.testing.expect(std.meta.isError(load(gpa, io, text, "/pkg")));
+    const gone = try std.fs.path.join(gpa, &.{ at, "gone" });
+    defer gpa.free(gone);
+    try std.testing.expectError(error.FileNotFound, load(gpa, io, gone, "/pkg"));
 }
 
 test "a sample's declarations, instances, locals, members and container declarations, by file and line" {

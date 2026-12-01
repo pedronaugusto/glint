@@ -129,7 +129,8 @@ pub const Unit = struct {
     files: []const []const u8,
 };
 
-const Sections = struct {
+/// The DWARF sections the reader keeps, owned, by name.
+pub const Sections = struct {
     info: []const u8,
     abbrev: []const u8,
     str: []const u8,

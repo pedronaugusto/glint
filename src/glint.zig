@@ -18,6 +18,10 @@ pub const Report = @import("Report.zig");
 pub const run = @import("Runner.zig").run;
 /// What a run checks: the rules and levels, compiled project rules, per-file settings, the `Io`.
 pub const RunOptions = @import("Runner.zig").Options;
+/// What a compiled root established (`RunOptions.compiled`), loaded from its binary with
+/// `Compiled.load`: the one way glint's `--compiled` and a host running glint as a library
+/// read one.
+pub const Compiled = @import("Compiled.zig");
 /// A run's fixes applied: each file's bytes after them.
 pub const Fix = @import("Fix.zig");
 /// The word a suppression opens with: `// <suppression_keyword>: <rule>, ... -- <reason>`, on its
