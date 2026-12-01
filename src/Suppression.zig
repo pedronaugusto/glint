@@ -9,6 +9,8 @@ const Suppression = @This();
 /// The rules it names, in order, each with the start of the one site it suppresses.
 named: [max_named]rules.Rule = undefined,
 matched: [max_named]?u32 = @splat(null),
+/// Each named rule that met a site on the line the run counts and does not decide (`counted`).
+counted: [max_named]bool = @splat(false),
 named_len: u8 = 0,
 line: u32,
 comment: File.Comment,
@@ -90,6 +92,14 @@ pub fn matches(self: *Suppression, rule: rules.Rule, line: u32, start: u32) erro
     self.matched[at] = start;
     self.used = true;
     return true;
+}
+
+/// A site of `rule` on `line` the run counts and does not decide (outside a ban's language, or
+/// in code no compiled root holds): the suppression is not stale, its reason standing for the run
+/// that decides the site; no finding is suppressed.
+pub fn count(self: *Suppression, rule: rules.Rule, line: u32) void {
+    if (!self.applies(rule, line)) return;
+    self.counted[std.mem.findScalar(rules.Rule, self.names(), rule).?] = true; // unreachable: applies found it
 }
 
 /// Whether this covers a finding of `rule` on `line` (`matches`), asked without using it.

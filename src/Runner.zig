@@ -274,14 +274,14 @@ fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
 }
 
 /// Only a rule that ran shows that a suppression of it suppresses nothing: each rule it names that
-/// ran and met no site of its on the line is stale. One for a rule this run does not enable is not
+/// ran and met no site of its on the line, reported or counted, is stale. One for a rule this run does not enable is not
 /// judged, and is counted as such.
 fn judgeSuppressions(runner: *Runner, file: *const File, known: []const rules.Definition) RunError!void {
     for (runner.suppressions) |suppression| {
         const start = suppression.comment.start;
         const span: Report.Span = .{ .file = runner.file, .start = start, .end = suppression.comment.end, .line = suppression.comment.line + 1, .column = file.column(start) };
-        for (suppression.names(), suppression.matched[0..suppression.named_len]) |rule, matched| {
-            if (matched != null) continue;
+        for (suppression.names(), suppression.matched[0..suppression.named_len], suppression.counted[0..suppression.named_len]) |rule, matched, counted| {
+            if (matched != null or counted) continue;
             if (!runner.config.has(rule)) continue;
             if (runner.config.strict_suppressions) runner.complete = false;
             try runner.stale.append(runner.a, .{ .name = (rules.definition(rule, known) orelse return error.InvalidSelection).name, .span = span });
@@ -376,11 +376,19 @@ fn sinkSuppresses(sink: *Context.Sink, rule: rules.Rule, start: u32) bool {
 fn sinkOutside(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     try runner.outside.count(runner.a, runner.file, rule, start);
+    runner.countSuppressed(rule, start);
 }
 /// A site of `rule` at `start` of the current file in code no compiled root holds: counted once.
 fn sinkNotReached(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     try runner.not_reached.count(runner.a, runner.file, rule, start);
+    runner.countSuppressed(rule, start);
+}
+/// A counted site a suppression covers: the suppression met a site of its rule, and is not stale.
+fn countSuppressed(runner: *Runner, rule: rules.Rule, start: u32) void {
+    if (!runner.config.has(rule)) return;
+    const line = runner.project.at(runner.file).file.line(start);
+    for (runner.suppressions) |*suppression| suppression.count(rule, line);
 }
 /// How many of `sites` each rule has, by the rule's name.
 fn byName(runner: *const Runner, sites: *const Sites) error{OutOfMemory}![]const Report.RuleSites {

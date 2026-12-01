@@ -1210,3 +1210,20 @@ test "P007 counts arithmetic on a value through a member of a build's choice of 
         \\
     , 0);
 }
+
+test "a suppression over a site its ban counts, undecided in this run, is not stale" {
+    // shuttle's Context.zig: a `@ptrCast` 0.8.1 reported, which a run with no compiled root
+    // counts (the operand's type is the compilation's): the suppression's reason stands for the
+    // run that decides the site, and no finding is suppressed.
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "root", .bytes = "pub fn f(x: *anyopaque) *u32 {\n    " ++ ignore ++ "P007 -- the caller hands its own counter\n    return @ptrCast(@alignCast(x));\n}\n" }}, &.{}, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.set(.P007, true);
+    config.strict_suppressions = true;
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expect(report.complete);
+    try std.testing.expectEqual(@as(usize, 0), report.stale_suppressions);
+    try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), report.not_reached.len);
+}
