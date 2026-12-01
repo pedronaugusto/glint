@@ -11,7 +11,6 @@ const Rule = @import("Rule.zig").Rule;
 const syntax = @import("syntax.zig");
 const Governed = @import("Governed.zig");
 const binding = @import("binding.zig");
-const Project = @import("Project.zig");
 
 const unfinished = [_][]const u8{ "todo", "fixme", "unimplemented", "not implemented" };
 
