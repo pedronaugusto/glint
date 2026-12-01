@@ -14,6 +14,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Changed
 
+- Pins ensign 0.4.1 (as 0.8.1 did).
 - A package's `lint_rules` is read by what its source binds, with no types: a reference names a declaration through names, `@import`s, aliases and the containers the source writes (a type function's returns, through a call of another type function; each branch of a `switch` or an `if` choosing a type per target). A reference through a member of a value names nothing the source binds and is unresolved, a problem in the declaring package's own run.
 - `glint.Symbol` and `glint.Unknown` are declared by glint's binder (what the source binds by its spelling alone, the AST's one job once the compiler gives the types); their fields and tags are unchanged.
 - P007 reports an `@import` of an external module (`--external NAME`, `Project.Input.external`: translate-c's C bindings, a Run step's output), one site a seam answers: glint reads none of it, so C reached through it was no site and passed. A package that imports one declares it in a seam with its reason.
