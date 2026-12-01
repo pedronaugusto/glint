@@ -258,6 +258,91 @@ fn writtenLocal(source: *const Project.Source, record: Model.Declaration) ?Ast.N
     }
 }
 
+/// A container a value is held of: by its file and scope, any instance of it.
+pub const Want = struct { file: Project.FileId, scope: Model.Scope.Id };
+pub const Held = enum { yes, no, unknown };
+
+/// The entry of the container `scope` of `file` in `c`; null where `c` emits none.
+pub fn entryOf(project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id) error{OutOfMemory}!?u32 {
+    const source = project.at(file);
+    const compiled_file = (try c.fileId(source.input.name)) orelse return null;
+    return containerEntry(c, &source.model, &source.file.tree, compiled_file, scope);
+}
+
+/// The entry of the type the declaration `name` of the container `scope` names, where it is a
+/// structure or a union `c` emits (`const Log = @Struct(...)`, which Zig places at the
+/// declaration with no container the source writes); null where it emits none.
+pub fn declaredContainer(project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8) error{OutOfMemory}!?u32 {
+    const container = (try entryOf(project, c, file, scope)) orelse return null;
+    const decl = c.declaration(container, name) orelse return null;
+    const e = c.dwarf.entries.slice();
+    // A tuple is no declaration's own: the declaration imports it (`const Log = @Tuple(...)`).
+    const t = if (e.items(.kind)[decl] == .imported) c.entry(e.items(.type)[decl]) orelse return null else decl;
+    return switch (e.items(.kind)[t]) {
+        .structure, .@"union" => t,
+        else => null,
+    };
+}
+
+/// The types the compilation gives the members of the structure or union `container`, in
+/// their declared order (a tuple's by its index, a union's by its variant), each list's first.
+pub fn memberTypes(c: *const Compiled, container: u32) []const std.ArrayList(u32) {
+    const names = c.members.getPtr(container) orelse return &.{};
+    return names.values();
+}
+
+/// Whether the type `ty` of `c` holds `want` by value, as the compilation gives it: the type
+/// itself, through optionals, arrays and error unions, or held by value in the members of a
+/// structure or union no selected file declares (std's, another package's, or one built by
+/// `@Struct`, `@Union` or `@Tuple`), read the same way, member by member. Never through a
+/// pointer or a slice. A container a selected file declares is no holder here: its own fields
+/// are sites where it is declared, and so is one of `stops` (the rule's answers, which hold
+/// the value as the ban means it held). Unknown where the reading goes deeper than it reads.
+pub fn typeHolds(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, want: Want, stops: []const Want, depth: u8) error{OutOfMemory}!Held {
+    if (depth > 16) return .unknown;
+    const e = c.dwarf.entries.slice();
+    const t = c.strip(ty, false);
+    const name = e.items(.name)[t];
+    switch (e.items(.kind)[t]) {
+        .array => return typeHolds(gpa, project, c, c.entry(e.items(.type)[t]) orelse return .unknown, want, stops, depth + 1),
+        .structure, .@"union" => {},
+        else => return .no,
+    }
+    // A slice holds its elements through a pointer; an optional its payload as the variant
+    // `?`, an error union as `value`.
+    if (std.mem.startsWith(u8, name, "[]")) return .no;
+    if (std.mem.startsWith(u8, name, "?")) return typeHolds(gpa, project, c, c.member(t, "?") orelse return .unknown, want, stops, depth + 1);
+    if (std.mem.findScalar(u8, name, '!') != null) return typeHolds(gpa, project, c, c.member(t, "value") orelse return .unknown, want, stops, depth + 1);
+    if (try typeOf(gpa, project, c, t, 0)) |named| {
+        const found: ?Want = switch (named) {
+            .container => |at| .{ .file = at.file, .scope = at.scope },
+            .instance => |at| .{ .file = at.file, .scope = at.scope },
+            else => null,
+        };
+        if (found) |at| {
+            if (at.file == want.file and at.scope == want.scope) return .yes;
+            if (project.at(at.file).input.selected) return .no;
+            for (stops) |stop| if (at.file == stop.file and at.scope == stop.scope) return .no;
+        }
+    }
+    return containerHolds(gpa, project, c, t, want, stops, depth + 1);
+}
+
+/// Whether a member of the structure or union `container` of `c` holds `want` by value
+/// (`typeHolds`, member by member).
+pub fn containerHolds(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, container: u32, want: Want, stops: []const Want, depth: u8) error{OutOfMemory}!Held {
+    var held: Held = .no;
+    for (memberTypes(c, container)) |types| {
+        if (types.items.len == 0) continue;
+        switch (try typeHolds(gpa, project, c, types.items[0], want, stops, depth)) {
+            .yes => return .yes,
+            .no => {},
+            .unknown => held = .unknown,
+        }
+    }
+    return held;
+}
+
 /// Whether a compiled instance of a type function's container holds the declaration `index` of
 /// `file` as a value: Zig states the container's declaration apart (`Role`, by its file and
 /// line) and gives each instance its own entry of it, a typed variable where the instance's

@@ -598,6 +598,66 @@ pub fn realizedValue(self: *const Typed, decl: Decl) Error!bool {
     return answers.realizedValue(self.project, self.compiled, decl.file, decl.index);
 }
 
+/// Whether the container `holder`, a field's type, holds `want` by value in its members as the
+/// compilation gives them (`answers.containerHolds`), in any compiled root that emits it; the
+/// containers `stops` hold it as they mean to and are not read into. Unknown where no root
+/// emits it, or a member is read no further.
+pub fn containerHolds(self: *Typed, holder: Container, want: Container, stops: []const Container) Error!binding.Is {
+    const wanted: answers.Want = .{ .file = want.file, .scope = want.scope };
+    var stopped: std.ArrayList(answers.Want) = .empty;
+    for (stops) |stop| try stopped.append(self.gpa, .{ .file = stop.file, .scope = stop.scope });
+    if (holder.made) |made| return isOf(try answers.containerHolds(self.gpa, self.project, made.compiled, made.entry, wanted, stopped.items, 0));
+    var held: answers.Held = .no;
+    var emitted = false;
+    for (self.compiled) |c| {
+        const entry = (try answers.entryOf(self.project, c, holder.file, holder.scope)) orelse continue;
+        emitted = true;
+        switch (try answers.containerHolds(self.gpa, self.project, c, entry, wanted, stopped.items, 0)) {
+            .yes => return .yes,
+            .no => {},
+            .unknown => held = .unknown,
+        }
+    }
+    return if (emitted) isOf(held) else .{ .unknown = .untyped };
+}
+
+/// What each member of the type `scope`'s declaration `name` names holds of `want` by value
+/// (`answers.typeHolds`), where a compiled root emits a structure or union for it with no
+/// container the source writes (`const Log = @Struct(...)`): by member, in declared order,
+/// `.yes` where any root's does, unknown where any root's is read no further. Null where no root
+/// emits one.
+pub fn builtHolds(self: *Typed, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, want: Container, stops: []const Container) Error!?[]const binding.Is {
+    const wanted: answers.Want = .{ .file = want.file, .scope = want.scope };
+    var stopped: std.ArrayList(answers.Want) = .empty;
+    for (stops) |stop| try stopped.append(self.gpa, .{ .file = stop.file, .scope = stop.scope });
+    var members: std.ArrayList(answers.Held) = .empty;
+    var emitted = false;
+    for (self.compiled) |c| {
+        const entry = (try answers.declaredContainer(self.project, c, file, scope, name)) orelse continue;
+        emitted = true;
+        for (answers.memberTypes(c, entry), 0..) |types, i| {
+            const held: answers.Held = if (types.items.len == 0) .unknown else try answers.typeHolds(self.gpa, self.project, c, types.items[0], wanted, stopped.items, 0);
+            if (i == members.items.len) try members.append(self.gpa, .no);
+            const at = &members.items[i];
+            if (held == .yes or at.* == .yes) {
+                at.* = .yes;
+            } else if (held == .unknown) at.* = .unknown;
+        }
+    }
+    if (!emitted) return null;
+    const out = try self.gpa.alloc(binding.Is, members.items.len);
+    for (members.items, out) |held, *is| is.* = isOf(held);
+    return out;
+}
+
+fn isOf(held: answers.Held) binding.Is {
+    return switch (held) {
+        .yes => .yes,
+        .no => .no,
+        .unknown => .{ .unknown = .untyped },
+    };
+}
+
 /// The type the compiled roots give a local, a parameter or a capture: a value of each type
 /// their instances give it.
 fn local(self: *Typed, decl: Decl) Error!Value {

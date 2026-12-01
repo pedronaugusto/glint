@@ -513,6 +513,11 @@ const Read = struct {
             Attribute.type => if (value == .reference) {
                 entry.type = try offset32(value.reference);
             },
+            // What an imported declaration names (`const Log = @Tuple(...)`'s tuple, a module's
+            // root), held where a typed entry holds its type.
+            Attribute.import => if (kind == .imported and value == .reference) {
+                entry.type = try offset32(value.reference);
+            },
             Attribute.ZIG_parent => if (value == .reference) {
                 entry.zig_parent = try offset32(value.reference);
             },
