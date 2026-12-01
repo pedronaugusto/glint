@@ -313,7 +313,9 @@ fn rawBindings(c: *Context, rule: Rule) Context.Error!void {
         if (tag != .field_access) continue;
         const node: Ast.Node.Index = @fromBackingInt(@intCast(raw));
         const member = tree.nodeData(node).node_and_token[1];
-        if (c.inTest(member)) continue;
+        // A branch no build compiles (`if (@hasDecl(H, "name"))` where `H` declares none) reads
+        // nothing: what it names need not exist.
+        if (c.inTest(member) or try c.guardedOut(c.file, node)) continue;
         switch (try namespaceBinding(c, try c.resolveIn(c.file, tree.nodeData(node).node_and_token[0]))) {
             .binding => |name| try c.at(rule, member, try c.allocator.print("std.{s}: a raw binding past std's checked layer; only at the package's seam", .{name})),
             .none => {},

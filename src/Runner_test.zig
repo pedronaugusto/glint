@@ -1167,3 +1167,17 @@ test "a literal's call in a const's per-value choice is typed by the const's pla
     ;
     for ([_]glint.Rule{ .P007, .Z058, .Z039, .Z011, .Z006, .P014 }) |rule| try check(rule, source, 0);
 }
+
+test "P007 reads nothing in a branch an @hasDecl guard keeps from every build, and the run is complete" {
+    // preflight's structure.zig: `ci/layers.zig` may declare `reexports`; where it does not, the
+    // branch that reads it is compiled in no build, and its member is no site, read or unread.
+    try check(.P007,
+        \\const declared = @import("layers");
+        \\pub const reexports = if (@hasDecl(declared, "reexports")) blk: {
+        \\    var list: [declared.reexports.len]u8 = undefined;
+        \\    for (declared.reexports, 0..) |r, i| list[i] = r.from;
+        \\    break :blk list;
+        \\} else [0]u8{};
+        \\
+    , 0);
+}
