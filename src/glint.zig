@@ -66,6 +66,9 @@ pub const FileConfig = @import("Runner.zig").FileConfig;
 
 /// Parses a built-in or registered compiled-rule selection without numeric aliases.
 pub const parseRule = @import("Rule.zig").parseConfigured;
+/// Whether two paths are one with `/` or a Windows `\` between their parts, on every host alike:
+/// how glint compares a file's name against what names it.
+pub const samePath = @import("Rule.zig").samePath;
 
 /// Immutable declaration identity and conservative value shape exposed to project rules.
 pub const Symbol = @import("binding.zig").Decl;

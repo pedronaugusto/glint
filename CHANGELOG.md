@@ -42,6 +42,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - **New rule:** Z058, hygiene on by default: a file opened write-only, then `stat` or a read through the same handle in the same function. A read fails on every system, and Windows refuses the stat too, as the handle lacks read-attributes access. Write-only is std's `createFile`/`createFileAbsolute` given literal options with no `.read = true`, or `openFile`/`openFileAbsolute` a literal `.mode = .write_only`. The fix: `.read = true` (`.mode = .read_write`), or `length()` for the size.
+- `glint.samePath`: whether two paths are one with `/` or a Windows `\` between their parts, on every host alike, as glint compares a file's name against what names it. A caller matching an input's name (a project rule's allowance by file) compares as glint does.
 - `cli.configure` reads a configuration document (`--config`, a repository's glint.json) as glint does: `cli.Configured` holds its profile's rules, code options and rule settings by name, and `cli.ConfigureError` says why a document is refused. A caller reads glint.json through it rather than parsing `cli.Configuration` itself.
 
 ### Fixed

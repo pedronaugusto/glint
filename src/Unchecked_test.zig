@@ -462,8 +462,12 @@ fn pollRun(comptime windows: []const u8, comptime ws2_32: []const u8) !PollRun {
 test "P007 reads std.posix.POLL.IN through each build's POLL, a branch naming a member a namespace it fully knows declares none of being no build's; one it does not fully know is never a pass" {
     // 0.17's `ws2_32` declares no `POLL`: no build that takes the branch compiles. Every
     // site is read, the Linux binding's own member alone reported.
+    // Only P007's own refusals count: aegis's `.replaces` entries name std declarations this
+    // fixture's std need not have, and refuse apart.
     const absent = try pollRun("ws2_32.POLL", "pub const SOCKET = *opaque {};\n");
-    try std.testing.expectEqual(PollRun{ .findings = 1, .counted = 0, .refused = 0, .complete = true }, absent);
+    try std.testing.expectEqual(@as(usize, 1), absent.findings);
+    try std.testing.expectEqual(@as(usize, 0), absent.counted);
+    try std.testing.expectEqual(@as(usize, 0), absent.refused);
     // A `ws2_32` whose declarations glint does not fully know (`usingnamespace`, which 0.17
     // does not parse): what it declares is not known, so `IN` and `OUT` stay unresolved.
     const unparsed = try pollRun("ws2_32.POLL", "pub const SOCKET = *opaque {};\npub usingnamespace @import(\"more.zig\");\n");

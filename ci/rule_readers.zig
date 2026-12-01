@@ -310,9 +310,25 @@ fn check(context: *glint.RuleContext, list: []const Allowed) glint.RuleContext.E
     };
 }
 
-/// Whether the input `name` is the rule file at `path` from glint's root.
+/// Whether the input `name` is the rule file at `path` from glint's root: its last parts, by
+/// glint's own path comparison (`glint.samePath`: `/` or a Windows `\` between them, on every
+/// host alike). On Windows a run names its inputs with `\`.
 fn inFile(name: []const u8, path: []const u8) bool {
-    return std.mem.eql(u8, name, path) or (std.mem.endsWith(u8, name, path) and name[name.len - path.len - 1] == '/');
+    if (name.len < path.len) return false;
+    const start = name.len - path.len;
+    if (!glint.samePath(name[start..], path)) return false;
+    return start == 0 or glint.samePath(name[start - 1 .. start], "/");
+}
+
+test "a rule file is found by its path's last parts, / or \\ between them, on every host" {
+    try std.testing.expect(inFile("src/Typed.zig", "src/Typed.zig"));
+    try std.testing.expect(inFile("/tmp/x/src/Typed.zig", "src/Typed.zig"));
+    try std.testing.expect(inFile("D:\\a\\tmp\\src\\Typed.zig", "src/Typed.zig"));
+    try std.testing.expect(inFile("D:\\a\\tmp\\src/Rule.zig", "src/Rule.zig"));
+    try std.testing.expect(inFile("C:\\Users\\x\\root.zig", "root.zig"));
+    try std.testing.expect(!inFile("C:\\Users\\x\\myroot.zig", "root.zig"));
+    try std.testing.expect(!inFile("/tmp/x/other/Typed.zig", "src/Typed.zig"));
+    try std.testing.expect(!inFile("Typed.zig", "src/Typed.zig"));
 }
 
 /// The function `node` is in, by its name inside the containers that hold it (`Walk.escaping`);
