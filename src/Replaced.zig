@@ -94,7 +94,18 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
         // target as an argument of that answer (`Secret(T)`) is the answer, and an operand of a
         // comparison of types (`T != U`) makes no value. Neither is a site; a parameter, field,
         // local, result type or call naming the target is.
-        if (try answerArgument(c, entry, site.node) or try typeComparison(c, site.node)) continue;
+        // An argument of a call whose callee the run does not resolve (a `var` owner no
+        // compilation types: `owner.make(T.generate, args)`) may be the answer's: counted under
+        // a ban, never a finding.
+        switch (try answerArgument(c, entry, site.node)) {
+            .yes => continue,
+            .unknown => |why| {
+                if (declared.kind == .ban) try c.unknownAt(definition.id, site.token, why);
+                continue;
+            },
+            .no => {},
+        }
+        if (try typeComparison(c, site.node)) continue;
         // A field's name as a union's tag tested (`op == .net_read`, a prong `.net_read =>`)
         // asks what the union holds and makes no value of the field: not a site.
         if (entry.replacement.target == .field and tagTest(c, site.node)) continue;
@@ -140,33 +151,34 @@ fn applies(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error!bool {
 
 /// Whether `node` is an argument of a call of one of `entry`'s answers (`Secret(T)`), or names
 /// a member of the target that is one (`owner.makeOrError(T.generate, args)`: the target's maker,
-/// handed to the answer that makes it in place).
-fn answerArgument(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error!bool {
+/// handed to the answer that makes it in place). Unknown where it is an argument of a call whose
+/// callee the run does not resolve.
+fn answerArgument(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error!binding.Is {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     var at = node;
-    var parent = model.parentOf(at) orelse return false;
+    var parent = model.parentOf(at) orelse return .no;
     if (tree.nodeTag(parent) == .field_access and tree.nodeData(parent).node_and_token[0] == at) {
         at = parent;
-        parent = model.parentOf(at) orelse return false;
+        parent = model.parentOf(at) orelse return .no;
     }
     // A branch of a choice the argument is (`Secret(if (seeded) [n]u8 else T)`): the type handed
     // to the answer either way. The operand `@as` converts (`Secret(@as(type, T))`) is the type
     // handed to it too.
     while (tree.nodeTag(parent) == .grouped_expression or isBranchOf(tree, parent, at) or isConverted(tree, parent, at)) {
         at = parent;
-        parent = model.parentOf(at) orelse return false;
+        parent = model.parentOf(at) orelse return .no;
     }
     var buffer: [1]Ast.Node.Index = undefined;
-    const call = tree.fullCall(&buffer, parent) orelse return false;
-    if (std.mem.findScalar(Ast.Node.Index, call.ast.params, at) == null) return false;
-    const callees: []const binding.Decl = switch ((try c.callAt(c.file, parent) orelse return false).callee) {
+    const call = tree.fullCall(&buffer, parent) orelse return .no;
+    if (std.mem.findScalar(Ast.Node.Index, call.ast.params, at) == null) return .no;
+    const callees: []const binding.Decl = switch ((try c.callAt(c.file, parent) orelse return .no).callee) {
         .function => |one| &.{one},
         .choice => |each| each,
-        .any => return false,
+        .any => |why| return .{ .unknown = why },
     };
-    for (callees) |callee| if (!isAnswer(entry, callee)) return false;
-    return callees.len != 0;
+    for (callees) |callee| if (!isAnswer(entry, callee)) return .no;
+    return if (callees.len != 0) .yes else .no;
 }
 
 /// Whether `decl` is one of `entry`'s answers.

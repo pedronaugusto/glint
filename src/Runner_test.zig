@@ -1138,3 +1138,32 @@ test "an external module is read as nothing glint has: its import, its members, 
         }
     }
 }
+
+test "a literal's call in a const's per-value choice is typed by the const's place, not by its own value, and the run ends" {
+    // airlock's Lock.create: `.fromRaw(0)`'s callee is read from its place's type, the `const`
+    // it initializes; the const's value is that very choice, so reading it was a cycle that
+    // restarted at depth 0 each round and overflowed the stack. Each rule that reads calls.
+    const source =
+        \\const Span = struct {
+        \\    raw: u32,
+        \\    pub fn fromRaw(n: u32) Span {
+        \\        return .{ .raw = n };
+        \\    }
+        \\};
+        \\const Contention = union(enum) { fail, wait: u32 };
+        \\pub fn create(c: Contention) Span {
+        \\    const deadline: Span = switch (c) {
+        \\        .fail => .fromRaw(0),
+        \\        .wait => |d| .fromRaw(d),
+        \\    };
+        \\    const later: Span = if (deadline.raw == 0) .fromRaw(1) else deadline;
+        \\    return later;
+        \\}
+        \\pub const fixed: Span = switch (@sizeOf(usize)) {
+        \\    8 => .fromRaw(8),
+        \\    else => .fromRaw(4),
+        \\};
+        \\
+    ;
+    for ([_]glint.Rule{ .P007, .Z058, .Z039, .Z011, .Z006, .P014 }) |rule| try check(rule, source, 0);
+}

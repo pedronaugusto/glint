@@ -25,6 +25,10 @@ gpa: std.mem.Allocator,
 /// The program's compiled roots; none: no type is the compiler's, and each is not reached.
 compiled: []const *const Compiled = &.{},
 memos: std.AutoHashMapUnmanaged(u64, *anyopaque) = .empty,
+/// The `const`s whose value is being followed (`declarationAt`): one reached again while its
+/// own value is read is a cycle, answered unknown, as every query that restarts at depth 0 (a
+/// literal's place, a call's callee) would otherwise follow it again without end.
+following: std.AutoHashMapUnmanaged(Decl, void) = .empty,
 /// The handle a rule's context holds (`RuleContext.hold`).
 door: Door = .{},
 
@@ -73,6 +77,7 @@ pub const Value = union(enum) {
 
 pub fn deinit(self: *Typed) void {
     self.memos.deinit(self.gpa);
+    self.following.deinit(self.gpa);
     self.* = undefined;
 }
 
@@ -489,6 +494,9 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
                     const compiled = try self.local(decl);
                     if (compiled != .unknown) return compiled;
                 }
+                const followed = try self.following.getOrPut(self.gpa, decl);
+                if (followed.found_existing) return .{ .unknown = .cycle };
+                defer _ = self.following.remove(decl);
                 // An alias (`const assert = std.debug.assert;`): what its chain ends at.
                 switch (try binding.origin(self.gpa, self.project, decl)) {
                     .decl => |end| if (!std.meta.eql(end, decl)) return self.declarationAt(end, depth + 1),
@@ -852,6 +860,18 @@ fn parameterOf(self: *const Typed, function: Decl, index: usize) ?Decl {
     return null;
 }
 
+/// The type the compilation gives the variable `decl`: a function's local's, or a global's.
+/// Never its value: where a place's type is asked of the declaration a value initializes, that
+/// value is the one being typed (`const d: Span = switch (c) { .a => .fromRaw(0), ... }`).
+fn compiledType(self: *Typed, decl: Decl) Error!Value {
+    const model = &self.project.at(decl.file).model;
+    const record = model.declarations[@backingInt(decl.index)];
+    return switch (model.scopes[@backingInt(record.scope)].kind) {
+        .file, .container => self.declaredType(.{ .file = decl.file, .scope = record.scope }, record.name, .global),
+        else => self.local(decl),
+    };
+}
+
 fn declarationOfVar(model: *const Model, file: Project.FileId, node: Ast.Node.Index) ?Decl {
     for (model.declarations, 0..) |record, i| {
         if (record.kind == .variable and record.node == node) return .{ .file = file, .index = @fromBackingInt(@intCast(i)) };
@@ -918,7 +938,7 @@ fn placeTypeAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: 
     if (tree.fullVarDecl(place)) |variable| {
         if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
         const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
-        return self.declaration(decl);
+        return self.compiledType(decl);
     }
     if (tree.nodeTag(place) == .@"return") {
         const function = self.functionHolding(file, place) orelse return .{ .unknown = .untyped };
