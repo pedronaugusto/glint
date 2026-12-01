@@ -4,6 +4,17 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- A015 reads a field's type through the compilation where the source does not type it whole: a container no selected file declares (std's, another package's) holds a governed handle where its compiled by-value members do, through optionals, arrays and error unions, never into the entry's answers (`own.OwnedIo`, `own.Unowned`). A field of std's `Io.File.Reader` or `Io.File.Writer` holds the file by value and is now a site; `?std.Io.File` and `std.EnumArray(E, std.Io.File)`, once counted or passed, are sites.
+
+### Fixed
+
+- P012 missed `@panic(message)` where `message` is a `const` written as an unfinished message (`const message = "TODO: decode"`), or a `const` aliasing one: it reads the const's literal, or literals joined by `++`, through the consts that alias it. A call, a `comptime` block, a parameter or a `var` is no such message; a name that does not resolve is counted.
+- A `.replaces` ban (A007, A008, A009, A011, A012, A013, A015, A021) passed a field builtin with a computed name (`@field(std.Io, name)` in an `inline for` over `std.meta.declarations(std.Io)`): over a holder that declares a governed target, or an alias of one, that is no field, it is counted (`comptime_dependent`). A holder that declares none stays clean.
+- A015 passed a handle held by value in a type `@Struct`, `@Union` or `@Tuple` builds (`const Log = @Struct(.auto, null, &.{"file"}, &.{std.Io.File}, &@splat(.{}))`), which writes no field: the built type's compiled members are read, the site at the field type written in place (`&.{ ... }`, `&[_]type{ ... }`, `&@splat(T)`), else at the builtin; a built type the compilation emits none for is counted. The DWARF reader follows an imported declaration to what it names (a tuple a declaration's value is).
+- A001 passed a governed value printed by std's log (`std.log.info("{any}", .{secret})`, and `warn`, `err`, `debug` and each scope's), by `Io.Writer.printValue`, or written by `json.fmt`: each reads the value field by field, and each is now among std's readers of a value.
+
 ## [0.9.0] - 2026-12-01
 
 ### Breaking

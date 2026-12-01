@@ -14,7 +14,8 @@ A rule is one of two kinds, and says which:
   cannot. A reference that does not resolve, in a file the ban applies to, is a finding ("cannot show this is
   not X") where its name belongs to no other declaration the program reaches, std's included. An enum literal
   or a struct-init label never spells a declaration, and a computed `@field` spells nothing: over a governed
-  holder it is the reflection finding, once.
+  holder it is the reflection finding, once; over a holder that declares a `.replaces` target (or an alias of
+  one) that is no field, it is counted, as only compile-time evaluation names the member.
 - **Hygiene.** Dead code, unused imports, naming, length, deprecations. A hygiene rule reports only what it is
   certain of and claims nothing about what it does not report. A miss harms nobody; a wrong report is the only
   defect.
@@ -94,7 +95,7 @@ nothing unasked. The configuration keys a rule reads are named in its row with t
 | P013 | policy metric, off by default | A function with more parameters than `max_parameters` (default 7), or deeper `if`/`while`/`for`/`switch` nesting than `max_nesting` (default 5). |
 | P010 | ban, off by default | An unwrap that can trap needs a written reason: `.?` and `orelse unreachable`, outside test blocks. |
 | P011 | ban, off by default | `undefined` outside a test needs a written reason. |
-| P012 | ban, off by default | Debugging left in the code needs a written reason: `@breakpoint()`, and a `@panic` (or std's `debug.panic`) whose message marks it unfinished: a string literal, or literals joined by `++`, starting with `todo`, `fixme`, `unimplemented` or `not implemented`. |
+| P012 | ban, off by default | Debugging left in the code needs a written reason: `@breakpoint()`, and a `@panic` (or std's `debug.panic`) whose message marks it unfinished: a string literal, or literals joined by `++`, starting with `todo`, `fixme`, `unimplemented` or `not implemented`, written in place or as a `const`'s value reached through the consts that alias it. A call, a `comptime` block, a parameter or a `var` is no such message. |
 | P014 | hygiene | Standard output or standard error written through a positional writer: a call whose every callee is std's `Io.File.writer`, whose receiver is a call whose every callee is std's `Io.File.stdout` or `Io.File.stderr`, as written or as the value of a `const` in the same file it names, through parentheses, `try`, `orelse`, `catch` and an `if`'s or a `switch`'s results. A receiver that is a stream in one branch is reported. A `var`, a parameter and a field are not followed, and what glint does not know is silent. Test code is read too. The answer is `writerStreaming`, or ensign's streaming stdout and stderr. |
 
 ### Rules a package declares
@@ -105,7 +106,7 @@ entries of the vocabulary, under the ids aegis declares. As aegis declares them 
 
 | ID | Kind | Reads | Construct |
 |---|---|---|---|
-| A001 | ban | governed | Any touch of a governed type's internal field, a struct literal naming one, and any cast or reflection over a governed type, outside aegis. Reflection is a reflective builtin, or a governed type or value named to one of std's readers of a value (fmt print, json and zon stringify, autoHash, expectEqual, mem.eql, asBytes, toBytes, meta.eql) or makers of a type (mem.zeroes, bytesToValue, meta.fields and the rest), two tables in `Governed.zig`; any other std call is none. A print reads a literal format's placeholders: a governed argument printed only by `{f}` or `{*}` is none. |
+| A001 | ban | governed | Any touch of a governed type's internal field, a struct literal naming one, and any cast or reflection over a governed type, outside aegis. Reflection is a reflective builtin, or a governed type or value named to one of std's readers of a value (fmt print, log's printers, Io.Writer.printValue, json.fmt, json and zon stringify, autoHash, expectEqual, mem.eql, asBytes, toBytes, meta.eql) or makers of a type (mem.zeroes, bytesToValue, meta.fields and the rest), two tables in `Governed.zig`; any other std call is none. A print reads a literal format's placeholders: a governed argument printed only by `{f}` or `{*}` is none. |
 | A004 | hygiene | exits | An exit's result (`raw` on int.Checked, Saturating, Ranged, id.Id, and units' Count, Bytes, Bits, Duration, Instant) given straight to the arithmetic Zig checks (`+ - * / %`, negation, their assignments), a comparison or a narrowing cast; bits, shifts, wrapping and saturating arithmetic check nothing to lose. |
 | A007 | ban | replaces | std's Io.Mutex, Io.RwLock, Io.Condition and futex functions, Io.Event, atomic.Value and the atomic builtins, atomic.Mutex, each with aegis's answer. Io.Semaphore has no answer and is not banned. |
 | A008 | ban | replaces | crypto.secureZero, timing_safe.eql and compare, and every key type by its declaration (a reference ban: even `Secret(KeyPair)` names it). |
@@ -113,7 +114,7 @@ entries of the vocabulary, under the ids aegis declares. As aegis declares them 
 | A011 | ban | replaces | Io.Duration's and Io.Timestamp's raw-integer functions and fields, and std.time's `*_per_*` constants. |
 | A012 | ban, off by default | replaces | A std container that grows without a stated limit, where the project selects it: bounded's types hold a capacity the program states. |
 | A013 | ban | replaces | std's `debug.assert`, answered by aegis's assert. |
-| A015 | ban | replaces | Io.File, Io.Dir, net.Stream, net.Server and process.Child held by value in a struct field. |
+| A015 | ban | replaces | Io.File, Io.Dir, net.Stream, net.Server and process.Child held by value in a struct field: as its type, through optionals, arrays and error unions, or in the compiled by-value members of a container no selected file declares (std's `EnumArray(E, File)`, another package's), never into aegis's answers. A type `@Struct`, `@Union` or `@Tuple` builds is read by its compiled members, its site the field type written in place, else the builtin; one the compilation emits no type for is counted. |
 | A021 | ban, off by default | replaces | An unordered acquisition on aegis's guards, where the project selects ordering. |
 
 ## The package vocabulary (version 2)
