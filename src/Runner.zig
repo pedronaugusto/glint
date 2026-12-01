@@ -522,6 +522,49 @@ const reach_tests = struct {
         }
     }
 };
+const counted_tests = struct {
+    const id: rules.Rule = @fromBackingInt(1002); // safe: a test's own extension identity.
+    /// Each `n` read: a finding unless the compilation types it a number; counted where its type is unknown.
+    fn check(c: *Context) Context.Error!void {
+        const tree = &c.project.at(c.file).file.tree;
+        for (0..tree.nodes.len) |i| {
+            const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i)); // safe: a test's few nodes
+            if (tree.nodeTag(node) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "n")) continue;
+            switch (try c.resolveIn(c.file, node)) {
+                .unknown => |why| try c.unknownAt(id, tree.nodeMainToken(node), why),
+                .primitive => {},
+                else => try c.at(id, tree.nodeMainToken(node), "n is no number"),
+            }
+        }
+    }
+};
+test "a suppression over a site its ban counts is met; where the compiled run decides the site clean, it is stale" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(bytes), "/pkg");
+    defer compiled.deinit();
+    // The sample's lines: `first`, at 5, is held, its `n` a `usize`.
+    const text = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; } // " ++ Suppression.keyword ++ ": NUMBER -- a count\n    pub fn second() usize { return marker; }\n};\nconst marker: usize = 1;\n";
+    var project = try Project.init(gpa, &.{ .{ .name = "src/s.zig", .bytes = text }, .{ .name = "src/o.zig", .bytes = "// o\n" } }, &.{.{ .from = 0, .target = 1, .spelling = "o.zig" }}, .{});
+    defer project.deinit();
+    const project_rules = [_]Context.Rule{.{ .definition = .{ .id = counted_tests.id, .name = "NUMBER", .group = .family_policy, .purpose = "a ban that needs the site's type", .version = 1 }, .check = counted_tests.check }};
+    const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = counted_tests.id, .level = .gate }}, .strict_suppressions = true };
+    // Without roots the site is counted: the suppression met a site of its rule, and stands.
+    var plain = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules });
+    defer plain.deinit();
+    try std.testing.expect(plain.complete);
+    try std.testing.expectEqual(@as(usize, 0), plain.stale_suppressions);
+    try std.testing.expectEqual(@as(usize, 0), plain.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
+    // The compiled run decides it: a number, clean, and the suppression suppresses nothing.
+    var decided = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &.{&compiled} });
+    defer decided.deinit();
+    try std.testing.expectEqual(@as(usize, 0), decided.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 0), decided.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 1), decided.stale_suppressions);
+    try std.testing.expect(!decided.complete);
+}
 test "with compiled roots, a syntactic ban reports in unreached code and a ban that needs a type counts its sites: not reached, or untyped where the compilation gives none" {
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
