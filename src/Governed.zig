@@ -279,9 +279,11 @@ pub fn fieldHolder(self: *Context, node: Ast.Node.Index, by: FieldBuiltin) Conte
 /// names its holder: each governed member its holder has that the name may be is a site; a
 /// holder that does not resolve is the caller's to judge where a governed name may be named.
 fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, named: Typed.FieldName, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
-    // A computed name spells nothing. Reflection over a governed type is the governed ban's own
-    // site (`GovernedState`), one finding whatever the name.
-    if (named == .computed) return;
+    // A computed name spells nothing. Reflection over a governed type's own fields is the
+    // governed ban's own site (`GovernedState`), one finding whatever the name; but a holder
+    // that declares a governed declaration (`@field(std.Io, name)`, `std.Io` declaring `Mutex`)
+    // may hand it out under any name it computes: a site the run cannot decide.
+    if (named == .computed) return computedSite(self, governed, renamed, node, by, unread);
     // A name of the fields or tags of the very type the holder is, or holds, is a field's or a
     // tag's: Zig forbids a declaration of one name with them in a container, so it reaches no
     // declaration, but it does reach a governed field among them.
@@ -308,6 +310,28 @@ fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []con
                     .unknown => |why| return leave(self, unread, node, why),
                 }
             }
+        };
+    }
+}
+
+/// A field builtin whose name is computed: unread (`comptime_dependent`) where its holder
+/// declares a governed declaration that is no field, or an alias of one, under that name; none
+/// where it declares none, as the builtin reaches only its holder's own members.
+fn computedSite(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, unread: *std.ArrayList(Unread)) Context.Error!void {
+    if (by.holder == null) return;
+    const tree = &self.project.at(self.file).file.tree;
+    const site = tree.nodeMainToken(node);
+    var any = false;
+    for (governed) |g| any = any or (!isField(self, g) and !(self.inTest(site) and g.target.production));
+    if (!any) return;
+    const value = try fieldHolder(self, node, by);
+    if (value == .unknown) return leave(self, unread, node, value.unknown);
+    var options: std.ArrayList(Typed.Container) = .empty;
+    try containers(self, value, &options);
+    for (governed, renamed) |g, names| {
+        if (isField(self, g) or (self.inTest(site) and g.target.production)) continue;
+        for (options.items) |container| for ([_][]const []const u8{ &.{g.name}, names }) |list| for (list) |name| {
+            if (self.member(container, name) != null) return leave(self, unread, node, .comptime_dependent);
         };
     }
 }
