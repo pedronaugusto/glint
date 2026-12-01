@@ -693,7 +693,7 @@ test "a container declaration no compiled root emits is not reached; one it emit
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
-    var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(bytes), "/pkg");
+    var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
     defer c.deinit();
     // Lines as the sample declares them: List at 3, its method first at 5, Box(u32) at 9, width
     // at 10, Shape at 11; Gone, at 12, has no entry.

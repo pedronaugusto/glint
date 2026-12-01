@@ -1092,8 +1092,8 @@ fn elfOf(gpa: std.mem.Allocator, info: []const u8, abbrev: []const u8, line: []c
     return elf.bytes.toOwnedSlice(gpa);
 }
 
-fn readBytes(bytes: []const u8) Error!Dwarf {
-    return parse(std.testing.allocator, bytes);
+fn readBytes(gpa: std.mem.Allocator, bytes: []const u8) Error!Dwarf {
+    return parse(gpa, bytes);
 }
 
 fn find(d: *const Dwarf, name: []const u8) ?u32 {
@@ -1105,7 +1105,7 @@ test "an ELF's DWARF: declarations, their container, members, parameters, a bloc
     const gpa = std.testing.allocator;
     const bytes = try sample(gpa);
     defer gpa.free(bytes);
-    var d = try readBytes(bytes);
+    var d = try readBytes(std.testing.allocator, bytes);
     defer d.deinit(gpa);
     const e = d.entries.slice();
     const list = find(&d, "s.List").?;
@@ -1135,10 +1135,10 @@ test "a file cut anywhere, or not ELF, is refused whole" {
     const gpa = std.testing.allocator;
     const bytes = try sample(gpa);
     defer gpa.free(bytes);
-    try std.testing.expectError(error.NotElf64, readBytes(bytes[0..32]));
+    try std.testing.expectError(error.NotElf64, readBytes(std.testing.allocator, bytes[0..32]));
     var cut: usize = 64;
     while (cut < bytes.len) : (cut += 7) {
-        if (readBytes(bytes[0..cut])) |got| {
+        if (readBytes(std.testing.allocator, bytes[0..cut])) |got| {
             var d = got;
             d.deinit(gpa);
             return error.TestUnexpectedResult;

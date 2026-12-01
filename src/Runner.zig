@@ -549,7 +549,7 @@ test "a suppression over a site its ban counts is met; where the compiled run de
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
-    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(bytes), "/pkg");
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
     defer compiled.deinit();
     // The sample's lines: `first`, at 5, is held, its `n` a `usize`.
     const text = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; } // " ++ Suppression.keyword ++ ": NUMBER -- a count\n    pub fn second() usize { return marker; }\n};\nconst marker: usize = 1;\n";
@@ -593,7 +593,7 @@ test "a suppression over a site its hygiene rule cannot decide is met, with no f
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
-    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(bytes), "/pkg");
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
     defer compiled.deinit();
     // The sample's lines: `first`, at 5, is held, its `n` a `usize`.
     const text = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; } // " ++ Suppression.keyword ++ ": WIDTH -- a count\n    pub fn second() usize { return marker; }\n};\nconst marker: usize = 1;\n";
@@ -621,7 +621,7 @@ test "with compiled roots, a syntactic ban reports in unreached code and a ban t
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
-    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(bytes), "/pkg");
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
     defer compiled.deinit();
     // Lines as the sample compiles them: `first`, at 5, is held; `second`, at 6, is not. The
     // file-scope import no root holds (comptime-only) still names its mapped file: no run error.

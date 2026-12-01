@@ -498,7 +498,7 @@ test "a sample's declarations, instances, locals, members and container declarat
     const gpa = std.testing.allocator;
     const bytes = try Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
-    const d = try Dwarf.readBytesForTests(bytes);
+    const d = try Dwarf.readBytesForTests(gpa, bytes);
     var c = try init(gpa, d, "/pkg");
     defer c.deinit();
     const file = (try c.fileId("src/s.zig")).?;
