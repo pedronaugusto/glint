@@ -362,6 +362,121 @@ test "P007 finds a member of std's raw bindings whether std's files are named wi
     try std.testing.expectEqual(slashed.findings, windows.findings);
 }
 
+/// Zig 0.17's layout of `std.posix.POLL`: `std.c.POLL` a switch on the OS whose Windows branch
+/// reads `windows` (as 0.17's names a `ws2_32.POLL` that file does not declare), beside it
+/// `ws2_32`'s bytes; `std.posix.system` libc's or Linux's, or a struct with no `POLL`.
+fn pollFiles(comptime windows: []const u8, comptime ws2_32: []const u8) [7]sources.Extra {
+    return .{
+        .{ .name = "std/std.zig", .bytes =
+        \\pub const c = @import("c.zig");
+        \\pub const os = @import("os.zig");
+        \\pub const posix = @import("posix.zig");
+        },
+        .{ .name = "std/c.zig", .bytes =
+        \\const native_os = @import("builtin").os.tag;
+        \\const linux = @import("std").os.linux;
+        \\const ws2_32 = @import("std").os.windows.ws2_32;
+        \\const Built = @Struct(.auto, null, &.{}, &.{}, &.{});
+        \\pub const POLL = switch (native_os) {
+        \\    .linux => linux.POLL,
+        \\    .windows =>
+        ++ " " ++ windows ++ ",\n" ++
+            \\    .macos => struct {
+            \\        pub const IN = 0x001;
+            \\        pub const OUT = 0x004;
+            \\    },
+            \\    else => @compileError("no POLL"),
+            \\};
+        },
+        .{ .name = "std/os.zig", .bytes =
+        \\pub const linux = @import("os/linux.zig");
+        \\pub const windows = @import("os/windows.zig");
+        },
+        .{ .name = "std/os/linux.zig", .bytes =
+        \\pub const POLL = struct {
+        \\    pub const IN = 0x001;
+        \\    pub const OUT = 0x004;
+        \\};
+        },
+        .{ .name = "std/os/windows.zig", .bytes =
+        \\pub const ws2_32 = @import("windows/ws2_32.zig");
+        },
+        .{ .name = "std/os/windows/ws2_32.zig", .bytes = ws2_32 },
+        .{ .name = "std/posix.zig", .bytes =
+        \\const std = @import("std");
+        \\const builtin = @import("builtin");
+        \\pub const system = if (builtin.link_libc) std.c else switch (builtin.os.tag) {
+        \\    .linux => std.os.linux,
+        \\    else => struct {
+        \\        pub const pid_t = void;
+        \\    },
+        \\};
+        \\pub const POLL = system.POLL;
+        },
+    };
+}
+
+const poll_imports = [_]sources.ExtraImport{
+    .{ .from = 0, .spelling = "c.zig", .target = 1 },
+    .{ .from = 0, .spelling = "os.zig", .target = 2 },
+    .{ .from = 0, .spelling = "posix.zig", .target = 6 },
+    .{ .from = 2, .spelling = "os/linux.zig", .target = 3 },
+    .{ .from = 2, .spelling = "os/windows.zig", .target = 4 },
+    .{ .from = 4, .spelling = "windows/ws2_32.zig", .target = 5 },
+    .{ .from = 1, .spelling = "std", .target = 0 },
+    .{ .from = 6, .spelling = "std", .target = 0 },
+    .{ .spelling = "std", .target = 0 },
+};
+
+/// P007's run of `std.posix.POLL.IN` and `.OUT`, and of the Linux binding's own member, over
+/// `pollFiles(windows, ws2_32)`: its findings, the sites it counted, and its refusals.
+const PollRun = struct { findings: usize, counted: usize, refused: usize, complete: bool };
+fn pollRun(comptime windows: []const u8, comptime ws2_32: []const u8) !PollRun {
+    const files = comptime pollFiles(windows, ws2_32);
+    var project = try sources.projectAs(std.testing.allocator,
+        \\const std = @import("std");
+        \\const posix = std.posix;
+        \\pub fn events(read: bool) i16 {
+        \\    return if (read) posix.POLL.IN else posix.POLL.OUT;
+        \\}
+        \\pub fn raw() i16 {
+        \\    return std.os.linux.POLL.IN;
+        \\}
+    , .{}, &files, &poll_imports);
+    defer project.deinit();
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = .{ .enabled = .empty, .selections = &.{.{ .rule = .P007, .level = .report }} } });
+    defer report.deinit();
+    var result: PollRun = .{ .findings = report.diagnostics.len, .counted = 0, .refused = 0, .complete = report.complete };
+    for (report.outside) |rule| if (std.mem.eql(u8, rule.name, "P007")) {
+        result.counted += rule.sites;
+    };
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P007")) {
+        result.counted += rule.sites;
+    };
+    for (report.errors) |e| if (std.mem.startsWith(u8, e.why, "P007") or std.mem.find(u8, e.why, ": P007 ") != null) {
+        result.refused += 1;
+    };
+    return result;
+}
+
+test "P007 reads std.posix.POLL.IN through each build's POLL, a branch naming a member a namespace it fully knows declares none of being no build's; one it does not fully know is never a pass" {
+    // 0.17's `ws2_32` declares no `POLL`: no build that takes the branch compiles. Every
+    // site is read, the Linux binding's own member alone reported.
+    const absent = try pollRun("ws2_32.POLL", "pub const SOCKET = *opaque {};\n");
+    try std.testing.expectEqual(PollRun{ .findings = 1, .counted = 0, .refused = 0, .complete = true }, absent);
+    // A `ws2_32` whose declarations glint does not fully know (`usingnamespace`, which 0.17
+    // does not parse): what it declares is not known, so `IN` and `OUT` stay unresolved.
+    const unparsed = try pollRun("ws2_32.POLL", "pub const SOCKET = *opaque {};\npub usingnamespace @import(\"more.zig\");\n");
+    try std.testing.expectEqual(@as(usize, 1), unparsed.findings);
+    try std.testing.expect(unparsed.refused != 0);
+    try std.testing.expect(!unparsed.complete);
+    // A comptime-built type's members are the compiler's: the branch is read, never dropped,
+    // and its sites are counted or refused, never passed.
+    const built = try pollRun("Built.POLL", "pub const SOCKET = *opaque {};\n");
+    try std.testing.expectEqual(@as(usize, 1), built.findings);
+    try std.testing.expect(built.counted + built.refused != 0);
+}
+
 test "P007 finds the unchecked operations, a cast nested in another once, a suppression covering one, never an address read or the interface-recovery idiom" {
     try expect(.P007, comptime suppressed(
         \\extern fn write(fd: c_int) c_int;

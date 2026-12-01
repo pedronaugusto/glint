@@ -353,7 +353,7 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             var parts: std.ArrayList(Value) = .empty;
             for (tree.fullSwitch(at).?.ast.cases) |case_node| { // unreachable: the tag is a switch's
                 const target = tree.fullSwitchCase(case_node).?.ast.target_expr; // unreachable: a switch's cases are prongs
-                if (noValue(tree, target)) continue;
+                if (try self.noValue(file, target)) continue;
                 try parts.append(self.gpa, try self.resolveAt(file, target, depth + 1));
             }
             return self.choose(parts.items);
@@ -363,7 +363,7 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
             const otherwise = branch.ast.else_expr.unwrap() orelse return .{ .unknown = .untyped };
             var parts: std.ArrayList(Value) = .empty;
             for ([_]Ast.Node.Index{ branch.ast.then_expr, otherwise }) |target| {
-                if (noValue(tree, target)) continue;
+                if (try self.noValue(file, target)) continue;
                 try parts.append(self.gpa, try self.resolveAt(file, target, depth + 1));
             }
             return self.choose(parts.items);
@@ -372,11 +372,24 @@ fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: us
     }
 }
 
-/// Whether a branch gives no value: `@compileError`, `unreachable`, which no build that takes
-/// another branch reads.
-fn noValue(tree: *const Ast, node: Ast.Node.Index) bool {
+/// Whether a branch gives no value, which no build that takes another branch reads:
+/// `@compileError`, `unreachable`, or a member a namespace whose every declaration glint knows
+/// declares none of (std's `.windows => ws2_32.POLL` where `ws2_32` has no `POLL`): no build
+/// that takes it compiles. Known only for a container the source writes in a file that parsed
+/// and lowered whole; a type built at compile time or a value's is the compiler's to answer,
+/// and a file that did not lower (`usingnamespace`, which 0.17 does not parse) may declare
+/// what its model lacks: the branch is read, as any other.
+fn noValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    const tree = &self.project.at(file).file.tree;
     const at = syntax.ungrouped(tree, node);
-    return tree.nodeTag(at) == .unreachable_literal or syntax.isBuiltin(tree, at, "@compileError");
+    if (tree.nodeTag(at) == .unreachable_literal or syntax.isBuiltin(tree, at, "@compileError")) return true;
+    if (tree.nodeTag(at) != .field_access) return false;
+    const lhs, const name_token = tree.nodeData(at).node_and_token;
+    return switch (try binding.holder(self.gpa, self.project, file, lhs)) {
+        .namespace => |of| self.project.at(of.file).file.status == .parsed and
+            binding.member(self.project, of, try binding.memberName(self.gpa, tree.tokenSlice(name_token))) == null,
+        .choice, .typed, .none, .unknown => false,
+    };
 }
 
 /// What a builtin call gives: an import's root, the container `@This()` is in, a cast's type
