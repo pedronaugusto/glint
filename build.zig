@@ -195,6 +195,8 @@ pub fn dev(b: *std.Build, tools: type) void {
         totals.addFileArg(report[0]);
     }
     rule_readers_step.dependOn(&totals.step);
+    // Its tests run the build's own compiler (`tools.zig`) on Zig's lib sources; a machine
+    // without them skips them, saying which it lacks.
     const rule_readers_tests = b.addTest(.{ .root_module = rule_readers.root_module, .filters = if (filter) |f| &.{f} else &.{} });
     test_step.dependOn(&b.addRunArtifact(rule_readers_tests).step);
     check.dependOn(&rule_readers.step);
