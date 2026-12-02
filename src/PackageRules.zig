@@ -246,7 +246,7 @@ pub fn table(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) (bind
         .name = declared.id,
         .group = .family_policy,
         .purpose = declared.purpose,
-        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default },
+        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default, .root = @backingInt(declared.file) },
     };
     return definitions;
 }

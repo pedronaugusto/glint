@@ -14,6 +14,7 @@ const Fix = @import("Fix.zig");
 const Builtins = @import("Builtins.zig");
 const Metrics = @import("Metrics.zig");
 const PackageRules = @import("PackageRules.zig");
+const RuleReach = @import("RuleReach.zig");
 const Replaced = @import("Replaced.zig");
 const GovernedState = @import("GovernedState.zig");
 
@@ -120,6 +121,8 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     // given to another.
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
+    var reach: RuleReach = .init(gpa, project);
+    defer reach.deinit();
     for (project.sources) |*source| {
         // A ZON file is data, not code: no rule runs on it and it raises no run error;
         // what it holds is read through the value an import of it resolves to.
@@ -163,6 +166,8 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         if (file.status == .parsed) for (definitions) |definition| {
             const declared_by = definition.declared orelse continue;
             if (!runner.config.has(definition.id)) continue;
+            // A package's rules bind the files whose module graph has the package.
+            if (!try reach.reaches(runner.file, @fromBackingInt(declared_by.root))) continue;
             switch (declared_by.reads) {
                 .replaces => try Replaced.check(&context, definition),
                 .governed => try GovernedState.check(&context, definition),

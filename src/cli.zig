@@ -915,8 +915,8 @@ test "the packages' rules on by default run unless a profile of none or --only s
     defer arena.deinit();
     const a = arena.allocator();
     const declared = [_]Rule.Definition{
-        .{ .id = @fromBackingInt(2000), .name = "X001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = true } },
-        .{ .id = @fromBackingInt(2001), .name = "X002", .group = .family_policy, .purpose = "q", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = false } },
+        .{ .id = @fromBackingInt(2000), .name = "X001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
+        .{ .id = @fromBackingInt(2001), .name = "X002", .group = .family_policy, .purpose = "q", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
     var plain = try testOptions(a, .{});
     try resolve(a, &plain, &declared);

@@ -1093,6 +1093,51 @@ test "a governed value given to a std reader A001 names is counted not reached i
     try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
+test "a package's declared rule binds the files whose module graph reaches the package, and no other" {
+    // `pkg` declares that std.debug.assert is replaced. The library's root imports it, so the
+    // root and the helper its root compiles are bound; a tool that imports only std is not, nor
+    // is production code only a test imports beside `pkg`. (The test's own call is test code,
+    // which a ban does not judge.)
+    const P = glint.Project;
+    const call = "const std = @import(\"std\");\npub fn f(x: u8) void { std.debug.assert(x != 0); }\n";
+    const inputs = [_]P.Input{
+        .{ .name = "lib/root.zig", .bytes = "const pkg = @import(\"pkg\");\npub const helper = @import(\"helper.zig\");\n" ++ call },
+        .{ .name = "lib/helper.zig", .bytes = call },
+        .{ .name = "tool.zig", .bytes = call },
+        .{ .name = "tested.zig", .bytes = call },
+        .{ .name = "t.zig", .bytes = "const pkg = @import(\"pkg\");\nconst tested = @import(\"tested.zig\");\n" ++ call, .classification = .@"test" },
+        .{ .name = "pkg.zig", .bytes =
+        \\const std = @import("std");
+        \\pub fn check(ok: bool) void { if (!ok) @panic("check"); }
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = "checks", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X002, .decl = std.debug.assert, .with = .{check}, .why = "w" }} };
+        , .selected = false, .package = "pkg", .fingerprint = 9 },
+        .{ .name = "std.zig", .bytes = "pub const debug = @import(\"debug.zig\");", .selected = false },
+        .{ .name = "debug.zig", .bytes = "pub fn assert(ok: bool) void { if (!ok) unreachable; }", .selected = false },
+    };
+    const imports = [_]P.Import{
+        .{ .from = 0, .spelling = "pkg", .target = 5 },
+        .{ .from = 0, .spelling = "helper.zig", .target = 1 },
+        .{ .from = 4, .spelling = "pkg", .target = 5 },
+        .{ .from = 4, .spelling = "tested.zig", .target = 3 },
+        .{ .from = 5, .spelling = "std", .target = 6 },
+        .{ .from = 6, .spelling = "debug.zig", .target = 7 },
+        .{ .from = 0, .spelling = "std", .target = 6 },
+        .{ .from = 1, .spelling = "std", .target = 6 },
+        .{ .from = 2, .spelling = "std", .target = 6 },
+        .{ .from = 3, .spelling = "std", .target = 6 },
+        .{ .from = 4, .spelling = "std", .target = 6 },
+    };
+    var project = try P.init(std.testing.allocator, &inputs, &imports, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.package_defaults = true;
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    var bound: [5]usize = @splat(0);
+    for (report.diagnostics) |diagnostic| bound[@backingInt(diagnostic.span.file)] += 1;
+    try std.testing.expectEqual([5]usize{ 1, 1, 0, 0, 0 }, bound);
+}
+
 test "Z012 with no exported root stated says nothing of file-level public declarations (8f)" {
     // Hygiene reports only what it is sure of: without a root the build exports, nothing proves a
     // file's `pub` reaches a consumer. The same file, stated as a root, is reported.

@@ -480,6 +480,9 @@ pub const Definition = struct {
         reads: Reads,
         /// Whether a run selects it unasked.
         default: bool,
+        /// The module root that declares it, by its position among the project's files: the
+        /// rule applies to the files whose module graph reaches it (RuleReach).
+        root: u32,
     };
 };
 /// Metadata is shared by suppression, reporting and project rule registration.
