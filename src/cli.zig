@@ -642,19 +642,39 @@ pub const ExecuteError = error{
 /// Runs glint on `args`, the program's name first: the report, help or version to `writer`,
 /// a mistake in the arguments to `problems`.
 pub fn execute(gpa: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, problems: *std.Io.Writer, setup: Options) ExecuteError!u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostic: ensign.Diagnostic = .{};
+    const line = if (args.len == 0) args else args[1..];
+    const request = switch (ensign.parse(Request, arena.allocator(), line, .{ .diagnostic = &diagnostic }) catch |err| return refused(err, diagnostic, problems)) {
+        .parsed => |parsed| parsed,
+        // `Request` leaves `--help` to the arguments and has no version, and a completion is
+        // answered only where the environment is given.
+        .help, .version, .complete => unreachable,
+    };
+    return executeRequest(gpa, io, request, writer, problems, setup);
+}
+
+/// `execute` over the process's own arguments, as ensign reads them (`parseArgs`, which decodes
+/// them where the system's are not UTF-8): the program's entry.
+pub fn executeArgs(gpa: std.mem.Allocator, io: std.Io, args: std.process.Args, writer: *std.Io.Writer, problems: *std.Io.Writer, setup: Options) ExecuteError!u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var diagnostic: ensign.Diagnostic = .{};
+    const request = switch (ensign.parseArgs(Request, arena.allocator(), args, .{ .diagnostic = &diagnostic }) catch |err| return refused(err, diagnostic, problems)) {
+        .parsed => |parsed| parsed,
+        // As in `execute`: no environment is given, so no completion is asked.
+        .help, .version, .complete => unreachable,
+    };
+    return executeRequest(gpa, io, request, writer, problems, setup);
+}
+
+fn executeRequest(gpa: std.mem.Allocator, io: std.Io, request: Request, writer: *std.Io.Writer, problems: *std.Io.Writer, setup: Options) ExecuteError!u8 {
     const project_rules = setup.project_rules;
     const store = setup.store;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var diagnostic: ensign.Diagnostic = .{};
-    const line = if (args.len == 0) args else args[1..];
-    const request = switch (ensign.parse(Request, a, line, .{ .diagnostic = &diagnostic }) catch |err| return refused(err, diagnostic, problems)) {
-        .parsed => |parsed| parsed,
-        // `Request` leaves `--help` to the arguments and has no version, and only
-        // `parseArgs` answers a completion.
-        .help, .version, .complete => unreachable,
-    };
     const requested = try Result.request(request.result, request.run_id);
     var record: Result.Record = .{ .run_id = if (requested) |req| req.run_id else "", .version = 1, .completed = false, .outcome = .running, .sources = 0, .findings = 0, .suppressed = 0, .output_bytes = 0, .output_sha256 = "" };
     try Result.publish(a, io, requested, record);
