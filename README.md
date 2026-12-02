@@ -1,13 +1,15 @@
 # glint
 
 glint is a linter for Zig. It reads source with Zig's own parser and lowering, resolves what each reference
-names, and reports two kinds of rule:
+names, takes every type from the compiler itself (the DWARF of the package's compiled roots), and reports two
+kinds of rule:
 - a **ban**: a construct is not used outside a declared seam, and every site is a finding;
 - **hygiene**: dead code, unused imports, naming, length, deprecations, reported only where glint is certain.
 
 A run ends in findings, reports, or a run error that says what glint could not read and how to fix it. There
-is no "undecided" result, and glint does not prove a program safe. A package can declare its own rules: aegis
-does, so a program that imports aegis is checked against going around it.
+is no "undecided" result, and glint does not prove a program safe. A site in code no compiled root holds is
+counted as not reached, by rule, and never decided. A package can declare its own rules: aegis does, so code
+whose module imports aegis is checked against going around it.
 
 ## Install
 
@@ -25,7 +27,7 @@ zig build -Doptimize=safe
 
 glint is 0.x and tracks Zig 0.17.x. A breaking change comes only in a minor release (0.8 to 0.9), with a
 CHANGELOG entry saying what changed and what to write instead; a patch release never breaks. A configuration
-naming a rule 0.8 removed is refused with its replacement, or with "remove it" where it has none.
+or a command line naming a rule glint does not have is refused by name.
 
 ## Usage
 
@@ -35,12 +37,22 @@ glint --reviewed src/main.zig               # every rule not off by default
 glint --only Z026 --only D001 src/main.zig  # just these rules
 glint --config glint.json --files-from list.txt
 glint --format json src/main.zig            # text, json or sarif
+glint --compiled zig-out/roots/tests.o src/main.zig   # types from a compiled root
 ```
 
 Inputs are explicit files, or a newline-separated `--files-from` list. Relative imports are followed within
 the input directories. `--module NAME=FILE` maps a named module, `--package NAME=DIR` names the package a
 directory holds, and `--zig-lib-path DIR` finds std. An import no mapping names is a run error that says how to
 map it. `glint --help` lists every option.
+
+Types come from compiled roots, `--compiled BINARY` (repeated): an object the package's build compiled for
+x86_64 Linux with Zig's self-hosted backend (`-fno-llvm -fno-lld`), whose DWARF gives each local's and
+parameter's type and says which functions were compiled. A ban that needs a site's type reports it as not
+reached where no root holds the function, and a run without roots decides no typed site. preflight's lint
+builds the roots through the package's own build (`preflight-compiled-roots`): every test, every module the
+package exports and every artifact it builds for x86_64 Linux, each public container reached, and its build
+scripts. Code for another system or architecture, and a generic function nothing instantiates, no root
+compiles: its sites are not reached, as they are for the compiler.
 
 Exit 0 means a completed run with no findings, 1 findings, and 2 a run error or a failure (arguments, input,
 output, tool or cancellation).
@@ -79,6 +91,7 @@ vocabulary, the configuration, run errors, and what glint does not claim.
   arithmetic widened, large stack arrays, NaN and inexact float comparisons, and more).
 - **Not in scope**: proving that a program cannot panic, tracking input or overflow, or the lifetime of a
   pointer. Those belong to ReleaseSafe, to aegis's types, and to each package's fuzzing and testing allocator.
-  glint never runs the checked project's build or its comptime code.
+  glint itself never runs the checked project's build or its comptime code: the compiled roots it reads are
+  built by its caller.
 
 MIT. See [LICENSE](LICENSE).
