@@ -1087,6 +1087,7 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.variant, true, &.{.{ Attribute.discr_value, Form.udata }} },
         .{ Tag.imported_declaration, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.ZIG_parent, Form.ref4 } } },
         .{ Tag.lexical_block, true, &.{ .{ Attribute.low_pc, Form.addr }, .{ Attribute.high_pc, Form.data4 } } },
+        .{ Tag.structure_type, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata }, .{ Attribute.declaration, Form.flag_present } } },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -1109,7 +1110,9 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
 /// block, is a `usize`, and a declaration `width` whose line is `List`'s plus 7; an instance
 /// `Box(u32)` (line 9) with a member `value` of type `usize` and a method `get` returning one;
 /// a tagged union `Shape` (line 11) whose variant part holds its tag and the fields `circle`
-/// and `square`; and `alias`, a declaration of `s` whose value is another's.
+/// and `square`; and `alias`, a declaration of `s` whose value is another's. Before `s`, a
+/// declaration of a container a test block of `s.zig` declares, which names its file and no
+/// line, as `s` does.
 fn sample(gpa: std.mem.Allocator) ![]u8 {
     var abbrev = try sampleAbbrev(gpa);
     defer abbrev.deinit();
@@ -1128,6 +1131,9 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
     const usize_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
     try info.u(2);
     try info.str("usize");
+    try info.u(17);
+    try info.str("s.test.a block.Run");
+    try info.u(0);
     const file_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
     try info.u(3);
     try info.str("s");

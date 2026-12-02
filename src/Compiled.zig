@@ -372,8 +372,13 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
                 // (`initialGroups__struct_4146`, `Io.File.Permissions__enum_0`) name their file
                 // and no line too. A file is a structure, never an enum or a union. A module's
                 // root is the one the module's entry encloses under the module's name.
-                if (kinds[i] == .structure and e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and files[i] != none and fileStructName(names[i])) {
-                    _ = try c.file_structs.getOrPutValue(gpa, files[i], i);
+                // A container a function or test declares names its file and no line as well, and
+                // its declaration may come first (airlock's `Scan.test.<name>.Run`): a file's
+                // structure is a definition, and the shortest name of its file's, as each
+                // container in a file is named under the file's.
+                if (kinds[i] == .structure and e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and !e.items(.declaration)[i] and files[i] != none and fileStructName(names[i])) {
+                    const known = try c.file_structs.getOrPut(gpa, files[i]);
+                    if (!known.found_existing or names[i].len < names[known.value_ptr.*].len) known.value_ptr.* = i;
                     const p = parents[i];
                     if (p != none and kinds[p] == .module and std.mem.eql(u8, names[p], names[i])) _ = try c.module_roots.getOrPutValue(gpa, names[i], i);
                 }
