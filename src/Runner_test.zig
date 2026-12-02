@@ -1138,6 +1138,58 @@ test "a package's declared rule binds the files whose module graph reaches the p
     try std.testing.expectEqual([5]usize{ 1, 1, 0, 0, 0 }, bound);
 }
 
+test "a package's lint_rules naming what it replaces is declaration data: no rule reports it there, and the same declaration called is reported" {
+    // `pkg` calls std.debug.assert once and names it in its table. A project's P006 and `other`'s
+    // X003 (which `pkg` imports, so it binds there) each ban it: each reports the call alone.
+    const P = glint.Project;
+    const inputs = [_]P.Input{
+        .{ .name = "pkg.zig", .bytes =
+        \\const std = @import("std");
+        \\const other = @import("other");
+        \\pub fn check(ok: bool) void { if (!ok) @panic("check"); }
+        \\pub fn use(x: u8) void { std.debug.assert(x != 0); }
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = "checks", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X002, .decl = std.debug.assert, .with = .{check}, .why = "w" }} };
+        , .package = "pkg", .fingerprint = 9 },
+        .{ .name = "other.zig", .bytes =
+        \\const std = @import("std");
+        \\pub fn ensure(ok: bool) void { if (!ok) @panic("ensure"); }
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X003, .name = "ensures", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X003, .decl = std.debug.assert, .with = .{ensure}, .why = "w" }} };
+        , .selected = false, .package = "other", .fingerprint = 8 },
+        .{ .name = "std.zig", .bytes = "pub const debug = @import(\"debug.zig\");", .selected = false },
+        .{ .name = "debug.zig", .bytes = "pub fn assert(ok: bool) void { if (!ok) unreachable; }", .selected = false },
+    };
+    const imports = [_]P.Import{
+        .{ .from = 0, .spelling = "std", .target = 2 },
+        .{ .from = 0, .spelling = "other", .target = 1 },
+        .{ .from = 1, .spelling = "std", .target = 2 },
+        .{ .from = 2, .spelling = "debug.zig", .target = 3 },
+    };
+    var project = try P.init(std.testing.allocator, &inputs, &imports, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.package_defaults = true;
+    config.selections = &.{.{ .rule = .P006, .level = .gate }};
+    config.disallowed = &.{.{ .source = "std", .declaration = "debug.assert", .reason = "checks belong to pkg", .replacement = "pkg.check" }};
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expect(report.complete);
+    const table = std.mem.find(u8, inputs[0].bytes, "pub const lint_rules").?;
+    var names: [2][]const u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len);
+    for (report.diagnostics, &names) |diagnostic, *name| {
+        try std.testing.expectEqual(@as(u32, 0), @backingInt(diagnostic.span.file));
+        try std.testing.expect(diagnostic.span.start < table);
+        name.* = diagnostic.name;
+    }
+    std.mem.sort([]const u8, &names, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    try std.testing.expectEqualStrings("P006", names[0]);
+    try std.testing.expectEqualStrings("X003", names[1]);
+}
+
 test "Z012 with no exported root stated says nothing of file-level public declarations (8f)" {
     // Hygiene reports only what it is sure of: without a root the build exports, nothing proves a
     // file's `pub` reaches a consumer. The same file, stated as a root, is reported.

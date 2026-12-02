@@ -372,6 +372,7 @@ pub fn emitFixed(self: *RuleContext, rule: rules.Rule, start: u32, end: u32, mes
         if (span.start > span.end or span.end > (try self.project.source(target)).len) return error.InvalidHandle;
     }
     for (fix) |e| if (e.start > e.end or e.end > bytes.len) return error.InvalidHandle;
+    if (self.declarationData(start)) return;
     // Rules may retain no temporary message storage in the report: the sink copies it.
     return self.sink.diagnostic(self.sink, rule, start, end, message, related, fix);
 }
@@ -411,6 +412,7 @@ pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, wh
     const tree = try self.project.syntax(try self.source());
     if (token >= tree.tokens.len) return error.InvalidHandle;
     const start = tree.tokenStart(token);
+    if (self.declarationData(start)) return;
     if (why == .not_reached) return self.sink.not_reached(self.sink, rule, start);
     switch (why.meaning()) {
         .outside => return self.sink.outside(self.sink, rule, start),
@@ -426,7 +428,23 @@ pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, wh
 pub fn undecidedAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex) Error!void {
     const tree = try self.project.syntax(try self.source());
     if (token >= tree.tokens.len) return error.InvalidHandle;
+    if (self.declarationData(tree.tokenStart(token))) return;
     return self.sink.undecided(self.sink, rule, tree.tokenStart(token));
+}
+/// Whether byte `start` of the checked file lies in the initializer of its `lint_rules`: the
+/// package's declaration, data glint reads (PackageRules), never a use. A table naming what its
+/// rule replaces (`.decl = std.posix.read`) or a governed type names it, so no rule reports a
+/// site there; what glint cannot read of the table is the table's own problem
+/// (`Runner.declarationProblems`).
+fn declarationData(self: *const RuleContext, start: u32) bool {
+    const decl = binding.member(self.project, binding.rootOf(self.project, self.file), "lint_rules") orelse return false;
+    const held = self.project.at(self.file);
+    const declared = held.model.declarations[@backingInt(decl.index)];
+    if (declared.kind != .variable) return false;
+    const tree = &held.file.tree;
+    const init = (tree.fullVarDecl(declared.node) orelse return false).ast.init_node.unwrap() orelse return false;
+    const last = tree.lastToken(init);
+    return start >= tree.tokenStart(tree.firstToken(init)) and start < tree.tokenStart(last) + tree.tokenSlice(last).len;
 }
 /// Whether a token is test code: inside a `test` block, or in an input the caller classifies as a
 /// test or the configuration's `test_inputs` names, whoever runs glint. Nothing else is: a file

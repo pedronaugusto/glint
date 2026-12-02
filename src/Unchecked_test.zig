@@ -348,6 +348,50 @@ fn windowsNamed(comptime files: []const sources.Extra) [files.len]sources.Extra 
     return out;
 }
 
+/// The P007 and P006 findings of `program`, a file of package `pkg`, where P006 bans std's
+/// whole-file read.
+fn bannedUses(program: []const u8) ![2]usize {
+    var project = try sources.projectAs(std.testing.allocator, program, .{ .package = "pkg" }, &std_files, &std_imports);
+    defer project.deinit();
+    var config: glint.Config = .{ .enabled = .empty, .selections = &.{ .{ .rule = .P007, .level = .gate }, .{ .rule = .P006, .level = .gate } } };
+    config.disallowed = &.{.{ .source = "std", .declaration = "Io.Dir.readFileAlloc", .reason = "a whole-file read", .replacement = "a bounded read" }};
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    // Only these rules' errors count: aegis's `.replaces` entries name std declarations this
+    // fixture's std need not have (runAs).
+    for (report.errors) |e| try std.testing.expect(!std.mem.startsWith(u8, e.why, "P006:") and !std.mem.startsWith(u8, e.why, "P007:"));
+    var found: [2]usize = @splat(0);
+    for (report.diagnostics) |d| switch (d.rule) {
+        .P007 => found[0] += 1,
+        .P006 => found[1] += 1,
+        else => {},
+    };
+    return found;
+}
+
+test "a package's lint_rules naming a raw binding and a whole-file read is declaration data: no finding in it, the same names used in code still found" {
+    const code =
+        \\const std = @import("std");
+        \\pub fn spawn(a: *std.c.posix_spawnattr_t) c_int {
+        \\    return std.c.posix_spawnattr_init(a);
+        \\}
+        \\pub fn whole(dir: std.Io.Dir, io: anytype, gpa: anytype) ![]u8 {
+        \\    return std.Io.Dir.readFileAlloc(dir, io, "f", gpa, 1 << 20);
+        \\}
+        \\
+    ;
+    const table =
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = "doors", .kind = .ban, .reads = .replaces, .default = false, .purpose = "p" }}, .replaces = .{
+        \\    .{ .rule = .X002, .decl = std.c.posix_spawnattr_init, .with = .{spawn}, .why = "the raw call, at the seam" },
+        \\    .{ .rule = .X002, .decl = std.Io.Dir.readFileAlloc, .with = .{whole}, .why = "a bounded read" },
+        \\} };
+        \\
+    ;
+    const used = try bannedUses(code);
+    try std.testing.expect(used[0] != 0 and used[1] != 0);
+    try std.testing.expectEqual(used, try bannedUses(code ++ table));
+}
+
 test "P007 finds a member of std's raw bindings whether std's files are named with / or with \\ (Windows)" {
     const program =
         \\const std = @import("std");
