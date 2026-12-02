@@ -5,7 +5,10 @@
 //! `ZIG_comptime_value`, `ZIG_decl_line_relative`): a Zig release changes what this reads only
 //! where std.dwarf does, and a reader for it is a directory of its own beside this one. Every
 //! count and offset is checked against the bytes it reads; a file that breaks one is refused
-//! whole. Lexical blocks are read through: an entry's parent is its nearest entry kept.
+//! whole. Lexical blocks are read through: an entry's parent is its nearest entry kept. Each
+//! scope a local may be declared in (a function's code, an inlined call's, a lexical block) is
+//! kept apart with its addresses (`blocks`), and an entry names its innermost one: with a unit's
+//! line program (`rows`), the source positions a local's own code holds.
 const std = @import("std");
 const aegis = @import("aegis");
 const Tag = std.dwarf.TAG;
@@ -22,6 +25,9 @@ entries: std.MultiArrayList(Entry),
 offsets: []const u32,
 /// Each compilation unit, in order.
 units: []const Unit,
+/// Each scope a local may be declared in, by index (`Entry.block`): a function's code, an inlined
+/// call's or a lexical block's, with the addresses of its code.
+blocks: std.MultiArrayList(Block),
 /// How many entries named their line relative to another (`ZIG_decl_line_relative`) or their
 /// call's (`ZIG_call_line_relative`): read as offsets from that entry's line (`relative`).
 relative_lines: usize,
@@ -119,7 +125,35 @@ pub const Entry = struct {
     const_value: ?u64 = null,
     /// A declaration, defined elsewhere (`declaration`).
     declaration: bool = false,
+    /// The innermost scope enclosing it (`blocks`), by index; `none` outside every function.
+    block: u32 = none,
 };
+
+/// A scope a local may be declared in: its code's addresses, `low` to `high` (both 0 where it
+/// states none, or states them other than as a pair), and the scope enclosing it.
+pub const Block = struct {
+    kind: Scope,
+    low: u64,
+    high: u64,
+    /// The enclosing block, by index; `none` for a function's own.
+    parent: u32,
+    unit: u32,
+
+    pub const Scope = enum { function, inlined, lexical };
+
+    fn kindOf(tag: u64) ?Scope {
+        return switch (tag) {
+            Tag.subprogram => .function,
+            Tag.inlined_subroutine => .inlined,
+            Tag.lexical_block => .lexical,
+            else => null,
+        };
+    }
+};
+
+/// One row of a line program: the source position of the code at `address`. `file` indexes its
+/// unit's `files`; `line` and `column` are 1-based, 0 where the program states none.
+pub const Row = struct { address: u64, file: u32, line: u32, column: u32 };
 
 pub const Unit = struct {
     /// The unit's entry, by index.
@@ -127,6 +161,8 @@ pub const Unit = struct {
     /// The files its entries name (`decl_file`, `call_file`), by index: a directory joined to a
     /// name, as its line program writes them.
     files: []const []const u8,
+    /// Its line program's offset in `.debug_line`, where it names one.
+    line_program: ?u64 = null,
 };
 
 /// The DWARF sections the reader keeps, owned, by name.
@@ -144,8 +180,9 @@ pub const Sections = struct {
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Dwarf {
     var sections = try readSections(gpa, bytes);
     errdefer freeSections(gpa, &sections);
-    var dwarf: Dwarf = .{ .sections = sections, .entries = .empty, .offsets = &.{}, .units = &.{}, .relative_lines = 0 };
+    var dwarf: Dwarf = .{ .sections = sections, .entries = .empty, .offsets = &.{}, .units = &.{}, .blocks = .empty, .relative_lines = 0 };
     errdefer dwarf.entries.deinit(gpa);
+    errdefer dwarf.blocks.deinit(gpa);
     try dwarf.decode(gpa);
     return dwarf;
 }
@@ -158,6 +195,7 @@ pub fn deinit(dwarf: *Dwarf, gpa: std.mem.Allocator) void {
     gpa.free(dwarf.units);
     gpa.free(dwarf.offsets);
     dwarf.entries.deinit(gpa);
+    dwarf.blocks.deinit(gpa);
     freeSections(gpa, &dwarf.sections);
 }
 
@@ -504,6 +542,41 @@ const Read = struct {
     call_relative: ?i64 = null,
     stmt_list: ?u64 = null,
     unit_dir: ?[]const u8 = null,
+    low_pc: ?u64 = null,
+    high_pc: ?u64 = null,
+    /// Its `high_pc` is an offset from `low_pc` (a constant's form), not an address.
+    high_offset: bool = false,
+
+    /// Reads a scope's address attribute: `low_pc`, and `high_pc` as an address or as an offset
+    /// from it. One given by index into an address table (`addrx`) is not read: the scope then
+    /// states no addresses.
+    fn pc(read: *Read, attribute_name: u64, form: u64, value: Value) void {
+        if (value != .unsigned) return;
+        switch (form) {
+            Form.addr, Form.data1, Form.data2, Form.data4, Form.data8, Form.udata => {},
+            else => return,
+        }
+        switch (attribute_name) {
+            Attribute.low_pc => if (form == Form.addr) {
+                read.low_pc = value.unsigned;
+            },
+            Attribute.high_pc => {
+                read.high_pc = value.unsigned;
+                read.high_offset = form != Form.addr;
+            },
+            else => {},
+        }
+    }
+
+    /// The scope's addresses, `low` to `high`; both 0 where it states no pair, or a pair that
+    /// ends before it starts.
+    fn range(read: *const Read) [2]u64 {
+        const low = read.low_pc orelse return .{ 0, 0 };
+        const stated = read.high_pc orelse return .{ 0, 0 };
+        const high = if (read.high_offset) std.math.add(u64, low, stated) catch return .{ 0, 0 } else stated;
+        if (high < low) return .{ 0, 0 };
+        return .{ low, high };
+    }
 
     /// Reads one attribute of an entry of `kind` into `entry`, or into `read`.
     fn attribute(read: *Read, entry: *Entry, kind: Kind, attribute_name: u64, value: Value) Error!void {
@@ -621,8 +694,9 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
             break :blk got.value_ptr.*;
         };
         const unit_index = aegis.int.narrow(u32, units.items.len) orelse return error.InvalidDebugInfo;
-        // The kept entry enclosing each depth: `none` above the unit.
+        // The kept entry enclosing each depth: `none` above the unit; and the innermost block.
         var stack: std.ArrayList(u32) = .empty;
+        var block_stack: std.ArrayList(u32) = .empty;
         var unit_entry: u32 = none;
         var stmt_list: ?u64 = null;
         var unit_dir: []const u8 = "";
@@ -632,15 +706,26 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
             const code = try unit_c.uleb();
             if (code == 0) {
                 if (stack.items.len > 0) _ = stack.pop();
+                if (block_stack.items.len > 0) _ = block_stack.pop();
                 continue;
             }
             const abbrev = table.get(code) orelse return error.InvalidDebugInfo;
             const kind = Kind.of(abbrev.tag);
             var entry: Entry = .{ .kind = kind orelse .unit, .parent = if (stack.items.len > 0) stack.items[stack.items.len - 1] else none, .unit = unit_index, .name = "" };
             var read: Read = .{};
+            const scope = Block.kindOf(abbrev.tag);
             for (abbrev.specs) |spec| {
                 const value = try d.readValue(&unit_c, spec.form, spec.implicit, format);
                 if (kind) |known| try read.attribute(&entry, known, spec.attribute, value);
+                if (scope != null) read.pc(spec.attribute, spec.form, value);
+            }
+            const enclosing_block: u32 = if (block_stack.items.len > 0) block_stack.items[block_stack.items.len - 1] else none;
+            entry.block = enclosing_block;
+            var opened = enclosing_block;
+            if (scope) |block_kind| {
+                opened = aegis.int.narrow(u32, d.blocks.len) orelse return error.InvalidDebugInfo;
+                const range = read.range();
+                try d.blocks.append(gpa, .{ .kind = block_kind, .low = range[0], .high = range[1], .parent = enclosing_block, .unit = unit_index });
             }
             if (entry.kind == .unit) {
                 if (read.stmt_list) |list| stmt_list = list;
@@ -660,12 +745,13 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
             if (abbrev.children) {
                 // A kept entry encloses its children; one not kept (a lexical block) is read through.
                 try stack.append(arena, if (kind != null) kept else entry.parent);
+                try block_stack.append(arena, opened);
             }
         }
         c.at = unit_end;
         if (unit_entry == none) return error.InvalidDebugInfo;
         const files = if (stmt_list) |list| try readFiles(gpa, d.sections, list, offset_size, unit_dir) else try gpa.alloc([]const u8, 0);
-        units.append(gpa, .{ .entry = unit_entry, .files = files }) catch |err| {
+        units.append(gpa, .{ .entry = unit_entry, .files = files, .line_program = stmt_list }) catch |err| {
             for (files) |p| gpa.free(p);
             gpa.free(files);
             return err;
@@ -776,6 +862,99 @@ fn readFiles(gpa: std.mem.Allocator, s: Sections, offset: u64, unit_offset_size:
         }
     } else return error.InvalidDebugInfo;
     return paths.toOwnedSlice(gpa);
+}
+
+/// The rows of `unit`'s line program, by address (in a program's order where two share one):
+/// each the source position of the code from its address on. A sequence's end states no
+/// position and is no row. Empty where the unit names no program. A program that breaks its
+/// header or an opcode's operands refuses the file, as any part of it would.
+pub fn rows(d: *const Dwarf, gpa: std.mem.Allocator, unit: u32) Error![]Row {
+    if (unit >= d.units.len) return gpa.alloc(Row, 0);
+    const offset = d.units[unit].line_program orelse return gpa.alloc(Row, 0);
+    const s = d.sections;
+    if (offset >= s.line.len) return error.InvalidDebugInfo;
+    var c: Cursor = .{ .bytes = s.line, .at = @intCast(offset) }; // safe: below the section's length
+    var length: u64 = try c.fixed(u32);
+    var offset_size: u8 = 4;
+    if (length == 0xffff_ffff) {
+        length = try c.fixed(u64);
+        offset_size = 8;
+    }
+    if (length > s.line.len - c.at) return error.InvalidDebugInfo;
+    c.bytes = s.line[0 .. c.at + @as(usize, @intCast(length))]; // safe: at most what is left
+    const version = try c.fixed(u16);
+    if (version < 2 or version > 5) return error.InvalidDebugInfo;
+    if (version >= 5) try c.skip(2); // address size, segment selector size
+    const header_length = try c.sized(offset_size);
+    const program_start = std.math.add(usize, c.at, std.math.cast(usize, header_length) orelse return error.InvalidDebugInfo) catch return error.InvalidDebugInfo;
+    if (program_start > c.bytes.len) return error.InvalidDebugInfo;
+    const min_instruction = try c.byte();
+    if (version >= 4) _ = try c.byte(); // maximum operations per instruction: 1 on x86_64
+    _ = try c.byte(); // default is_stmt
+    const line_base: i8 = @bitCast(try c.byte());
+    const line_range = try c.byte();
+    const opcode_base = try c.byte();
+    if (line_range == 0 or opcode_base == 0) return error.InvalidDebugInfo;
+    var lengths: [255]u8 = @splat(0);
+    for (lengths[0 .. opcode_base - 1]) |*n| n.* = try c.byte();
+    c.at = program_start;
+
+    var out: std.ArrayList(Row) = .empty;
+    errdefer out.deinit(gpa);
+    const Registers = struct { address: u64 = 0, file: u64 = 1, line: i64 = 1, column: u64 = 0 };
+    // DWARF 5 counts its files from 0, as `files` does; earlier versions from 1, which `files`
+    // holds an empty name at 0 for.
+    var r: Registers = .{};
+    const emit = struct {
+        fn row(list: *std.ArrayList(Row), a: std.mem.Allocator, registers: Registers) Error!void {
+            try list.append(a, .{
+                .address = registers.address,
+                .file = aegis.int.narrow(u32, registers.file) orelse none,
+                .line = if (registers.line > 0) aegis.int.narrow(u32, @as(u64, @intCast(registers.line))) orelse 0 else 0, // safe: positive, checked
+                .column = aegis.int.narrow(u32, registers.column) orelse 0,
+            });
+        }
+    }.row;
+    while (c.at < c.bytes.len) {
+        const opcode = try c.byte();
+        if (opcode >= opcode_base) {
+            const adjusted = opcode - opcode_base;
+            r.address +%= @as(u64, adjusted / line_range) * min_instruction;
+            r.line += @as(i64, line_base) + @as(i64, adjusted % line_range);
+            try emit(&out, gpa, r);
+            continue;
+        }
+        switch (opcode) {
+            0 => {
+                const n = try c.uleb();
+                if (n == 0 or n > c.bytes.len - c.at) return error.InvalidDebugInfo;
+                const end = c.at + @as(usize, @intCast(n)); // safe: at most what is left, checked above
+                const sub = try c.byte();
+                switch (sub) {
+                    std.dwarf.LNE.end_sequence => r = .{},
+                    std.dwarf.LNE.set_address => r.address = try c.sized(std.math.cast(u8, n - 1) orelse return error.InvalidDebugInfo),
+                    else => {},
+                }
+                c.at = end;
+            },
+            std.dwarf.LNS.copy => try emit(&out, gpa, r),
+            std.dwarf.LNS.advance_pc => r.address +%= (try c.uleb()) *% min_instruction,
+            std.dwarf.LNS.advance_line => r.line +%= try c.sleb(),
+            std.dwarf.LNS.set_file => r.file = try c.uleb(),
+            std.dwarf.LNS.set_column => r.column = try c.uleb(),
+            std.dwarf.LNS.const_add_pc => r.address +%= @as(u64, (255 - opcode_base) / line_range) * min_instruction,
+            std.dwarf.LNS.fixed_advance_pc => r.address +%= try c.fixed(u16),
+            else => for (0..lengths[opcode - 1]) |_| {
+                _ = try c.uleb();
+            },
+        }
+    }
+    std.mem.sort(Row, out.items, {}, rowBefore);
+    return out.toOwnedSlice(gpa);
+}
+
+fn rowBefore(_: void, a: Row, b: Row) bool {
+    return a.address < b.address;
 }
 
 /// A DWARF 5 entry list: its formats, then its entries. With `directories`, each entry is a
@@ -907,6 +1086,7 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.variant_part, true, &.{.{ Attribute.discr, Form.ref4 }} },
         .{ Tag.variant, true, &.{.{ Attribute.discr_value, Form.udata }} },
         .{ Tag.imported_declaration, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.ZIG_parent, Form.ref4 } } },
+        .{ Tag.lexical_block, true, &.{ .{ Attribute.low_pc, Form.addr }, .{ Attribute.high_pc, Form.data4 } } },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -1011,6 +1191,14 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
     try info.str("x");
     try info.int(u32, usize_at);
     try info.u(0); // end of block
+    // A lexical block with its addresses, 0x1010 to 0x1020, and its local `y`.
+    try info.u(16);
+    try info.int(u64, 0x1010);
+    try info.int(u32, 0x10);
+    try info.u(9);
+    try info.str("y");
+    try info.int(u32, usize_at);
+    try info.u(0); // end of block
     try info.u(0); // end of first
     try info.u(10);
     try info.str("width");
@@ -1031,7 +1219,8 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
 }
 
 /// The sample's line program: directories `/pkg` and `src`, files `s.zig` (in `src`) and
-/// `other.zig`.
+/// `other.zig`; rows at 0x1000 (`s.zig` 5:5), 0x1010 and 0x1018 (6:9), and 0x1014 (`other.zig`
+/// 2:1, an inlined call's), its sequence ending at 0x1020.
 fn sampleLine(gpa: std.mem.Allocator) !Builder {
     var line: Builder = .{ .gpa = gpa };
     errdefer line.deinit();
@@ -1039,7 +1228,8 @@ fn sampleLine(gpa: std.mem.Allocator) !Builder {
     try line.int(u16, 5);
     try line.bytes.append(gpa, 8);
     try line.bytes.append(gpa, 0);
-    try line.int(u32, 0); // header length, unread
+    const header_length_at = line.bytes.items.len;
+    try line.int(u32, 0); // header length, patched
     try line.bytes.appendSlice(gpa, &.{ 1, 1, 1, 0xfb, 14, 13 });
     try line.bytes.appendSlice(gpa, &.{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 });
     try line.bytes.append(gpa, 1); // directory formats
@@ -1058,6 +1248,15 @@ fn sampleLine(gpa: std.mem.Allocator) !Builder {
     try line.u(1);
     try line.str("other.zig");
     try line.u(0);
+    line.patch32(header_length_at, @intCast(line.bytes.items.len - header_length_at - 4)); // safe: a test's few bytes
+    // The program.
+    try line.bytes.appendSlice(gpa, &.{ 0, 9, std.dwarf.LNE.set_address });
+    try line.int(u64, 0x1000);
+    try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.set_file, 0, std.dwarf.LNS.advance_line, 4, std.dwarf.LNS.set_column, 5, std.dwarf.LNS.copy });
+    try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 0x10, std.dwarf.LNS.advance_line, 1, std.dwarf.LNS.set_column, 9, std.dwarf.LNS.copy });
+    try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 4, std.dwarf.LNS.set_file, 1, std.dwarf.LNS.advance_line, 0x7c, std.dwarf.LNS.set_column, 1, std.dwarf.LNS.copy }); // line 6 - 4
+    try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 4, std.dwarf.LNS.set_file, 0, std.dwarf.LNS.advance_line, 4, std.dwarf.LNS.set_column, 9, std.dwarf.LNS.copy });
+    try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 8, 0, 1, std.dwarf.LNE.end_sequence });
     line.patch32(0, @intCast(line.bytes.items.len - 4)); // safe: a test's few bytes
 
     return line;
@@ -1129,6 +1328,38 @@ test "an ELF's DWARF: declarations, their container, members, parameters, a bloc
     try std.testing.expectEqualStrings("/pkg/src/s.zig", d.path(e.items(.unit)[file], e.items(.file)[file]).?);
     try std.testing.expectEqualStrings("/pkg/other.zig", d.path(0, 1).?);
     try std.testing.expectEqual(@as(?[]const u8, null), d.path(0, 2));
+}
+
+test "a line program's rows, by address, and each local's innermost scope with its addresses" {
+    const gpa = std.testing.allocator;
+    const bytes = try sample(gpa);
+    defer gpa.free(bytes);
+    var d = try readBytes(std.testing.allocator, bytes);
+    defer d.deinit(gpa);
+    const got = try d.rows(gpa, 0);
+    defer gpa.free(got);
+    const want = [_]Row{
+        .{ .address = 0x1000, .file = 0, .line = 5, .column = 5 },
+        .{ .address = 0x1010, .file = 0, .line = 6, .column = 9 },
+        .{ .address = 0x1014, .file = 1, .line = 2, .column = 1 },
+        .{ .address = 0x1018, .file = 0, .line = 6, .column = 9 },
+    };
+    try std.testing.expectEqualSlices(Row, &want, got);
+    const e = d.entries.slice();
+    const b = d.blocks.slice();
+    // `y`'s scope is the block with addresses, inside the function's; `x`'s states none.
+    const y = e.items(.block)[find(&d, "y").?];
+    try std.testing.expectEqual(Block.Scope.lexical, b.items(.kind)[y]);
+    try std.testing.expectEqual(@as(u64, 0x1010), b.items(.low)[y]);
+    try std.testing.expectEqual(@as(u64, 0x1020), b.items(.high)[y]);
+    const function = b.items(.parent)[y];
+    try std.testing.expectEqual(Block.Scope.function, b.items(.kind)[function]);
+    try std.testing.expectEqual(function, e.items(.block)[find(&d, "n").?]);
+    const x = e.items(.block)[find(&d, "x").?];
+    try std.testing.expectEqual(function, b.items(.parent)[x]);
+    try std.testing.expectEqual(b.items(.low)[x], b.items(.high)[x]);
+    // A declaration outside every function is in no scope.
+    try std.testing.expectEqual(none, e.items(.block)[find(&d, "width").?]);
 }
 
 test "a file cut anywhere, or not ELF, is refused whole" {

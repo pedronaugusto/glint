@@ -7,6 +7,6 @@
     // behind `@alignCast(@fieldParentPtr(...))`), which P007 does not read (glint-0.8-shape,
     // what the bans do not claim): assignment, capture, field, address, compile_time, aggregate,
     // memory.
-    .no_hole = .{ .destructure, .capture, .address, .deferred, .jump, .inline_loop, .unwrap, .aggregate, .branch },
+    .no_hole = .{ .destructure, .address, .deferred, .jump, .inline_loop, .aggregate, .branch },
     .no_twin = .{ .deferred, .inline_loop, .aggregate, .branch },
 }

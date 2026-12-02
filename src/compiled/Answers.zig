@@ -299,6 +299,22 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
     const record = model.declarations[@backingInt(index)];
     const owner = functionNode(model, tree, record.scope) orelse return null;
     const line = lineOf(tree, tree.firstToken(owner));
+    // The compilation names a local by its function and name alone. Where the function declares
+    // the name more than once (two loops' `|entry|`), each compiled local is the declaration
+    // whose region its scope's code is in: Zig refuses a name that shadows another, so the
+    // regions, each from its declaration to its scope's end, are apart.
+    var named: std.ArrayList(Model.Declaration.Id) = .empty;
+    for (model.declarations, 0..) |other, j| {
+        if (!std.mem.eql(u8, other.name, record.name)) continue;
+        switch (other.kind) {
+            .variable, .capture, .parameter => {},
+            .function, .field => continue,
+        }
+        if ((functionNode(model, tree, other.scope) orelse continue) != owner) continue;
+        try named.append(gpa, @fromBackingInt(@intCast(j))); // safe: declarations are counted in u32
+    }
+    var regions: std.ArrayList(Region) = .empty;
+    if (named.items.len > 1) for (named.items) |each| try regions.append(gpa, regionOf(model, tree, model.declarations[@backingInt(each)]));
     var types: std.ArrayList(Type) = .empty;
     var held = false;
     for (compiled) |c| {
@@ -306,7 +322,12 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
         const place: Compiled.Place = .{ .file = compiled_file, .line = line };
         if (!c.holds(place)) continue;
         held = true;
-        for (try c.localTypes(gpa, place, record.name)) |t| {
+        for (try c.localEntries(gpa, place, record.name)) |each| {
+            if (regions.items.len > 1) {
+                const which = (try placed(gpa, c, each, compiled_file, regions.items)) orelse return null;
+                if (named.items[which] != index) continue;
+            }
+            const t = c.localType(each) orelse continue;
             const answered = (if (writtenLocal(source, record)) |node| try written(gpa, project, c, t, file, node, 0) else try typeOf(gpa, project, c, t, 0)) orelse return null;
             for (types.items) |seen| {
                 if (same(seen, answered)) break;
@@ -316,6 +337,48 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
     if (!held) return .not_reached;
     if (types.items.len == 0) return null;
     return .{ .types = types.items };
+}
+
+/// Where a local's name is in scope: from its declaration to its scope's end, as source
+/// positions (1-based lines and columns, as the line programs give them).
+const Region = struct { first: Pos, last: Pos };
+const Pos = struct { line: u32, column: u32 };
+
+fn regionOf(model: *const Model, tree: *const Ast, record: Model.Declaration) Region {
+    const start = tree.tokenLocation(0, record.token);
+    const last_token = model.scopes[@backingInt(record.scope)].last;
+    const end = tree.tokenLocation(0, last_token);
+    return .{
+        .first = .{ .line = @intCast(start.line + 1), .column = @intCast(start.column + 1) }, // safe: a file's lines and columns fit u32
+        .last = .{ .line = @intCast(end.line + 1), .column = @intCast(end.column + tree.tokenSlice(last_token).len) }, // safe: as above
+    };
+}
+
+fn holdsPosition(region: Region, p: Compiled.Position) bool {
+    const after_first = p.line > region.first.line or (p.line == region.first.line and p.column >= region.first.column);
+    const before_last = p.line < region.last.line or (p.line == region.last.line and p.column <= region.last.column);
+    return after_first and before_last;
+}
+
+/// The region, by index into `regions`, the code of the scope that declares the compiled local
+/// `entry` is in: by its own code's positions in `file`, else by every position within its
+/// scope (a scope whose code is all in nested ones). Null where none or two hold them.
+fn placed(gpa: std.mem.Allocator, c: *const Compiled, entry: u32, file: u32, regions: []const Region) error{OutOfMemory}!?usize {
+    var positions: std.ArrayList(Compiled.Position) = .empty;
+    defer positions.deinit(gpa);
+    for ([_]bool{ true, false }) |own| {
+        positions.clearRetainingCapacity();
+        try c.positionsOf(gpa, entry, file, own, &positions);
+        var found: ?usize = null;
+        for (positions.items) |p| for (regions, 0..) |region, i| {
+            if (!holdsPosition(region, p)) continue;
+            if (found) |seen| {
+                if (seen != i) return null;
+            } else found = i;
+        };
+        if (found) |i| return i;
+    }
+    return null;
 }
 
 /// Whether the compiled roots analyzed a declaration of a container: Zig emits an entry for

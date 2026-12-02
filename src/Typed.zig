@@ -653,12 +653,12 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
         },
         .instance => |c| self.fieldOf(c, name, depth + 1),
         .container => |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |decl| self.declarationAt(decl, depth + 1) else .{ .unknown = .unresolved },
-        // Each build's: a part that declares no such member is a build that never analyzes
-        // the read (Zig would refuse it there).
+        // Each build's: a part Zig would refuse the read on (`refuses`) is a build that never
+        // analyzes it.
         .alternatives => |each| blk: {
             var parts: std.ArrayList(Value) = .empty;
             for (each) |one| {
-                if (one == .container and binding.member(self.project, .{ .file = one.container.file, .scope = one.container.scope }, name) == null) continue;
+                if (try self.refuses(one, name)) continue;
                 try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
             }
             if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
@@ -667,6 +667,28 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
         // An array's own `len`; an optional or error union has no members until unwrapped.
         .array => if (std.mem.eql(u8, name, "len")) .{ .primitive = "usize" } else .{ .unknown = .untyped },
         .primitive, .function, .optional, .error_union, .error_set => .{ .unknown = .untyped },
+    };
+}
+
+/// Whether Zig refuses the read of the member `name` of `holder`: a container, or a value of
+/// one, that declares no such member (nor, a type function's instance, computes one), a
+/// slice's member but `len` and `ptr`, an array's but `len`, or such a thing's through a
+/// single pointer. False where the read may be one Zig analyzes, or `holder` is not known.
+fn refuses(self: *Typed, holder: Value, name: []const u8) Error!bool {
+    return switch (holder) {
+        .container => |c| binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) == null,
+        .instance => |c| {
+            if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) != null) return false;
+            const made = c.made orelse return true;
+            return try answers.member(self.gpa, self.project, made, name) == null;
+        },
+        .pointer => |p| switch (p.size) {
+            .one => self.refuses(p.child.*, name),
+            .slice => !std.mem.eql(u8, name, "len") and !std.mem.eql(u8, name, "ptr"),
+            else => false,
+        },
+        .array => !std.mem.eql(u8, name, "len"),
+        else => false,
     };
 }
 

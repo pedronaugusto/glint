@@ -24,8 +24,15 @@ files: []const u32,
 /// Each declaration of a function, by its file and line: its origins (the abstract entry each
 /// instance names), and whether any instance has code.
 functions: std.AutoHashMapUnmanaged(Place, Function),
-/// Each function origin's locals and parameters, by name: the types its instances give them.
+/// Each function origin's locals and parameters, by name: each instance's entry of it.
 locals: std.AutoHashMapUnmanaged(u32, Names),
+/// Each scope's own code's source positions (`Dwarf.blocks`), its child scopes' not among
+/// them: block `b`'s are `own[own_start[b]..own_start[b + 1]]`.
+own_start: []const u32,
+own: []const Position,
+/// Each scope's child scopes: block `b`'s are `children[child_start[b]..child_start[b + 1]]`.
+child_start: []const u32,
+children: []const u32,
 /// Each container's declarations by name (`ZIG_parent`): its functions, its constants and
 /// variables, its nested containers. An instance's method, which names only its origin, is
 /// named by the origin's name.
@@ -48,6 +55,8 @@ declared: std.AutoHashMapUnmanaged(Place, std.ArrayList(u32)),
 realized: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)),
 
 pub const Place = struct { file: u32, line: u32 };
+/// A source position some code is at, as the line programs give it: 1-based.
+pub const Position = struct { file: u32, line: u32, column: u32 };
 pub const Site = struct { file: u32, line: u32, column: u32 };
 pub const Function = struct { origins: std.ArrayList(u32) = .empty, code: bool = false };
 /// Names to entries: a declaration, a member's type, a local's types.
@@ -89,6 +98,10 @@ pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfM
         .files = &.{},
         .functions = .empty,
         .locals = .empty,
+        .own_start = &.{},
+        .own = &.{},
+        .child_start = &.{},
+        .children = &.{},
         .decls = .empty,
         .members = .empty,
         .file_structs = .empty,
@@ -116,6 +129,8 @@ pub fn deinit(c: *Compiled) void {
         while (it.next()) |names| freeNames(gpa, names);
         table.deinit(gpa);
     }
+    inline for (.{ c.own_start, c.child_start, c.children }) |held| gpa.free(held);
+    gpa.free(c.own);
     c.file_structs.deinit(gpa);
     c.module_roots.deinit(gpa);
     c.containers.deinit(gpa);
@@ -179,14 +194,53 @@ pub fn holds(c: *const Compiled, place: Place) bool {
 /// The types the instances of the function declared at `place` give its local or parameter
 /// `name`, as entries; empty where none holds it.
 pub fn localTypes(c: *const Compiled, gpa: std.mem.Allocator, place: Place, name: []const u8) error{OutOfMemory}![]const u32 {
+    const entries = try c.localEntries(gpa, place, name);
+    defer gpa.free(entries);
+    var found: std.ArrayList(u32) = .empty;
+    for (entries) |local| {
+        const t = c.localType(local) orelse continue;
+        if (std.mem.findScalar(u32, found.items, t) == null) try found.append(gpa, t);
+    }
+    return found.toOwnedSlice(gpa);
+}
+
+/// The entries the instances of the function declared at `place` hold of a local or parameter
+/// named `name`: every one of that name, whichever of the function's scopes declares it.
+pub fn localEntries(c: *const Compiled, gpa: std.mem.Allocator, place: Place, name: []const u8) error{OutOfMemory}![]const u32 {
     const f = c.functions.getPtr(place) orelse return &.{};
     var found: std.ArrayList(u32) = .empty;
     for (f.origins.items) |o| {
         const names = c.locals.getPtr(o) orelse continue;
-        const types = names.getPtr(name) orelse continue;
-        for (types.items) |t| if (std.mem.findScalar(u32, found.items, t) == null) try found.append(gpa, t);
+        const entries = names.getPtr(name) orelse continue;
+        for (entries.items) |local| if (std.mem.findScalar(u32, found.items, local) == null) try found.append(gpa, local);
     }
     return found.toOwnedSlice(gpa);
+}
+
+/// The type a local's or parameter's entry has: its own, or its origin's.
+pub fn localType(c: *const Compiled, local: u32) ?u32 {
+    const e = c.dwarf.entries.slice();
+    var ty = e.items(.type)[local];
+    if (ty == none) if (c.dwarf.at(e.items(.abstract_origin)[local])) |o| {
+        ty = e.items(.type)[o];
+    };
+    return c.dwarf.at(ty);
+}
+
+/// Appends the source positions in `file` of the code of the scope that declares the local
+/// `local`: with `own`, the scope's own code alone, its child scopes' (a nested block, an
+/// inlined call) left out; else every scope's within it too.
+pub fn positionsOf(c: *const Compiled, gpa: std.mem.Allocator, local: u32, file: u32, own: bool, out: *std.ArrayList(Position)) error{OutOfMemory}!void {
+    const block = c.dwarf.entries.items(.block)[local];
+    if (block == none or block + 1 >= c.own_start.len) return;
+    var pending: std.ArrayList(u32) = .empty;
+    defer pending.deinit(gpa);
+    try pending.append(gpa, block);
+    while (pending.pop()) |b| {
+        for (c.own[c.own_start[b]..c.own_start[b + 1]]) |p| if (p.file == file) try out.append(gpa, p);
+        if (own) continue;
+        try pending.appendSlice(gpa, c.children[c.child_start[b]..c.child_start[b + 1]]);
+    }
 }
 
 /// `ty` with its typedefs and qualifiers read through, and with `deref` its single pointers:
@@ -304,20 +358,7 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
     var per_unit: std.AutoHashMapUnmanaged(u64, u32) = .empty;
     defer per_unit.deinit(gpa);
     for (files, e.items(.unit), e.items(.file)) |*f, unit, file| {
-        f.* = none;
-        if (file == none) continue;
-        const key = (@as(u64, unit) << 32) | file;
-        const got = try per_unit.getOrPut(gpa, key);
-        if (!got.found_existing) {
-            got.value_ptr.* = none;
-            if (c.dwarf.path(unit, file)) |p| {
-                // A module's path may climb (`.zig-cache/bay/../../src`): named as resolved.
-                const resolved = try canonical(gpa, p);
-                defer gpa.free(resolved);
-                got.value_ptr.* = try c.intern(relative(c.root, resolved));
-            }
-        }
-        f.* = got.value_ptr.*;
+        f.* = if (file == none) none else try c.pathIn(&per_unit, unit, file, true);
     }
     const kinds = e.items(.kind);
     const names = e.items(.name);
@@ -373,10 +414,10 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
                     if (name.len == 0) name = names[o];
                     if (ty == none) ty = e.items(.type)[o];
                 }
-                const t = c.dwarf.at(ty) orelse continue;
+                if (c.dwarf.at(ty) == null) continue;
                 if (name.len == 0) continue;
                 const owner = enclosingFunction(c, parents[i]) orelse continue;
-                try add(gpa, &c.locals, c.origin(owner), name, t);
+                try add(gpa, &c.locals, c.origin(owner), name, i);
             },
             else => {},
         }
@@ -398,6 +439,112 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
         if (name.len == 0) name = names[c.origin(i)];
         if (name.len == 0) continue;
         try add(gpa, &c.decls, zp, name, i);
+    }
+    try c.indexScopes(&per_unit);
+}
+
+/// The id of the file `unit`'s entries name by `file`, or `none` where its table has none,
+/// each read once through `per_unit`. With `adding`, a file no entry has named yet is added; else
+/// it is `none` (a line program's file no entry names, which no local is declared in).
+fn pathIn(c: *Compiled, per_unit: *std.AutoHashMapUnmanaged(u64, u32), unit: u32, file: u32, adding: bool) error{OutOfMemory}!u32 {
+    const key = (@as(u64, unit) << 32) | file;
+    const got = try per_unit.getOrPut(c.gpa, key);
+    if (!got.found_existing) {
+        got.value_ptr.* = none;
+        if (c.dwarf.path(unit, file)) |p| {
+            // A module's path may climb (`.zig-cache/bay/../../src`): named as resolved.
+            const resolved = try canonical(c.gpa, p);
+            defer c.gpa.free(resolved);
+            const named = relative(c.root, resolved);
+            got.value_ptr.* = if (adding) try c.intern(named) else if (c.paths.getIndex(named)) |index| @intCast(index) else none; // safe: paths are counted in u32
+        }
+    }
+    return got.value_ptr.*;
+}
+
+/// Each scope's child scopes, and each scope's own code's source positions: every row of its
+/// unit's line program whose address its range holds and no child's does. A unit whose line
+/// program does not read gives its scopes no positions.
+fn indexScopes(c: *Compiled, per_unit: *std.AutoHashMapUnmanaged(u64, u32)) error{OutOfMemory}!void {
+    const gpa = c.gpa;
+    const blocks = c.dwarf.blocks.slice();
+    const count = blocks.len;
+    const parents = blocks.items(.parent);
+    const lows = blocks.items(.low);
+    const highs = blocks.items(.high);
+    const units = blocks.items(.unit);
+    // Children, by parent.
+    const child_start = try gpa.alloc(u32, count + 1);
+    c.child_start = child_start;
+    @memset(child_start, 0);
+    for (parents) |p| if (p != none) {
+        child_start[p + 1] += 1;
+    };
+    for (1..count + 1) |b| child_start[b] += child_start[b - 1];
+    const children = try gpa.alloc(u32, child_start[count]);
+    c.children = children;
+    const fill = try gpa.dupe(u32, child_start[0..count]);
+    defer gpa.free(fill);
+    for (parents, 0..) |p, b| if (p != none) {
+        children[fill[p]] = @intCast(b); // safe: blocks are counted in u32
+        fill[p] += 1;
+    };
+    // The scopes with code, by unit, then start, the enclosing first.
+    var order: std.ArrayList(u32) = .empty;
+    defer order.deinit(gpa);
+    for (lows, highs, 0..) |low, high, b| if (low < high) try order.append(gpa, @intCast(b)); // safe: blocks are counted in u32
+    const Context = struct {
+        lows: []const u64,
+        highs: []const u64,
+        units: []const u32,
+        fn before(ctx: @This(), a: u32, b: u32) bool {
+            if (ctx.units[a] != ctx.units[b]) return ctx.units[a] < ctx.units[b];
+            if (ctx.lows[a] != ctx.lows[b]) return ctx.lows[a] < ctx.lows[b];
+            if (ctx.highs[a] != ctx.highs[b]) return ctx.highs[a] > ctx.highs[b];
+            return a < b;
+        }
+    };
+    std.mem.sort(u32, order.items, Context{ .lows = lows, .highs = highs, .units = units }, Context.before);
+    // Each row's innermost scope: the scopes open at its address, nested, as a stack.
+    var owned: std.ArrayList(struct { block: u32, position: Position }) = .empty;
+    defer owned.deinit(gpa);
+    var stack: std.ArrayList(u32) = .empty;
+    defer stack.deinit(gpa);
+    var next: usize = 0;
+    for (0..c.dwarf.units.len) |unit_usize| {
+        const unit: u32 = @intCast(unit_usize); // safe: units are counted in u32
+        stack.clearRetainingCapacity();
+        const rows = c.dwarf.rows(gpa, unit) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => try gpa.alloc(Dwarf.Row, 0),
+        };
+        defer gpa.free(rows);
+        for (rows) |row| {
+            while (next < order.items.len and units[order.items[next]] == unit and lows[order.items[next]] <= row.address) : (next += 1) {
+                const b = order.items[next];
+                while (stack.items.len > 0 and highs[stack.items[stack.items.len - 1]] <= lows[b]) _ = stack.pop();
+                try stack.append(gpa, b);
+            }
+            while (stack.items.len > 0 and highs[stack.items[stack.items.len - 1]] <= row.address) _ = stack.pop();
+            if (stack.items.len == 0 or row.line == 0 or row.file == Dwarf.none) continue;
+            const file = try c.pathIn(per_unit, unit, row.file, false);
+            if (file == none) continue;
+            try owned.append(gpa, .{ .block = stack.items[stack.items.len - 1], .position = .{ .file = file, .line = row.line, .column = row.column } });
+        }
+        while (next < order.items.len and units[order.items[next]] <= unit) next += 1;
+    }
+    const own_start = try gpa.alloc(u32, count + 1);
+    c.own_start = own_start;
+    @memset(own_start, 0);
+    for (owned.items) |o| own_start[o.block + 1] += 1;
+    for (1..count + 1) |b| own_start[b] += own_start[b - 1];
+    const own = try gpa.alloc(Position, owned.items.len);
+    c.own = own;
+    const at = try gpa.dupe(u32, own_start[0..count]);
+    defer gpa.free(at);
+    for (owned.items) |o| {
+        own[at[o.block]] = o.position;
+        at[o.block] += 1;
     }
 }
 
@@ -515,6 +662,20 @@ test "a sample's declarations, instances, locals, members and container declarat
     const x = try c.localTypes(gpa, .{ .file = file, .line = 5 }, "x");
     defer gpa.free(x);
     try std.testing.expectEqual(@as(usize, 1), x.len);
+    // A local's scope's own code, in its file: the block's rows in `s.zig`, an inlined call's in
+    // another file not among them; a scope that states no addresses has none.
+    const y = (try c.localEntries(gpa, .{ .file = file, .line = 5 }, "y"));
+    defer gpa.free(y);
+    try std.testing.expectEqual(@as(usize, 1), y.len);
+    var positions: std.ArrayList(Position) = .empty;
+    defer positions.deinit(gpa);
+    try c.positionsOf(gpa, y[0], file, true, &positions);
+    try std.testing.expectEqualSlices(Position, &.{ .{ .file = file, .line = 6, .column = 9 }, .{ .file = file, .line = 6, .column = 9 } }, positions.items);
+    const x_entries = try c.localEntries(gpa, .{ .file = file, .line = 5 }, "x");
+    defer gpa.free(x_entries);
+    positions.clearRetainingCapacity();
+    try c.positionsOf(gpa, x_entries[0], file, false, &positions);
+    try std.testing.expectEqual(@as(usize, 0), positions.items.len);
     const list = c.containers.get(.{ .file = file, .line = 3 }).?;
     try std.testing.expectEqualStrings("usize", c.dwarf.entries.items(.name)[c.member(list, "len").?]);
     try std.testing.expectEqual(@as(?u32, null), c.member(list, "cap"));
