@@ -5,7 +5,8 @@
 //! release deprecates that no source says how to follow (Migrations.zig). A name resolves
 //! through the checked file's aliases and the holder's type (`list.getLastOrNull()`,
 //! `std.fs.path.join`); a call the names do not show (a method through a value, `@call`, a callee
-//! `@field` names, a choice of callees) counts by its callee. A reference that does not resolve is
+//! `@field` names, a choice of callees) counts by its callee. A literal's field (`.{ .old = x }`,
+//! `.old`) resolves by the type it is written as or its place gives it. A reference that does not resolve is
 //! silent: a miss is allowed, a wrong report is not.
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -60,6 +61,15 @@ pub fn check(c: *Context) Context.Error!void {
         try reported.put(c.allocator, token, {});
         try c.atDefinitionFixed(.Z011, token, message, decl, try fixOf(c, node, decl));
     }
+    // A literal's field, by the type it is written as or its place gives it: a struct literal's
+    // `.{ .name = x }` and an enum literal `.name`, which no name resolves.
+    for (tree.nodes.items(.tag), 0..) |tag, n| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        if (tag == .enum_literal) try literalField(c, names, &reported, node, tree.nodeMainToken(node));
+        var buffer: [2]Ast.Node.Index = undefined;
+        const literal = tree.fullStructInit(&buffer, node) orelse continue;
+        for (literal.ast.fields) |field| try literalField(c, names, &reported, node, tree.firstToken(field) - 2);
+    }
     for (try c.callsIn(c.file)) |call| {
         const token = if (tree.nodeTag(call.callee_expr) == .field_access) tree.nodeData(call.callee_expr).node_and_token[1] else tree.nodeMainToken(call.callee_expr);
         if (reported.contains(token)) continue;
@@ -81,6 +91,23 @@ pub fn check(c: *Context) Context.Error!void {
             try c.atDefinition(.Z011, token, message, function);
         }
     }
+}
+
+/// Report the field a literal at `literal` names at `token` where its doc comment deprecates
+/// every declaration it may be (`.{ .cwd_relative = path }` for a `std.Build.LazyPath`); a literal
+/// its place does not type is silent.
+fn literalField(c: *Context, names: *const std.StringHashMapUnmanaged(void), reported: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void), literal: Ast.Node.Index, token: Ast.TokenIndex) Context.Error!void {
+    const tree = &c.project.at(c.file).file.tree;
+    const name = try binding.memberName(c.allocator, tree.tokenSlice(token));
+    if (!names.contains(name) or reported.contains(token)) return;
+    const decls = switch (try c.literalDeclarations(c.file, literal, name)) {
+        .decls => |decls| decls,
+        .unknown => return,
+    };
+    if (decls.len == 0) return;
+    for (decls) |decl| if (!deprecated(c, decl)) return;
+    try reported.put(c.allocator, token, {});
+    try c.atDefinition(.Z011, token, message, decls[0]);
 }
 
 /// The names of the run's deprecated declarations, each once: a reference by any other name is

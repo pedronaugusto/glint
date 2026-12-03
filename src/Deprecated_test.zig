@@ -40,6 +40,23 @@ test "Z011 reports each reference to a deprecated declaration by meaning: a meth
     try std.testing.expectEqual(0, (try migrated(a, .{ .dep = "/// Deprecated: use fresh.\npub fn old() u8 { return 1; }\npub fn fresh() u8 { return 2; }\npub const S = struct { pub fn old() u8 { return 3; } };", .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.fresh() + d.S.old(); }" })).findings);
 }
 
+test "Z011 reports a literal that sets a deprecated field, by the type it is written as, as std.Build.LazyPath's `.{ .cwd_relative = path }`" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "pub const P = union(enum) { fresh: u16,\n /// Deprecated; call `fresh` instead.\n old: u8,\n gone,\n /// Deprecated.\n retired };\npub const S = struct { old: u8 = 0 };";
+    // The type written before the braces, or around the literal by `@as`; a place's type is the
+    // compilation's, which the soundness suite's cases give (aggregate/mx-z11-union_literal).
+    const programs = [_][]const u8{
+        "const d = @import(\"dep\");\npub fn run() d.P { return d.P{ .old = 1 }; }",
+        "const d = @import(\"dep\");\npub fn run() d.P { return @as(d.P, .{ .old = 1 }); }",
+        "const d = @import(\"dep\");\npub fn run() d.P { return @as(d.P, .retired); }",
+    };
+    for (programs) |root| try std.testing.expectEqual(1, (try migrated(a, .{ .dep = dep, .root = root })).findings);
+    // A current field, and the same name in a type that does not deprecate it, are not reported.
+    try std.testing.expectEqual(0, (try migrated(a, .{ .dep = dep, .root = "const d = @import(\"dep\");\npub fn run() d.P { _ = d.S{ .old = 1 }; _ = @as(d.S, .{ .old = 2 }); _ = @as(d.P, .gone); return d.P{ .fresh = 3 }; }" })).findings);
+}
+
 test "Z011 fixes a member read of a deprecated alias: its target's name where the target is the alias's container's, else the target spelled through the file's import; a bare name is reported unfixed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

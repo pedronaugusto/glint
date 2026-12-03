@@ -862,8 +862,9 @@ pub fn reflected(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error
     return self.memberDecl(try self.resolve(file, args[0]), name);
 }
 
-/// The declarations a literal's `name` (`.init`) may be, by the compiled type of the place it
-/// is written to (`placeType`).
+/// The declarations a literal's `name` (`.init`, or a field `.{ .name = x }` sets) may be, by the
+/// type a struct literal writes before its braces (`T{ .name = x }`), else by the compiled type of
+/// the place it is written to (`placeType`).
 pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.Index, name: []const u8) Error!binding.Definitions {
     const model = &self.project.at(file).model;
     const tree = &self.project.at(file).file.tree;
@@ -875,8 +876,10 @@ pub fn literalDeclarations(self: *Typed, file: Project.FileId, node: Ast.Node.In
             at = parent;
         };
     }
+    var init_buffer: [2]Ast.Node.Index = undefined;
+    const written = if (tree.fullStructInit(&init_buffer, at)) |literal| literal.ast.type_expr.unwrap() else null;
     // Zig looks a literal up in the place's type through an optional and an error union.
-    var value = try self.placeType(file, at);
+    var value = if (written) |type_expr| try self.typeValue(file, type_expr, 0) else try self.placeType(file, at);
     while (value == .optional or value == .error_union) value = if (value == .optional) value.optional.* else value.error_union.*;
     if (value == .unknown) return .{ .unknown = value.unknown };
     var found: std.ArrayList(Container) = .empty;
