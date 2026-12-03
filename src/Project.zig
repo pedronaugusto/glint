@@ -154,7 +154,9 @@ pub const Store = struct {
     /// read again, and this store keeps only what it lacks.
     base: ?*const Store = null,
 
-    const Entry = struct { file: File, model: Model, limits: File.Limits, lowering: bool, kind: File.Kind };
+    /// `allocator` is what the entry and its file were made in: the store's own `gpa`, or what
+    /// the caller gave `hold`.
+    const Entry = struct { file: File, model: Model, limits: File.Limits, lowering: bool, kind: File.Kind, allocator: std.mem.Allocator };
 
     pub fn init(gpa: std.mem.Allocator) Store {
         return .{ .gpa = gpa };
@@ -179,8 +181,9 @@ pub const Store = struct {
         var each = self.entries.valueIterator();
         while (each.next()) |list| {
             for (list.items) |entry| {
+                const allocator = entry.allocator;
                 entry.file.deinit();
-                self.gpa.destroy(entry);
+                allocator.destroy(entry);
             }
             list.deinit(self.gpa);
         }
@@ -192,18 +195,58 @@ pub const Store = struct {
     /// the same bytes so, or one read now. The same bytes read as Zig and as ZON are two files.
     fn read(self: *Store, bytes: []const u8, limits: File.Limits, lowering: bool, kind: File.Kind) (File.InitError || Model.InitError)!*const Entry {
         if (self.find(bytes, limits, lowering, kind)) |entry| return entry;
+        return self.add(self.gpa, bytes, limits, lowering, kind);
+    }
+
+    /// A new entry for `bytes`, made in `allocator`, found by every project made with this store
+    /// from now on.
+    fn add(self: *Store, allocator: std.mem.Allocator, bytes: []const u8, limits: File.Limits, lowering: bool, kind: File.Kind) (File.InitError || Model.InitError)!*const Entry {
         const found = try self.entries.getOrPut(self.gpa, std.hash.Wyhash.hash(0, bytes));
         if (!found.found_existing) found.value_ptr.* = .empty;
-        const entry = try self.gpa.create(Entry);
-        errdefer self.gpa.destroy(entry);
-        entry.file = try File.initWithLowering(self.gpa, bytes, limits, lowering, kind);
+        errdefer if (found.value_ptr.items.len == 0) {
+            found.value_ptr.deinit(self.gpa);
+            self.entries.removeByPtr(found.key_ptr);
+        };
+        const entry = try allocator.create(Entry);
+        errdefer allocator.destroy(entry);
+        entry.file = try File.initWithLowering(allocator, bytes, limits, lowering, kind);
         errdefer entry.file.deinit();
         entry.model = try Model.init(&entry.file);
         entry.limits = limits;
         entry.lowering = lowering;
         entry.kind = kind;
+        entry.allocator = allocator;
         try found.value_ptr.append(self.gpa, entry);
         return entry;
+    }
+
+    /// Reads `bytes` as `kind` under `options`' limits and lowering into `allocator`, the
+    /// caller's (a language server's generation of a file, in that generation's region), and
+    /// holds it: every project made with this store from now on reads those bytes as this
+    /// entry, until the caller removes it. Each hold is an entry of its own, never one another
+    /// hold or a project's read made, so removing it takes nothing anyone else holds. The file
+    /// it returns is the entry's, and names it to `remove`.
+    pub fn hold(self: *Store, allocator: std.mem.Allocator, bytes: []const u8, kind: File.Kind, options: Options) (File.InitError || Model.InitError)!*const File {
+        return &(try self.add(allocator, bytes, options.limits, options.lowering, kind)).file;
+    }
+
+    /// Takes `held` out of the store and frees it into the allocator it was held in. A project
+    /// made with the store before still reads it: remove it only once none is left, then free
+    /// the allocator's memory as a whole if it is a region.
+    pub fn remove(self: *Store, held: *const File) void {
+        const key = std.hash.Wyhash.hash(0, held.source);
+        const list = self.entries.getPtr(key).?;
+        const index = for (list.items, 0..) |each, position| {
+            if (&each.file == held) break position;
+        } else unreachable;
+        const entry = list.swapRemove(index);
+        if (list.items.len == 0) {
+            list.deinit(self.gpa);
+            _ = self.entries.remove(key);
+        }
+        const allocator = entry.allocator;
+        entry.file.deinit();
+        allocator.destroy(entry);
     }
 };
 /// Construction errors always propagate; no unread/allocation failure is clean.
@@ -503,6 +546,35 @@ test "a ZON input is read as ZON, and the same bytes as Zig are another file" {
     var again = try init(std.testing.allocator, &.{.{ .name = "b.zon", .bytes = bytes, .kind = .zon }}, &.{}, .{ .store = &store });
     defer again.deinit();
     try std.testing.expectEqual(project.sources[0].file, again.sources[0].file);
+}
+
+test "a file the caller holds is read in its allocator, found by each project, and gone once removed" {
+    var store: Store = .init(std.testing.allocator);
+    defer store.deinit();
+    var region: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer region.deinit();
+    const bytes = "pub const a = 1;";
+    const held = try store.hold(region.allocator(), bytes, .zig, .{});
+    var project = try init(std.testing.allocator, &.{.{ .name = "a.zig", .bytes = bytes }}, &.{}, .{ .store = &store });
+    try std.testing.expectEqual(held, project.sources[0].file);
+    project.deinit();
+    // A second hold of the same bytes is an entry of its own: removing one leaves the other.
+    const other = try store.hold(std.testing.allocator, bytes, .zig, .{});
+    try std.testing.expect(other != held);
+    store.remove(held);
+    var after = try init(std.testing.allocator, &.{.{ .name = "a.zig", .bytes = bytes }}, &.{}, .{ .store = &store });
+    try std.testing.expectEqual(other, after.sources[0].file);
+    after.deinit();
+    store.remove(other);
+    try std.testing.expectEqual(0, store.entries.count());
+}
+
+test "a hold that fails to read leaves the store as it was" {
+    var store: Store = .init(std.testing.allocator);
+    defer store.deinit();
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 0 });
+    try std.testing.expectError(error.OutOfMemory, store.hold(failing.allocator(), "const a = 1;", .zig, .{}));
+    try std.testing.expectEqual(0, store.entries.count());
 }
 
 test "a project over a base reads what the base holds from it and leaves the base as it was" {
