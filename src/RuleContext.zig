@@ -1,5 +1,6 @@
 //! Shared contract used by built-in and compiled project rules.
 const std = @import("std");
+const aegis = @import("aegis");
 const binding = @import("binding.zig");
 const Project = @import("Project.zig");
 const Ast = std.zig.Ast;
@@ -30,8 +31,10 @@ compiled: []const Rule = &.{},
 pub const Error = Typed.Error || Project.QueryError || error{ AmbiguousSuppression, InvalidSelection };
 
 /// The run's types, held for a context: what its runner gives `held`, their door, from which only
-/// this file gets them back.
+/// this file gets them back. Only the compilation's (`Typed.Types.compiled`): no finding rests on
+/// a type the compiler did not establish.
 pub fn hold(run: *Typed) *Typed.Door {
+    aegis.assert.invariant(run.types == .compiled, "a rule reads the compilation's types alone");
     return &run.door;
 }
 fn typed(self: *const RuleContext) *Typed {
@@ -502,6 +505,14 @@ test "a rule reaches the run's types only through the context: no field or metho
             if (@typeInfo(T).@"fn".return_type) |returned| try std.testing.expect(!handsTyped(returned));
         }
     }
+}
+test "every rule reads the compilation's types alone: a run's types default to compiled, and no runner sets them" {
+    const run: Typed = .{ .project = undefined, .gpa = std.testing.allocator };
+    try std.testing.expectEqual(Typed.Types.compiled, run.types);
+    // The runner makes every run a rule's context holds (`hold`, which refuses any other).
+    const runner = @embedFile("Runner.zig");
+    try std.testing.expectEqual(@as(?usize, null), std.mem.find(u8, runner, "compiled_or_written"));
+    try std.testing.expectEqual(@as(?usize, null), std.mem.find(u8, runner, ".types ="));
 }
 /// Whether a type is, or wraps in an error union or optional, a pointer to the run's reader.
 fn handsTyped(comptime T: type) bool {

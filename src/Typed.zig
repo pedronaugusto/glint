@@ -31,8 +31,20 @@ memos: std.AutoHashMapUnmanaged(u64, *anyopaque) = .empty,
 following: std.AutoHashMapUnmanaged(Decl, void) = .empty,
 /// The handle a rule's context holds (`RuleContext.hold`).
 door: Door = .{},
+/// Where a declaration's type comes from (`Types`). A rule's run is always `compiled`.
+types: Types = .compiled,
+/// How many declarations took their written type (`Types.compiled_or_written`): what a query
+/// answered from one says so (`definitionSourced`).
+written_reads: usize = 0,
 
 pub const Error = binding.Error;
+/// Where a declaration's type comes from. `compiled`: the compilation alone, as every rule reads
+/// it (`RuleContext.hold` refuses any other run), so no finding rests on a type the compiler did
+/// not establish. `compiled_or_written`: the compilation's first; a parameter, a field or a
+/// variable the compilation gives no type (code no compiled root holds yet: an unsaved edit, a
+/// file never compiled) takes the container type its source writes, as an editor's reader
+/// wants. A generic or `anytype` parameter writes none, and stays unknown.
+pub const Types = enum { compiled, compiled_or_written };
 /// The handle a rule's context holds: the run is reached from it only by the context, which gets
 /// it back from the field (`@fieldParentPtr`); it carries nothing a rule can read.
 pub const Door = struct { mark: u8 = 0 };
@@ -482,7 +494,7 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
     const record = model.declarations[@backingInt(decl.index)];
     switch (record.kind) {
         .function => return .{ .function = decl },
-        .parameter => return self.local(decl),
+        .parameter => return self.orWritten(try self.local(decl), decl, depth),
         .capture => {
             const compiled = try self.local(decl);
             if (compiled != .unknown or compiled.unknown != .untyped) return compiled;
@@ -491,7 +503,7 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
         .field => {
             const container: Container = .{ .file = decl.file, .scope = record.scope };
             if (self.kindOf(container) == .keyword_enum) return .{ .instance = container };
-            return self.declaredType(container, record.name, .field);
+            return self.orWritten(try self.declaredType(container, record.name, .field), decl, depth);
         },
         .variable => {
             const tree = &source.file.tree;
@@ -539,12 +551,52 @@ fn declarationAt(self: *Typed, decl: Decl, depth: usize) Error!Value {
                     .typed => {},
                 }
             }
-            return switch (model.scopes[@backingInt(record.scope)].kind) {
-                .file, .container => self.declaredType(.{ .file = decl.file, .scope = record.scope }, record.name, .global),
-                else => self.local(decl),
+            const compiled = switch (model.scopes[@backingInt(record.scope)].kind) {
+                .file, .container => try self.declaredType(.{ .file = decl.file, .scope = record.scope }, record.name, .global),
+                else => try self.local(decl),
             };
+            return self.orWritten(compiled, decl, depth);
         },
     }
+}
+
+/// `compiled`, or under `compiled_or_written`, where the compilation gives `decl` no type, a
+/// value of the container type its source writes for it (through a single pointer). Any other
+/// written type (a primitive, a slice, an optional, a type a generic parameter names) leaves the
+/// compilation's answer: a member read through one is not a container's.
+fn orWritten(self: *Typed, compiled: Value, decl: Decl, depth: usize) Error!Value {
+    if (self.types != .compiled_or_written or compiled != .unknown) return compiled;
+    switch (compiled.unknown) {
+        .not_reached, .untyped => {},
+        else => return compiled,
+    }
+    const node = writtenType(self.project, decl) orelse return compiled;
+    const value = try self.typeValue(decl.file, node, depth + 1);
+    const held = switch (value) {
+        .pointer => |p| if (p.size == .one) p.child.* else return compiled,
+        else => value,
+    };
+    if (held != .instance) return compiled;
+    self.written_reads += 1;
+    return value;
+}
+
+/// The type a parameter, a field or a variable writes for itself; null where it writes none (an
+/// `anytype` parameter, a variable typed by its value).
+fn writtenType(project: *const Project, decl: Decl) ?Ast.Node.Index {
+    const source = project.at(decl.file);
+    const tree = &source.file.tree;
+    const record = source.model.declarations[@backingInt(decl.index)];
+    return switch (record.kind) {
+        // A parameter's node is its type, or its function's prototype where it writes none.
+        .parameter => blk: {
+            var buffer: [1]Ast.Node.Index = undefined;
+            break :blk if (tree.fullFnProto(&buffer, record.node) == null) record.node else null;
+        },
+        .field => (tree.fullContainerField(record.node) orelse return null).ast.type_expr.unwrap(),
+        .variable => (tree.fullVarDecl(record.node) orelse return null).ast.type_node.unwrap(),
+        .function, .capture => null,
+    };
 }
 
 /// A capture the compilation emits no local for (one only switched on or handed along), by
@@ -703,7 +755,7 @@ fn fieldOf(self: *Typed, c: Container, name: []const u8, depth: usize) Error!Val
     const record = self.project.at(decl.file).model.declarations[@backingInt(decl.index)];
     return switch (record.kind) {
         .function => .{ .function = decl },
-        .field => self.declaredType(c, name, .field),
+        .field => self.orWritten(try self.declaredType(c, name, .field), decl, depth),
         else => self.declarationAt(decl, depth + 1),
     };
 }
@@ -823,6 +875,17 @@ pub fn definition(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Erro
             break :blk self.memberDecl(try self.resolve(file, lhs), name);
         },
     };
+}
+
+/// A definition and whether a type its source writes, not the compilation's, gave it
+/// (`Types.compiled_or_written`): an editor says so beside the answer.
+pub const Sourced = struct { named: Named, written: bool };
+
+/// `definition`, with where the types it read came from.
+pub fn definitionSourced(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Sourced {
+    const before = self.written_reads;
+    const named = try self.definition(file, node);
+    return .{ .named = named, .written = self.written_reads != before };
 }
 
 /// The one declaration `name` names on what `holder` is or holds.
@@ -2003,4 +2066,72 @@ fn sameIndex(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.Node.
         },
         else => .{ .unknown = .unsupported },
     };
+}
+
+const testing = std.testing;
+
+/// The node of the member access `text` spells in `file`, the first one.
+fn accessNode(project: *const Project, file: Project.FileId, text: []const u8) Ast.Node.Index {
+    const tree = &project.at(file).file.tree;
+    for (tree.nodes.items(.tag), 0..) |tag, i| {
+        if (tag != .field_access) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        const span = tree.nodeToSpan(node);
+        if (std.mem.eql(u8, tree.source[span.start..span.end], text)) return node;
+    }
+    unreachable; // unreachable: each test names an access its source writes
+}
+
+fn declName(project: *const Project, decl: Decl) []const u8 {
+    return project.at(decl.file).model.declarations[@backingInt(decl.index)].name;
+}
+
+test "with written types, a member of a parameter, a field or a variable the compilation never typed names the written container's declaration; compiled alone it is not reached" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{
+        .{ .name = "root.zig", .bytes =
+        \\const Inner = @import("inner.zig");
+        \\const sized = Inner.size;
+        \\const Box = struct {
+        \\    n: u32,
+        \\    inner: Inner,
+        \\    fn get(self: *const Box) u32 {
+        \\        return self.n;
+        \\    }
+        \\    fn total(self: *Box, other: anytype, items: []Inner) u32 {
+        \\        const made: Inner = .{};
+        \\        _ = other.size;
+        \\        _ = items.len;
+        \\        return self.inner.size() + self.get() + made.size();
+        \\    }
+        \\};
+        \\
+        },
+        .{ .name = "inner.zig", .bytes = "pub fn size(_: @This()) u32 {\n    return 1;\n}\n" },
+    }, &.{.{ .from = 0, .spelling = "inner.zig", .target = 1 }}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+
+    var compiled_only: Typed = .{ .project = &project, .gpa = a };
+    defer compiled_only.deinit();
+    try testing.expectEqual(Unknown.not_reached, (try compiled_only.definition(root, accessNode(&project, root, "self.get"))).unknown);
+
+    var written: Typed = .{ .project = &project, .gpa = a, .types = .compiled_or_written };
+    defer written.deinit();
+    const get = try written.definitionSourced(root, accessNode(&project, root, "self.get"));
+    try testing.expect(get.written);
+    try testing.expectEqualStrings("get", declName(&project, get.named.decl));
+    try testing.expectEqualStrings("n", declName(&project, (try written.definition(root, accessNode(&project, root, "self.n"))).decl));
+    // Through a field's written type, a file's own container.
+    const size = (try written.definition(root, accessNode(&project, root, "self.inner.size"))).decl;
+    try testing.expectEqualStrings("size", declName(&project, size));
+    try testing.expectEqual(project.sources[1].id, size.file);
+    try testing.expectEqualStrings("size", declName(&project, (try written.definition(root, accessNode(&project, root, "made.size"))).decl));
+    // `anytype` writes no type, and a slice holds no container: never a guess.
+    try testing.expect((try written.definition(root, accessNode(&project, root, "other.size"))) == .unknown);
+    try testing.expect((try written.definition(root, accessNode(&project, root, "items.len"))) != .decl);
+    // A name bound by spelling reads no type.
+    try testing.expect(!(try written.definitionSourced(root, accessNode(&project, root, "Inner.size"))).written);
 }

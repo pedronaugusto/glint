@@ -97,6 +97,11 @@ pub const binding = struct {
     pub const member = bound.member;
     pub const rootOf = bound.rootOf;
 };
+/// A member of a value (`self.update`), which binding leaves to types: by the type the
+/// compilation gives it, or, made with `.types = .compiled_or_written`, by the container type its
+/// source writes where none is compiled yet (`definitionSourced` says which). A language
+/// server's reader; no rule reads written types (`RuleContext.hold` refuses them).
+pub const Typed = @import("Typed.zig");
 pub const Value = @import("Typed.zig").Value;
 pub const Declaration = @import("Model.zig").Declaration;
 pub const Scope = @import("Model.zig").Scope;
