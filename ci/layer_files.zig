@@ -42,6 +42,7 @@ pub const layers = [_]Layer{
         "src/FunctionShape.zig",
         "src/EmptyBranch.zig",
         "src/PositionalStream.zig",
+        "src/OwnedElements.zig",
         "src/DeadDeclarations.zig",
         "src/Disallowed.zig",
         "src/Governed.zig",
