@@ -189,7 +189,7 @@ fn refusedCalls(context: *glint.RuleContext) glint.RuleContext.Error!void {
     const h = try context.source();
     const tree = try context.project.syntax(h);
     const declarations = try context.project.declarations(h);
-    const read: glint.Symbol = for (declarations, 0..) |decl, i| {
+    const read: glint.binding.Decl = for (declarations, 0..) |decl, i| {
         if (decl.kind == .function and std.mem.eql(u8, decl.name, "read")) break .{ .file = context.file, .index = @fromBackingInt(@intCast(i)) }; // safe: declaration indexes are bounded by the frozen model.
     } else return;
     for (0..tree.nodes.len) |i| {

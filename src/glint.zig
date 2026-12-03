@@ -74,10 +74,24 @@ pub const parseRule = @import("Rule.zig").parseConfigured;
 /// how glint compares a file's name against what names it.
 pub const samePath = @import("Rule.zig").samePath;
 
-/// Immutable declaration identity and conservative value shape exposed to project rules.
-pub const Symbol = @import("binding.zig").Decl;
+/// Conservative value shape exposed to project rules.
+/// What the source binds by its spelling alone, with no types, no compile and no rule run: the
+/// declaration an identifier or a member access names (`definition`), the one an alias leads to
+/// (`origin`), and a namespace's members. A language server's definition and references read it.
+pub const binding = struct {
+    const bound = @import("binding.zig");
+    pub const Decl = bound.Decl;
+    pub const Namespace = bound.Namespace;
+    pub const Bound = bound.Bound;
+    pub const Named = bound.Named;
+    pub const Unknown = bound.Unknown;
+    pub const Error = bound.Error;
+    pub const definition = bound.definition;
+    pub const origin = bound.origin;
+    pub const member = bound.member;
+    pub const rootOf = bound.rootOf;
+};
 pub const Value = @import("Typed.zig").Value;
-pub const Unknown = @import("binding.zig").Unknown;
 pub const Declaration = @import("Model.zig").Declaration;
 pub const Scope = @import("Model.zig").Scope;
 pub const Reference = @import("Model.zig").Reference;
