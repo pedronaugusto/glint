@@ -628,18 +628,23 @@ fn toolchain(arena: std.mem.Allocator, io: std.Io) !Toolchain {
     return std.zon.parse.fromSlice(Toolchain, .{ .gpa = arena, .arena = arena, .source = text, .diagnostics = &diagnostics, .ignore_unknown_fields = true });
 }
 
-/// The test skips, naming what is missing, when `path` is not on this machine: the compiler and
-/// Zig's lib sources are where the build found them, which a machine leg for another CPU or
-/// system (riscv64 under QEMU, FreeBSD under KVM) need not hold. A machine that holds them runs
-/// the test, and any other failure to reach them fails it.
+/// The test skips, naming what is missing, when `path` is not on this machine (`missing`): the
+/// compiler and Zig's lib sources are where the build found them, which a machine leg for another
+/// CPU or system (riscv64 under QEMU, FreeBSD under KVM) need not hold.
 fn present(io: std.Io, what: []const u8, path: []const u8) !void {
+    if (!try missing(io, path)) return;
+    std.log.warn("skipped: {s}, {s}, is not on this machine", .{ what, path });
+    return error.SkipZigTest;
+}
+
+/// Whether `path` is not on this machine. Any other failure to reach it is an error: a machine
+/// that holds the toolchain runs the test.
+fn missing(io: std.Io, path: []const u8) !bool {
     std.Io.Dir.accessAbsolute(io, path, .{ .read = true }) catch |err| switch (err) {
-        error.FileNotFound => {
-            std.log.warn("skipped: {s}, {s}, is not on this machine", .{ what, path });
-            return error.SkipZigTest;
-        },
+        error.FileNotFound => return true,
         else => return err,
     };
+    return false;
 }
 
 /// `files` written to a directory of their own and compiled, the first the root the compiler
@@ -720,7 +725,7 @@ fn judgeCompiled(fixture: *const Compiled, only: []const u8, with: []const glint
     return .{ report.get("diagnostics").?.array.items.len, report.get("errors").?.array.items.len }; // unreachable: glint's JSON report has both
 }
 
-test "a test whose toolchain path is not on this machine skips; one whose path is runs" {
+test "a toolchain path is missing where it is not on this machine, and a test needing it runs where it is" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -728,10 +733,11 @@ test "a test whose toolchain path is not on this machine skips; one whose path i
     try tmp.dir.writeFile(io, .{ .sub_path = "std.zig", .data = "" });
     const held = try tmp.dir.realPathFileAlloc(io, "std.zig", a);
     defer a.free(held);
-    try present(io, "Zig's lib sources", held);
+    // The decision alone: a skip's warning on a run that skips nothing reads as a skip.
+    try std.testing.expect(!try missing(io, held));
     const gone = try std.Io.Dir.path.join(a, &.{ std.Io.Dir.path.dirname(held).?, "gone", "std.zig" });
     defer a.free(gone);
-    try std.testing.expectError(error.SkipZigTest, present(io, "Zig's lib sources", gone));
+    try std.testing.expect(try missing(io, gone));
 }
 
 test "a rule's text comparison with a declaration's name is a spelling read, found by what std's function is" {
