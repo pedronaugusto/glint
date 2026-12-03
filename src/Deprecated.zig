@@ -1,11 +1,12 @@
 //! Z011, the migration off what a declaration's own doc comment deprecates (`/// Deprecated: use
 //! x.`, std's form): each reference to a deprecated declaration by meaning, and a fix where the
 //! deprecation's answer follows from the declaration alone: an alias's target, or the call a
-//! function that only forwards to its named replacement makes (Forward.zig). A name resolves through the checked
-//! file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`); a call the
-//! names do not show (a method through a value, `@call`, a callee `@field` names, a choice of
-//! callees) counts by its callee. A reference that does not resolve is silent: a miss is
-//! allowed, a wrong report is not.
+//! function that only forwards to its named replacement makes (Forward.zig); and what a Zig
+//! release deprecates that no source says how to follow (Migrations.zig). A name resolves
+//! through the checked file's aliases and the holder's type (`list.getLastOrNull()`,
+//! `std.fs.path.join`); a call the names do not show (a method through a value, `@call`, a callee
+//! `@field` names, a choice of callees) counts by its callee. A reference that does not resolve is
+//! silent: a miss is allowed, a wrong report is not.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const binding = @import("binding.zig");
@@ -13,6 +14,8 @@ const Context = @import("RuleContext.zig");
 const PackageRules = @import("PackageRules.zig");
 const Report = @import("Report.zig");
 const Forward = @import("Forward.zig");
+const Migrations = @import("Migrations.zig");
+const Model = @import("Model.zig");
 const Spelling = @import("Spelling.zig");
 const Typed = @import("Typed.zig");
 
@@ -30,8 +33,24 @@ pub fn check(c: *Context) Context.Error!void {
             .field_access => tree.nodeData(node).node_and_token[1],
             else => continue,
         };
-        // Only a name some declaration deprecates is resolved.
         const name = try binding.memberName(c.allocator, tree.tokenSlice(token));
+        // A member of the compiler's `@import("builtin")`, which no run reads: by the release's
+        // renames (Migrations.zig).
+        if (tag == .field_access) if (Migrations.builtinRenamed(name)) |new| {
+            const holder = tree.nodeData(node).node_and_token[0];
+            const model = &c.project.at(c.file).model;
+            const builtin_member = Model.builtinImport(c.allocator, tree, model, holder) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidIdentifier => false,
+            };
+            if (builtin_member) {
+                try reported.put(c.allocator, token, {});
+                const span = tree.tokenToSpan(token);
+                try c.fixedAt(.Z011, token, message, try c.allocator.dupe(Report.Edit, &.{.{ .start = span.start, .end = span.end, .text = new }}));
+                continue;
+            }
+        };
+        // Only a name some declaration deprecates is resolved.
         if (!names.contains(name)) continue;
         const decl = switch (try c.definition(c.file, node)) {
             .decl => |decl| decl,
@@ -100,12 +119,14 @@ pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
     return false;
 }
 
-/// The fix of a reference to a deprecated declaration: an alias's target (`aliasFix`), or the
-/// call a function that only forwards to the declaration its doc comment names makes
-/// (`Forward.fix`).
+/// The fix of a reference to a deprecated declaration: an alias's target (`aliasFix`), a
+/// release's rewrite its source does not give (`Migrations`), or the call a function that only
+/// forwards to the declaration its doc comment names makes (`Forward.fix`).
 fn fixOf(c: *Context, node: Ast.Node.Index, decl: binding.Decl) Context.Error![]const Report.Edit {
     const alias = try aliasFix(c, node, decl);
     if (alias.len != 0) return alias;
+    const copy = try Migrations.memmoveFix(c, node, decl);
+    if (copy.len != 0) return copy;
     const replacement = (try docNamed(c, decl)) orelse return &.{};
     if (deprecated(c, replacement)) return &.{};
     return Forward.fix(c, node, decl, replacement);

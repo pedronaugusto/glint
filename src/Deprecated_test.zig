@@ -3,8 +3,8 @@
 const std = @import("std");
 const glint = @import("glint");
 
-/// A program `root` importing `dep` as `d`, and `dep` importing `inner.zig`.
-const Program = struct { root: []const u8, dep: []const u8, inner: []const u8 = "pub const max: u8 = 3;" };
+/// A program `root` importing `dep` (as `dep_name`), and `dep` importing `inner.zig`.
+const Program = struct { root: []const u8, dep: []const u8, inner: []const u8 = "pub const max: u8 = 3;", dep_name: []const u8 = "dep" };
 
 /// The findings of Z011 on `program`'s root, and the root after their fixes.
 fn migrated(a: std.mem.Allocator, program: Program) !struct { findings: usize, fixed: []const u8 } {
@@ -12,7 +12,7 @@ fn migrated(a: std.mem.Allocator, program: Program) !struct { findings: usize, f
         .{ .name = "root", .bytes = program.root },
         .{ .name = "dep", .selected = false, .bytes = program.dep },
         .{ .name = "inner.zig", .selected = false, .bytes = program.inner },
-    }, &.{ .{ .from = 0, .spelling = "dep", .target = 1 }, .{ .from = 1, .spelling = "inner.zig", .target = 2 } }, .{});
+    }, &.{ .{ .from = 0, .spelling = program.dep_name, .target = 1 }, .{ .from = 1, .spelling = "inner.zig", .target = 2 } }, .{});
     defer project.deinit();
     var config = glint.Config.none();
     config.set(.Z011, true);
@@ -109,4 +109,53 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
         try std.testing.expectEqual(1, left.findings);
         try std.testing.expectEqualStrings(root, left.fixed);
     }
+}
+
+test "Z011 fixes a forward that catches its replacement's every error as null: `old(x) orelse y` becomes `new(x) catch y`, any other read `new(x) catch null`" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "/// Deprecated in favor of `fresh`.\npub fn old(n: u8) ?u8 {\n    return fresh(n) catch |err| switch (err) {\n        error.Missing => null,\n    };\n}\npub fn fresh(n: u8) error{Missing}!u8 {\n    if (n == 0) return error.Missing;\n    return n;\n}\n";
+    const cases = [_][2][]const u8{
+        .{ "pub fn run(v: u8) u8 { return d.old(v) orelse 3; }", "pub fn run(v: u8) u8 { return d.fresh(v) catch 3; }" },
+        .{ "pub fn run(v: u8) u8 { if (d.old(v)) |x| return x; return 0; }", "pub fn run(v: u8) u8 { if (d.fresh(v) catch null) |x| return x; return 0; }" },
+        .{ "pub fn run(v: u8) u8 { return d.old(v).?; }", "pub fn run(v: u8) u8 { return (d.fresh(v) catch null).?; }" },
+    };
+    for (cases) |case| {
+        const head = "const d = @import(\"dep\");\n";
+        const fixed = try migrated(a, .{ .dep = dep, .root = try std.mem.concat(a, u8, &.{ head, case[0] }) });
+        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ head, case[1] }), fixed.fixed);
+    }
+    // A catch that keeps an error is no forward of this kind.
+    const keeps = "/// Deprecated in favor of `fresh`.\npub fn old(n: u8) ?u8 {\n    return fresh(n) catch |err| switch (err) {\n        error.Missing => null,\n        error.Other => 1,\n    };\n}\npub fn fresh(n: u8) error{ Missing, Other }!u8 {\n    if (n == 0) return error.Missing;\n    return n;\n}\n";
+    const root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v) orelse 3; }";
+    try std.testing.expectEqualStrings(root, (try migrated(a, .{ .dep = keeps, .root = root })).fixed);
+}
+
+test "Z011 rewrites std's copyForwards and copyBackwards as @memmove, where the type and the source it drops or reads twice have no effects" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const std_root = "pub const mem = @import(\"inner.zig\");";
+    const mem = "/// This function is deprecated; use @memmove instead.\npub fn copyForwards(comptime T: type, dest: []T, source: []const T) void {\n    for (dest[0..source.len], source) |*d, s| d.* = s;\n}\n";
+    const moved = try migrated(a, .{ .dep_name = "std", .dep = std_root, .inner = mem, .root = "const std = @import(\"std\");\npub fn run(x: []u8, y: []const u8) void { std.mem.copyForwards(u8, x[1..], y); }" });
+    try std.testing.expectEqualStrings("const std = @import(\"std\");\npub fn run(x: []u8, y: []const u8) void { @memmove(x[1..][0..y.len], y); }", moved.fixed);
+    const effects = "const std = @import(\"std\");\nfn f() []const u8 { return \"ab\"; }\npub fn run(x: []u8) void { std.mem.copyForwards(u8, x, f()); }";
+    const kept = try migrated(a, .{ .dep_name = "std", .dep = std_root, .inner = mem, .root = effects });
+    try std.testing.expectEqual(1, kept.findings);
+    try std.testing.expectEqualStrings(effects, kept.fixed);
+    // Not std's: the same function of another package is no entry.
+    const other = "const d = @import(\"dep\");\npub fn run(x: []u8, y: []const u8) void { d.mem.copyForwards(u8, x, y); }";
+    try std.testing.expectEqualStrings(other, (try migrated(a, .{ .dep = std_root, .inner = mem, .root = other })).fixed);
+}
+
+test "Z011 renames what Zig 0.17 deprecates in the compiler's builtin module, read through its import and lexical aliases" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const renamed = try migrated(a, .{ .dep = "", .root = "const builtin = @import(\"builtin\");\nconst b = builtin;\npub fn run() bool { return builtin.os.tag == .linux and b.mode == .debug and @import(\"builtin\").object_format == .elf and builtin.cpu.arch == .x86_64 and builtin.abi == .gnu; }" });
+    try std.testing.expectEqual(5, renamed.findings);
+    try std.testing.expectEqualStrings("const builtin = @import(\"builtin\");\nconst b = builtin;\npub fn run() bool { return builtin.target.os.tag == .linux and b.optimize == .debug and @import(\"builtin\").target.ofmt == .elf and builtin.target.cpu.arch == .x86_64 and builtin.target.abi == .gnu; }", renamed.fixed);
+    // A member of that name on anything else, and the current names, are not.
+    try std.testing.expectEqual(0, (try migrated(a, .{ .dep = "pub const os: u8 = 1;", .root = "const builtin = @import(\"builtin\");\nconst d = @import(\"dep\");\npub fn run() bool { return d.os == 1 and builtin.target.os.tag == .linux and builtin.optimize == .debug; }" })).findings);
 }

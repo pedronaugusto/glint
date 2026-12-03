@@ -851,13 +851,13 @@ fn touch(context: *glint.RuleContext) glint.RuleContext.Error!void {
 /// This process's peak resident memory in bytes, null where its system does not say.
 fn peakResident() ?usize {
     const builtin = @import("builtin");
-    const usage = switch (builtin.os.tag) {
+    const usage = switch (builtin.target.os.tag) {
         .linux, .dragonfly, .freebsd, .netbsd, .openbsd, .illumos, .serenity, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => std.posix.getrusage(std.posix.rusage.SELF),
         else => return null,
     };
     const peak: usize = @intCast(usage.maxrss);
     // Darwin's is in bytes, the others' in KiB.
-    return if (std.Target.Os.Tag.isDarwin(builtin.os.tag)) peak else peak * 1024;
+    return if (std.Target.Os.Tag.isDarwin(builtin.target.os.tag)) peak else peak * 1024;
 }
 
 test "a rule's memory for one file is given back when the rule is done with the file" {

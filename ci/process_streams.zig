@@ -11,7 +11,7 @@ const aegis = @import("aegis");
 const arguments = [_][]const u8{ programs.glint, "--only", "Z045", "examples/report.zig" };
 
 test "glint >> f keeps what f held and appends each run" {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         // Windows has no O_APPEND: a shell's `>>` opens the file at its end and hands that
         // handle to each command, which the file written through its own handle matches.
         .windows => {
@@ -77,7 +77,7 @@ fn alone(a: std.mem.Allocator, io: std.Io) ![]const u8 {
 
 /// Runs glint with `file` as its stdout, its stderr dropped.
 fn runOn(io: std.Io, file: std.Io.File) !void {
-    if (builtin.os.tag == .windows) return runInheriting(file);
+    if (builtin.target.os.tag == .windows) return runInheriting(file);
     var child = try std.process.spawn(io, .{ .argv = &arguments, .stdin = .ignore, .stdout = .{ .file = file }, .stderr = .ignore });
     _ = try child.wait(io);
 }
