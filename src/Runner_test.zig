@@ -1324,3 +1324,26 @@ test "a suppression over a site its ban counts, undecided in this run, is not st
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
     try std.testing.expectEqual(@as(usize, 1), report.not_reached.len);
 }
+
+test "Z003 fixes a dropped one-element array repetition with @splat at its length, and reports a longer pattern for a hand rewrite" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const program = "const a = [_]u8{0} ** 4;\nconst c = [_]u8{ 1, 2 } ** 3;\n";
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "root", .bytes = program }}, &.{}, .{});
+    defer project.deinit();
+    var report = try glint.run(std.testing.allocator, &project, .{});
+    defer report.deinit();
+    var fixed: usize = 0;
+    var by_hand: usize = 0;
+    for (report.diagnostics) |d| {
+        try std.testing.expectEqual(glint.Rule.Z003, d.rule);
+        if (d.fix.len != 0) fixed += 1;
+        if (std.mem.eql(u8, d.message, glint.Dropped.Form.array_repeat.byHand())) by_hand += 1;
+    }
+    try std.testing.expectEqual(1, fixed);
+    try std.testing.expectEqual(1, by_hand);
+    const changed = try glint.Fix.apply(a, &project, &report);
+    try std.testing.expectEqual(1, changed.len);
+    try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst c = [_]u8{ 1, 2 } ** 3;\n", changed[0].bytes);
+}

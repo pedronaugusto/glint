@@ -15,6 +15,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `glint.cli.Options.fixed` (`glint.cli.Fixed`): where `--fix` puts the files it fixes, in place of writing them, for a caller that shows fixes.
 - A soundness case may hold `fixed.zig`, the file `--fix` must make of its hole, judged with the case's compiled facts.
 - glint's own code follows Zig 0.17's deprecations, written by its Z011 fixes.
+- Z003 fixes a form Zig 0.17 dropped from the language, which leaves the file unparsed: a one-element array literal repeated (`[_]T{e} ** n`) becomes `@as([n]T, @splat(e))`; any other `a ** n` is reported with what to write by hand. `glint.Dropped.repair` makes the same rewrite for a caller that compiles a file before glint reads it.
 
 ## [0.9.0] - 2026-12-01
 

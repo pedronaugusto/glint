@@ -24,6 +24,10 @@ pub const RunOptions = @import("Runner.zig").Options;
 pub const Compiled = @import("Compiled.zig");
 /// A run's fixes applied: each file's bytes after them.
 pub const Fix = @import("Fix.zig");
+/// The forms the release glint is built with took out of the language, rewritten over the
+/// tokens: Z003's fix, and `Dropped.repair` for a caller that must compile a file before glint
+/// reads it.
+pub const Dropped = @import("Dropped.zig");
 /// The word a suppression opens with: `// <suppression_keyword>: <rule>, ... -- <reason>`, on its
 /// site's line or the line before.
 pub const suppression_keyword = @import("Suppression.zig").keyword;
@@ -39,6 +43,7 @@ test {
     _ = @import("Runner.zig");
     _ = RuleContext;
     _ = Fix;
+    _ = Dropped;
     _ = @import("Typed.zig");
     _ = @import("syntax.zig");
     _ = @import("Compiled.zig");

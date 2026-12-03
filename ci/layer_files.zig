@@ -49,6 +49,7 @@ pub const layers = [_]Layer{
         "src/Spelling.zig",
         "src/Deprecated.zig",
         "src/Forward.zig",
+        "src/Dropped.zig",
         "src/GovernedState.zig",
         "src/Unchecked.zig",
         "src/SameTypeIds.zig",

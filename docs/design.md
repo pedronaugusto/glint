@@ -52,7 +52,7 @@ nothing unasked. The configuration keys a rule reads are named in its row with t
 | ID | Kind | Claim and construct list |
 |---|---|---|
 | Z001 Z005 Z006 Z009 Z014 Z031 Z032 | hygiene | Naming over known kinds. A name whose kind does not resolve is silent; a call of a function declared to return `type` names a type. An established external ABI name is kept. |
-| Z003 | hygiene | Input that std's parser or lowering rejects. |
+| Z003 | hygiene | Input that std's parser or lowering rejects. A form the release dropped (`a ** n`) is fixed where the rewrite keeps its meaning (`[_]T{e} ** n` -> `@as([n]T, @splat(e))`); any other site is reported with what to write by hand. |
 | Z024 | hygiene | A line longer than the configured byte length (`max_line_length`, default 100). |
 | Z034 | hygiene | Two binary operators the next Zig refuses to order without parentheses (a product and a remainder, two bitwise operators, arithmetic and bitwise, `and` and `or`, `orelse` or `catch` with any other), or a chained shift or remainder. The fix parenthesizes as 0.17 groups. |
 | P003 | hygiene | A function longer than the configured line count (`max_function_lines`, default 120). An exception (`function_exceptions`) names a function and its reason; one naming no function is a run error. |

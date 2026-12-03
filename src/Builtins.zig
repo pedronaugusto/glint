@@ -45,6 +45,7 @@ const Unchecked = @import("Unchecked.zig");
 const SameTypeIds = @import("SameTypeIds.zig");
 const Escapes = @import("Escapes.zig");
 const Deprecated = @import("Deprecated.zig");
+const Dropped = @import("Dropped.zig");
 const RunError = Context.Error;
 
 pub fn check(context: *Context) RunError!void {
@@ -101,16 +102,24 @@ fn breadth(context: *Context) RunError!void {
     if (context.config.has(.P014)) try PositionalStream.check(context, .P014);
 }
 
+/// Z003: the parser's errors. A file that does not parse may hold a form the release dropped
+/// (Dropped.zig): its first error carries the rewrite of every such site as its fix, and a site
+/// the rewrite cannot make is reported with what to write by hand.
 fn parser(self: *Context) RunError!void {
     if (!self.config.has(.Z003)) return;
     const file = self.project.at(self.file).file;
+    if (file.tree.errors.len == 0) return;
+    const dropped = try Dropped.sites(self.allocator, file.tree.source);
+    var fix = dropped.edits;
     for (file.tree.errors) |err| {
         if (err.is_note) continue;
         var writer: std.Io.Writer.Allocating = .init(self.allocator);
         file.tree.renderError(err, &writer.writer) catch return error.OutOfMemory;
         const offset = file.tree.tokenStart(err.token) + file.tree.errorOffset(err);
-        try self.emit(.Z003, offset, offset, try writer.toOwnedSlice());
+        try self.emitFixed(.Z003, offset, offset, try writer.toOwnedSlice(), &.{}, fix);
+        fix = &.{};
     }
+    for (dropped.left) |site| try self.emit(.Z003, site.offset, site.offset, site.form.byHand());
 }
 
 /// The groups Zig 0.18's parser orders binary operators by.
