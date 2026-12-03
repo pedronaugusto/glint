@@ -548,6 +548,26 @@ pub const Options = struct {
     /// Where each file is read: runs sharing a store read a file they share once, std's among
     /// them (glint's soundness suite, a run per case). Null: each run reads its own.
     store: ?*Project.Store = null,
+    /// Where `--fix` puts each file it fixes. Null: over the file. Else in here, and no file is
+    /// written: a caller that shows fixes (glint's soundness suite holds a hole's to the case's
+    /// `fixed.zig`).
+    fixed: ?*Fixed = null,
+};
+
+/// The files a run's fixes make, each made on `gpa`.
+pub const Fixed = struct {
+    gpa: std.mem.Allocator,
+    files: std.ArrayList(File) = .empty,
+
+    pub const File = struct { name: []const u8, bytes: []const u8 };
+
+    pub fn deinit(self: *Fixed) void {
+        for (self.files.items) |file| {
+            self.gpa.free(file.name);
+            self.gpa.free(file.bytes);
+        }
+        self.files.deinit(self.gpa);
+    }
 };
 
 /// What `execute` fails with, beside the exit status it answers: a writer's failure, a cancel, the
@@ -670,15 +690,13 @@ pub fn executeArgs(gpa: std.mem.Allocator, io: std.Io, args: std.process.Args, w
 }
 
 fn executeRequest(gpa: std.mem.Allocator, io: std.Io, request: Request, writer: *std.Io.Writer, problems: *std.Io.Writer, setup: Options) ExecuteError!u8 {
-    const project_rules = setup.project_rules;
-    const store = setup.store;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const requested = try Result.request(request.result, request.run_id);
     var record: Result.Record = .{ .run_id = if (requested) |req| req.run_id else "", .version = 1, .completed = false, .outcome = .running, .sources = 0, .findings = 0, .suppressed = 0, .output_bytes = 0, .output_sha256 = "" };
     try Result.publish(a, io, requested, record);
-    const status = executeInner(gpa, a, io, request.arguments, writer, problems, &record, project_rules, store) catch |err| {
+    const status = executeInner(gpa, a, io, request.arguments, writer, problems, &record, setup) catch |err| {
         if (err == error.Canceled) record.outcome = .canceled;
         if (err == error.OutOfMemory) record.outcome = .tool_failure;
         switch (err) {
@@ -705,7 +723,8 @@ fn readCompiled(gpa: std.mem.Allocator, io: std.Io, path: []const u8, package_ro
     };
 }
 
-fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record, project_rules: []const RuleContext.Rule, store: ?*Project.Store) !u8 {
+fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record, setup: Options) !u8 {
+    const project_rules = setup.project_rules;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -755,7 +774,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         if (loader.paths.get(canonical)) |position| loader.inputs.items[position].exported = true;
     }
     record.outcome = .tool_failure;
-    var project = try Project.init(gpa, loader.inputs.items, loader.mappings.items, .{ .io = io, .store = store });
+    var project = try Project.init(gpa, loader.inputs.items, loader.mappings.items, .{ .io = io, .store = setup.store });
     defer project.deinit();
     // The rules the project's packages declare, then every name asked, now resolvable.
     const declared = try Runner.packageRules(a, &project);
@@ -791,7 +810,12 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         var made: usize = 0;
         const changed = try Fix.apply(a, &project, &report);
         for (changed) |file| {
-            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = project.at(file.file).input.name, .data = file.bytes });
+            const name = project.at(file.file).input.name;
+            if (setup.fixed) |fixed| {
+                const kept = try fixed.files.addOne(fixed.gpa);
+                kept.* = .{ .name = try fixed.gpa.dupe(u8, name), .bytes = &.{} };
+                kept.bytes = try fixed.gpa.dupe(u8, file.bytes);
+            } else try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = name, .data = file.bytes });
             made += file.sites;
         }
         try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, changed.len });

@@ -71,3 +71,42 @@ test "Z011 fixes a member read of a deprecated alias: its target's name where th
     try std.testing.expectEqual(1, other.findings);
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run() u8 { return d.old.max; }", other.fixed);
 }
+
+test "Z011 fixes a call of a deprecated function whose one statement calls the declaration its doc names: that call, with the call's arguments in place of its parameters, each evaluated as the call evaluated it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const forward = "pub const inner = @import(\"inner.zig\");\n/// Deprecated in favor of `fresh`.\npub fn old(x: u8, y: u8) u8 {\n    return fresh(y, x + 1);\n}\npub fn fresh(x: u8, y: u8) u8 { return x + y; }\n";
+    // The replacement spelled through the file's import; an argument an operator could bind into
+    // bracketed.
+    const renamed = try migrated(a, .{ .dep = forward, .root = "const d = @import(\"dep\");\npub fn run(v: ?u8) u8 { return d.old(v orelse 2, 3); }" });
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: ?u8) u8 { return d.fresh(3, (v orelse 2) + 1); }", renamed.fixed);
+    // A replacement in another file of the package, and a statement that is the call.
+    const moved = try migrated(a, .{ .dep = "pub const inner = @import(\"inner.zig\");\n/// Deprecated, use `inner.set`.\npub fn old(x: *u8) void {\n    inner.set(x, 4);\n}\n", .inner = "pub fn set(x: *u8, v: u8) void { x.* = v; }", .root = "const d = @import(\"dep\");\npub fn run(v: *u8) void { d.old(v); }" });
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: *u8) void { d.inner.set(v, 4); }", moved.fixed);
+    // Arguments with effects reordered, or one evaluated twice, keep the call.
+    const kept = [_][]const u8{
+        "const d = @import(\"dep\");\nfn f() u8 { return 1; }\npub fn run() u8 { return d.old(f(), f()); }",
+        "const d = @import(\"dep\");\nfn f() u8 { return 1; }\npub fn run() u8 { return d.twice(f()); }",
+    };
+    const twice = forward ++ "/// Deprecated in favor of `fresh`.\npub fn twice(x: u8) u8 {\n    return fresh(x, x);\n}\n";
+    for (kept) |root| {
+        const left = try migrated(a, .{ .dep = twice, .root = root });
+        try std.testing.expectEqual(1, left.findings);
+        try std.testing.expectEqualStrings(root, left.fixed);
+    }
+    // Pure arguments may be reordered and repeated.
+    const reordered = try migrated(a, .{ .dep = twice, .root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v, 2) + d.twice(v); }" });
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.fresh(2, v + 1) + d.fresh(v, v); }", reordered.fixed);
+    // A body that reads where it is written, or calls what its doc does not name, is no forward.
+    const not_forwards = [_][]const u8{
+        "/// Deprecated in favor of `fresh`.\npub fn old() u8 {\n    return fresh(@sizeOf(@This()));\n}\npub fn fresh(x: usize) u8 { return @intCast(x); }\n",
+        "/// Deprecated in favor of `fresh`.\npub fn old() u8 {\n    return other();\n}\npub fn fresh() u8 { return 1; }\npub fn other() u8 { return 2; }\n",
+    };
+    for (not_forwards) |dep| {
+        const root = "const d = @import(\"dep\");\npub fn run() u8 { return d.old(); }";
+        const left = try migrated(a, .{ .dep = dep, .root = root });
+        try std.testing.expectEqual(1, left.findings);
+        try std.testing.expectEqualStrings(root, left.fixed);
+    }
+}

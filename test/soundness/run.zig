@@ -10,7 +10,8 @@
 //! alone, since the case's rule is the one that runs. A case's `before.zig` is a file the run
 //! selects ahead of the case's, as a program's other file: what the case's file reads after it
 //! (a run-wide answer, the budget left) is the case. What glint says of `before.zig` itself is
-//! not read.
+//! not read. A case's `fixed.zig` is the file `--fix` must make of its hole, with the hole's
+//! compiled facts: a hole whose fixes make anything else fails, as a missed one does.
 //!
 //! Each rule's directory is a column of the matrix, and its `expected.zon` the rule's own: the
 //! cases glint does not pass yet (`open`, each a path under the rule's directory), the holes a
@@ -81,6 +82,10 @@ const Role = enum { hole, twin };
 /// a pass, each counted apart.
 const Verdict = enum { flagged, refused, clean, not_reached, counted };
 
+/// A case's verdict, and whether glint's fixes of a hole make its `fixed.zig` (true where it
+/// has none).
+const Judged = struct { verdict: Verdict, fixed: bool = true };
+
 /// A row's cases under one rule.
 const Cell = struct { holes: usize = 0, twins: usize = 0 };
 
@@ -108,6 +113,8 @@ const Job = struct {
     outside: bool,
     policy: ?[]const u8,
     before: ?[]const u8,
+    /// A hole's `fixed.zig`: the file `--fix` must make of it.
+    fixed: ?[]const u8 = null,
     absolute: []const u8,
 };
 
@@ -163,6 +170,7 @@ pub fn main(init: std.process.Init) !void {
                 const case_path = try std.fmt.allocPrint(a, "{s}/{s}", .{ row_name, case });
                 const policy = try caseFile(a, io, rule_dir, suite_path, rule, case_path, "glint.json");
                 const before = try caseFile(a, io, rule_dir, suite_path, rule, case_path, "before.zig");
+                const fixed = try caseFile(a, io, rule_dir, suite_path, rule, case_path, "fixed.zig");
                 var any = false;
                 for ([_]Role{ .hole, .twin }) |role| {
                     const path = try std.fmt.allocPrint(a, "{s}/{t}.zig", .{ case_path, role });
@@ -183,6 +191,7 @@ pub fn main(init: std.process.Init) !void {
                         .outside = outside.remove(path) and role == .hole,
                         .policy = policy,
                         .before = before,
+                        .fixed = if (role == .hole) fixed else null,
                         .absolute = try std.Io.Dir.path.join(a, &.{ suite_path, rule, path }),
                     });
                 }
@@ -218,7 +227,7 @@ pub fn main(init: std.process.Init) !void {
     var refusals: std.StringHashMapUnmanaged(void) = .empty;
     try compiled(a, gpa, io, tools, suite_path, columns.items, share, &refusals, w);
 
-    const verdicts = try a.alloc(anyerror!Verdict, share.len);
+    const verdicts = try a.alloc(anyerror!Judged, share.len);
     var pool: Pool = .{ .jobs = share, .columns = columns.items, .verdicts = verdicts, .lib = lib, .aegis = aegis, .tools = tools };
     const memory: ?u64 = std.process.totalSystemMemory() catch null;
     const workers = fitted(jobs_asked, std.Thread.getCpuCount() catch 1, share.len, memory, resident_eighths);
@@ -238,7 +247,7 @@ pub fn main(init: std.process.Init) !void {
         const column = &columns.items[job.column];
         // A file Zig refuses for x86_64 has no compiled facts to judge it by; it was named where
         // refused (`compiledCase`).
-        const verdict = result catch |err| switch (err) {
+        const judged = result catch |err| switch (err) {
             error.CompiledRefused => {
                 column.failing += 1;
                 try w.print("{s}/{s}: not judged: no x86_64 compilation of it\n", .{ column.rule, job.path });
@@ -246,6 +255,11 @@ pub fn main(init: std.process.Init) !void {
             },
             else => |e| return e,
         };
+        const verdict = judged.verdict;
+        if (!judged.fixed) {
+            column.failing += 1;
+            try w.print("{s}/{s}: its fixes do not make fixed.zig\n", .{ column.rule, job.path });
+        }
         // A case Zig refuses is no program, so it passes nothing; it was named where refused.
         const compiles = !refusals.contains(job.absolute) and !(if (job.before) |before| refusals.contains(before) else false);
         // A case in code no compiled root holds is not reached: the run reads nothing there, by
@@ -696,7 +710,7 @@ fn separator(c: u8) bool {
 const Pool = struct {
     jobs: []const Job,
     columns: []const Column,
-    verdicts: []anyerror!Verdict,
+    verdicts: []anyerror!Judged,
     lib: []const u8,
     aegis: []const u8,
     /// What compiles each case's program first (`compiledCase`), whose DWARF glint judges it
@@ -715,7 +729,7 @@ const Pool = struct {
         }
     }
 
-    fn judgeOne(pool: *Pool, gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, job: Job) !Verdict {
+    fn judgeOne(pool: *Pool, gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, job: Job) !Judged {
         const rule = pool.columns[job.column].rule;
         const tools = pool.tools;
         var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -815,8 +829,9 @@ fn caseFile(a: std.mem.Allocator, io: std.Io, rule_dir: std.Io.Dir, suite_path: 
 }
 
 /// What glint says of the case's file under `rule` alone, with the case's policy if it has one,
-/// after its `before.zig` if it has one, whose own findings and coverage are not read.
-fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: []const u8, lib: []const u8, aegis: []const u8, job: Job, compiled_objects: []const []const u8) !Verdict {
+/// after its `before.zig` if it has one, whose own findings and coverage are not read; with its
+/// `fixed.zig`, whether the run's fixes make that of it.
+fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: []const u8, lib: []const u8, aegis: []const u8, job: Job, compiled_objects: []const []const u8) !Judged {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -826,6 +841,7 @@ fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: 
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(a, &.{ "glint", "--only", rule, "--zig-lib-path", lib, "--module", module });
     if (job.policy) |config| try args.appendSlice(a, &.{ "--config", config });
+    if (job.fixed != null) try args.append(a, "--fix");
     for (compiled_objects) |object| try args.appendSlice(a, &.{ "--compiled", object });
     if (job.before) |before| try args.append(a, before);
     const own = try moduleFiles(a, io, std.Io.Dir.path.dirname(job.absolute) orelse ".");
@@ -839,11 +855,17 @@ fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: 
     try args.append(a, job.absolute);
     // A suppression that would cover two findings stops the run, which glint's command line
     // ends as an incomplete one (status 2, `main`): the case is read as that run is.
-    const status = glint.cli.execute(gpa, io, args.items, &output.writer, &problems.writer, .{ .store = store }) catch |err| switch (err) {
+    var fixes: glint.cli.Fixed = .{ .gpa = a };
+    const status = glint.cli.execute(gpa, io, args.items, &output.writer, &problems.writer, .{ .store = store, .fixed = &fixes }) catch |err| switch (err) {
         error.AmbiguousSuppression => 2,
         else => |e| return e,
     };
-    return verdictOf(output.written(), status, rule, job.before);
+    const verdict = verdictOf(output.written(), status, rule, job.before);
+    const expected = job.fixed orelse return .{ .verdict = verdict };
+    const want = try std.Io.Dir.cwd().readFileAlloc(io, expected, a, .limited(1024 * 1024));
+    for (fixes.files.items) |file| if (std.mem.eql(u8, file.name, job.absolute))
+        return .{ .verdict = verdict, .fixed = std.mem.eql(u8, file.bytes, want) };
+    return .{ .verdict = verdict, .fixed = false };
 }
 
 /// What a run's text output and exit status say of the case: flagged where `rule` finds

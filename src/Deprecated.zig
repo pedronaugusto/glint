@@ -1,6 +1,7 @@
 //! Z011, the migration off what a declaration's own doc comment deprecates (`/// Deprecated: use
 //! x.`, std's form): each reference to a deprecated declaration by meaning, and a fix where the
-//! deprecation's answer follows from the declaration alone. A name resolves through the checked
+//! deprecation's answer follows from the declaration alone: an alias's target, or the call a
+//! function that only forwards to its named replacement makes (Forward.zig). A name resolves through the checked
 //! file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`); a call the
 //! names do not show (a method through a value, `@call`, a callee `@field` names, a choice of
 //! callees) counts by its callee. A reference that does not resolve is silent: a miss is
@@ -11,6 +12,7 @@ const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const PackageRules = @import("PackageRules.zig");
 const Report = @import("Report.zig");
+const Forward = @import("Forward.zig");
 const Spelling = @import("Spelling.zig");
 const Typed = @import("Typed.zig");
 
@@ -37,7 +39,7 @@ pub fn check(c: *Context) Context.Error!void {
         };
         if (!deprecated(c, decl)) continue;
         try reported.put(c.allocator, token, {});
-        try c.atDefinitionFixed(.Z011, token, message, decl, try aliasFix(c, node, decl));
+        try c.atDefinitionFixed(.Z011, token, message, decl, try fixOf(c, node, decl));
     }
     for (try c.callsIn(c.file)) |call| {
         const token = if (tree.nodeTag(call.callee_expr) == .field_access) tree.nodeData(call.callee_expr).node_and_token[1] else tree.nodeMainToken(call.callee_expr);
@@ -96,6 +98,17 @@ pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
         if (std.ascii.startsWithIgnoreCase(line, "deprecated") and (line.len == 10 or std.mem.findScalar(u8, ":;,. ", line[10]) != null)) return true;
     }
     return false;
+}
+
+/// The fix of a reference to a deprecated declaration: an alias's target (`aliasFix`), or the
+/// call a function that only forwards to the declaration its doc comment names makes
+/// (`Forward.fix`).
+fn fixOf(c: *Context, node: Ast.Node.Index, decl: binding.Decl) Context.Error![]const Report.Edit {
+    const alias = try aliasFix(c, node, decl);
+    if (alias.len != 0) return alias;
+    const replacement = (try docNamed(c, decl)) orelse return &.{};
+    if (deprecated(c, replacement)) return &.{};
+    return Forward.fix(c, node, decl, replacement);
 }
 
 /// The fix of a reference to a deprecated alias (`pub const old = new;`) whose value names a
