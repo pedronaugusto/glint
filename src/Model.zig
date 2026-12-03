@@ -275,7 +275,7 @@ pub fn modes(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: 
 /// A set of build modes.
 pub const Modes = std.EnumSet(std.lang.Optimize);
 
-/// Whether `node` is `builtin.mode`, through lexical aliases.
+/// Whether `node` is `builtin.optimize` or `builtin.mode`, through lexical aliases.
 fn modeValue(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: Ast.Node.Index, depth: usize) InitError!bool {
     if (depth >= 32) return false;
     switch (tree.nodeTag(node)) {
@@ -288,11 +288,18 @@ fn modeValue(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: 
         },
         .field_access => {
             const data = tree.nodeData(node).node_and_token;
-            if (!std.mem.eql(u8, try identifier(a, tree.tokenSlice(data[1])), "mode")) return false;
+            // `optimize`, or `mode`, Zig 0.17's deprecated alias of it.
+            const name = try identifier(a, tree.tokenSlice(data[1]));
+            if (!std.mem.eql(u8, name, "optimize") and !std.mem.eql(u8, name, "mode")) return false;
             return builtinAlias(a, tree, model, data[0], depth + 1);
         },
         else => return false,
     }
+}
+
+/// Whether `node` is `@import("builtin")`, through lexical aliases.
+pub fn builtinImport(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: Ast.Node.Index) InitError!bool {
+    return builtinAlias(a, tree, model, node, 0);
 }
 
 fn builtinAlias(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: Ast.Node.Index, depth: usize) InitError!bool {

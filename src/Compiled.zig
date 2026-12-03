@@ -609,7 +609,7 @@ fn intern(c: *Compiled, path: []const u8) error{OutOfMemory}!u32 {
 /// name whichever spelling reached it.
 fn canonical(gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
     const resolved = try std.Io.Dir.path.resolveAlloc(gpa, &.{path});
-    if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, resolved, '\\', '/');
+    if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, resolved, '\\', '/');
     return resolved;
 }
 

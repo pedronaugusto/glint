@@ -50,6 +50,7 @@ pub const layers = [_]Layer{
         "src/Deprecated.zig",
         "src/Forward.zig",
         "src/Dropped.zig",
+        "src/Migrations.zig",
         "src/GovernedState.zig",
         "src/Unchecked.zig",
         "src/SameTypeIds.zig",

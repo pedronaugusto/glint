@@ -883,6 +883,14 @@ test "P007 reads @setRuntimeSafety on the build mode in each mode: off where the
         \\    return a +% b;
         \\}
     , 0);
+    // `builtin.optimize`, which Zig 0.17 deprecates `mode` for, read the same.
+    try expect(.P007,
+        \\const builtin = @import("builtin");
+        \\pub fn f(a: u64, b: u64) u64 {
+        \\    @setRuntimeSafety(builtin.optimize == .debug or builtin.optimize == .safe);
+        \\    return a +% b;
+        \\}
+    , 0);
     // Off in both checked modes, and a condition on something else.
     try expect(.P007,
         \\const builtin = @import("builtin");

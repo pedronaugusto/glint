@@ -14,6 +14,7 @@ const PackageRules = @import("PackageRules.zig");
 const Report = @import("Report.zig");
 const Spelling = @import("Spelling.zig");
 const Model = @import("Model.zig");
+const Project = @import("Project.zig");
 const Typed = @import("Typed.zig");
 
 /// The edit writing the call whose callee is `callee_expr`, of the deprecated `function`, as the
@@ -26,7 +27,8 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
         .known => |known| known,
         .unknown => return &.{},
     };
-    const body = (try forwarded(c, function, replacement)) orelse return &.{};
+    const forward = (try forwarded(c, function, replacement)) orelse return &.{};
+    const body = forward.call;
     const tree = &c.project.at(function.file).file.tree;
     const model = &c.project.at(function.file).model;
     const params = (try parameters(c, function)) orelse return &.{};
@@ -88,30 +90,10 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
             if (reference.unknown != .primitive) return &.{};
             continue;
         }
-        // A declaration: the longest member path from this name that resolves, spelled from the
-        // calling file.
-        var spelled: ?[]const u8 = null;
-        var through = token;
-        for (chains.items) |chain| {
-            if (tree.firstToken(chain) != token or (spelled != null and tree.lastToken(chain) <= through)) continue;
-            const decl = switch (try c.definition(function.file, chain)) {
-                .decl => |decl| decl,
-                .none, .unknown => continue,
-            };
-            const path = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse continue;
-            spelled = path;
-            through = tree.lastToken(chain);
-        }
-        if (spelled == null) {
-            const decl = switch (try c.definition(function.file, node)) {
-                .decl => |decl| decl,
-                .none, .unknown => return &.{},
-            };
-            spelled = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse return &.{};
-        }
-        try text.appendSlice(c.allocator, spelled.?);
-        cursor = tree.tokenToSpan(through).end;
-        token = through;
+        const spelled = (try spelledFrom(c, function.file, chains.items, token, node)) orelse return &.{};
+        try text.appendSlice(c.allocator, spelled.text);
+        cursor = tree.tokenToSpan(spelled.through).end;
+        token = spelled.through;
     }
     try text.appendSlice(c.allocator, tree.source[cursor..tree.tokenToSpan(last).end]);
 
@@ -131,24 +113,85 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
         if (previous) |p| if (p > i) return &.{};
         previous = i;
     }
+    return edited(c, call.node, text.items, forward.catches_null);
+}
+
+/// The declaration a body's name at `token` starts: the longest member path from it that
+/// resolves, spelled from the calling file, and the token it ends at; null where none is.
+fn spelledFrom(c: *Context, file: Project.FileId, chains: []const Ast.Node.Index, token: Ast.TokenIndex, node: Ast.Node.Index) Context.Error!?struct { text: []const u8, through: Ast.TokenIndex } {
+    const tree = &c.project.at(file).file.tree;
+    var spelled: ?[]const u8 = null;
+    var through = token;
+    for (chains) |chain| {
+        if (tree.firstToken(chain) != token or (spelled != null and tree.lastToken(chain) <= through)) continue;
+        const decl = switch (try c.definition(file, chain)) {
+            .decl => |decl| decl,
+            .none, .unknown => continue,
+        };
+        spelled = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse continue;
+        through = tree.lastToken(chain);
+    }
+    if (spelled) |text| return .{ .text = text, .through = through };
+    const decl = switch (try c.definition(file, node)) {
+        .decl => |decl| decl,
+        .none, .unknown => return null,
+    };
+    return .{ .text = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse return null, .through = token };
+}
+
+/// The edit writing the call `call_node` as `text`, the replacement's call: where the forward
+/// catches every error as null, `old(...) orelse x` is `new(...) catch x`, and any other read
+/// takes `new(...) catch null`.
+fn edited(c: *Context, call_node: Ast.Node.Index, text: []const u8, catches_null: bool) Context.Error![]const Report.Edit {
+    const site = &c.project.at(c.file).file.tree;
+    const start = site.tokenStart(site.firstToken(call_node));
+    if (!catches_null) return c.allocator.dupe(Report.Edit, &.{.{ .start = start, .end = site.tokenToSpan(site.lastToken(call_node)).end, .text = text }});
+    const model_site = &c.project.at(c.file).model;
+    if (model_site.parentOf(call_node)) |parent| if (site.nodeTag(parent) == .@"orelse" and site.nodeData(parent).node_and_node[0] == call_node) {
+        const otherwise = site.nodeData(parent).node_and_node[1];
+        const handler = site.source[site.tokenStart(site.firstToken(otherwise))..site.tokenToSpan(site.lastToken(otherwise)).end];
+        return c.allocator.dupe(Report.Edit, &.{.{ .start = start, .end = site.tokenToSpan(site.lastToken(parent)).end, .text = try c.allocator.print("{s} catch {s}", .{ text, handler }) }});
+    };
+    const bare = standsWhole(site, model_site, call_node);
     return c.allocator.dupe(Report.Edit, &.{.{
-        .start = site.tokenStart(site.firstToken(call.node)),
-        .end = site.tokenToSpan(site.lastToken(call.node)).end,
-        .text = text.items,
+        .start = start,
+        .end = site.tokenToSpan(site.lastToken(call_node)).end,
+        .text = if (bare) try c.allocator.print("{s} catch null", .{text}) else try c.allocator.print("({s} catch null)", .{text}),
     }});
 }
 
+/// Whether `node` is a whole expression where it stands, no operator's operand: a declaration's
+/// value, a returned value, a condition, an argument or an assignment's value.
+fn standsWhole(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
+    const parent = model.parentOf(node) orelse return false;
+    if (tree.fullVarDecl(parent)) |variable| return variable.ast.init_node.unwrap() == node;
+    if (tree.fullIf(parent)) |branch| return branch.ast.cond_expr == node;
+    if (tree.fullWhile(parent)) |loop| return loop.ast.cond_expr == node;
+    var buffer: [1]Ast.Node.Index = undefined;
+    if (tree.fullCall(&buffer, parent)) |call| return std.mem.findScalar(Ast.Node.Index, call.ast.params, node) != null;
+    return switch (tree.nodeTag(parent)) {
+        .@"return" => true,
+        .assign => tree.nodeData(parent).node_and_node[1] == node,
+        else => false,
+    };
+}
+
 /// The call of the checked file whose callee is `callee_expr`.
-fn callOf(c: *Context, callee_expr: Ast.Node.Index) Context.Error!?Typed.calls.Call {
+pub fn callOf(c: *Context, callee_expr: Ast.Node.Index) Context.Error!?Typed.calls.Call {
     for (try c.callsIn(c.file)) |call| {
         if (call.callee_expr == callee_expr) return call;
     }
     return null;
 }
 
-/// The expression `function`'s one statement is, where that is a call of `replacement`:
-/// `return replacement(...)` or `replacement(...);`.
-fn forwarded(c: *Context, function: binding.Decl, replacement: binding.Decl) Context.Error!?Ast.Node.Index {
+/// What a forward's one statement holds: the call of its replacement, and whether the statement
+/// catches every error that call returns as null (`return f(...) catch null`, or a `catch |e|
+/// switch (e)` each of whose prongs is `null`), where the function returns `?T` for `f`'s `E!T`.
+const Forwarded = struct { call: Ast.Node.Index, catches_null: bool };
+
+/// The call `function`'s one statement makes, where that is a call of `replacement`: `return
+/// replacement(...)`, `replacement(...);`, or `return replacement(...) catch null`.
+fn forwarded(c: *Context, function: binding.Decl, replacement: binding.Decl) Context.Error!?Forwarded {
     const tree = &c.project.at(function.file).file.tree;
     const model = &c.project.at(function.file).model;
     const record = model.declarations[@backingInt(function.index)];
@@ -162,12 +205,30 @@ fn forwarded(c: *Context, function: binding.Decl, replacement: binding.Decl) Con
         tree.nodeData(statements[0]).opt_node.unwrap() orelse return null
     else
         statements[0];
+    const catches_null = tree.nodeTag(expression) == .@"catch" and nullForEvery(tree, tree.nodeData(expression).node_and_node[1]);
+    const made = if (catches_null) tree.nodeData(expression).node_and_node[0] else expression;
     var call_buffer: [1]Ast.Node.Index = undefined;
-    const call = tree.fullCall(&call_buffer, expression) orelse return null;
+    const call = tree.fullCall(&call_buffer, made) orelse return null;
     return switch (try c.definition(function.file, call.ast.fn_expr)) {
-        .decl => |callee| if (std.meta.eql(callee, replacement)) expression else null,
+        .decl => |callee| if (std.meta.eql(callee, replacement)) .{ .call = made, .catches_null = catches_null } else null,
         .none, .unknown => null,
     };
+}
+
+/// Whether a `catch`'s handler is `null` whatever the error: `null`, or a switch each of whose
+/// prongs is `null`.
+fn nullForEvery(tree: *const Ast, handler: Ast.Node.Index) bool {
+    if (isNull(tree, handler)) return true;
+    const whole = tree.fullSwitch(handler) orelse return false;
+    if (whole.ast.cases.len == 0) return false;
+    for (whole.ast.cases) |case| {
+        if (!isNull(tree, tree.fullSwitchCase(case).?.ast.target_expr)) return false;
+    }
+    return true;
+}
+
+fn isNull(tree: *const Ast, node: Ast.Node.Index) bool {
+    return tree.nodeTag(node) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "null");
 }
 
 /// `function`'s parameters' declarations in order; null where one has no name.
@@ -196,17 +257,17 @@ fn heldBy(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
 }
 
 /// An argument as the calling file writes it, bracketed where an operator could bind into it.
-fn argumentText(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error![]const u8 {
+pub fn argumentText(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error![]const u8 {
     const written = tree.source[tree.tokenStart(tree.firstToken(node))..tree.tokenToSpan(tree.lastToken(node)).end];
     return switch (tree.nodeTag(node)) {
-        .identifier, .field_access, .call, .call_comma, .call_one, .call_one_comma, .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma, .number_literal, .string_literal, .char_literal, .enum_literal, .error_value, .grouped_expression, .array_access, .deref, .unwrap_optional, .struct_init_dot, .struct_init_dot_comma, .struct_init_dot_two, .struct_init_dot_two_comma, .array_init_dot, .array_init_dot_comma, .array_init_dot_two, .array_init_dot_two_comma, .struct_init, .struct_init_comma, .struct_init_one, .struct_init_one_comma, .array_init, .array_init_comma, .array_init_one, .array_init_one_comma => written,
+        .identifier, .field_access, .call, .call_comma, .call_one, .call_one_comma, .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma, .number_literal, .string_literal, .char_literal, .enum_literal, .error_value, .grouped_expression, .array_access, .slice_open, .slice, .slice_sentinel, .deref, .unwrap_optional, .struct_init_dot, .struct_init_dot_comma, .struct_init_dot_two, .struct_init_dot_two_comma, .array_init_dot, .array_init_dot_comma, .array_init_dot_two, .array_init_dot_two_comma, .struct_init, .struct_init_comma, .struct_init_one, .struct_init_one_comma, .array_init, .array_init_comma, .array_init_one, .array_init_one_comma => written,
         else => c.allocator.print("({s})", .{written}),
     };
 }
 
 /// Whether evaluating `node` reads and writes nothing a reordering could change: a name, a
 /// member path, a literal, an address of one, or an anonymous literal of them.
-fn pure(tree: *const Ast, node: Ast.Node.Index) bool {
+pub fn pure(tree: *const Ast, node: Ast.Node.Index) bool {
     switch (tree.nodeTag(node)) {
         .identifier, .number_literal, .string_literal, .char_literal, .enum_literal, .error_value => return true,
         .field_access => return pure(tree, tree.nodeData(node).node_and_token[0]),

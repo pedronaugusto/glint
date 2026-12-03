@@ -117,7 +117,7 @@ const Base = struct {
     /// NtProtectVirtualMemory on Windows. A target with neither (WASI, freestanding) has the
     /// fingerprint alone.
     fn readOnly(chunk: []u8) error{Unprotected}!void {
-        switch (builtin.os.tag) {
+        switch (builtin.target.os.tag) {
             .linux => if (std.os.linux.errno(std.os.linux.mprotect(chunk.ptr, chunk.len, .{ .READ = true })) != .SUCCESS) return error.Unprotected,
             .windows => {
                 const windows = std.os.windows;
