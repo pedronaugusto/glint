@@ -130,10 +130,10 @@ fn valueType(context: *glint.RuleContext) glint.RuleContext.Error!?ValueContaine
 
 /// Whether a resolved operand is a Typed.Value: an instance of its container, in each part of a
 /// choice; not known where a part does not resolve.
-fn isValue(context: *glint.RuleContext, value: glint.Value, value_type: ValueContainer) glint.RuleContext.Error!union(enum) { yes, no, unknown: glint.Unknown } {
+fn isValue(context: *glint.RuleContext, value: glint.Value, value_type: ValueContainer) glint.RuleContext.Error!union(enum) { yes, no, unknown: glint.binding.Unknown } {
     _ = context;
     const each: []const glint.Value = if (value == .alternatives) value.alternatives else &.{value};
-    var unknown: ?glint.Unknown = null;
+    var unknown: ?glint.binding.Unknown = null;
     for (each) |part| switch (part) {
         .instance => |container| if (container.file == value_type.file and container.scope == value_type.scope) return .yes,
         .unknown => |why| unknown = why,
@@ -274,7 +274,7 @@ fn reads(tag: std.zig.Ast.Node.Tag) ?Read {
 }
 
 /// A read found: its finding's message, or a site that cannot be shown to be none and why.
-const Found = struct { node: std.zig.Ast.Node.Index, what: union(enum) { read: []const u8, unshown: glint.Unknown } };
+const Found = struct { node: std.zig.Ast.Node.Index, what: union(enum) { read: []const u8, unshown: glint.binding.Unknown } };
 
 fn check(context: *glint.RuleContext, list: []const Allowed) glint.RuleContext.Error!void {
     const tree = try context.project.syntax(try context.source());
