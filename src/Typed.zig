@@ -45,7 +45,7 @@ pub const Container = struct {
     scope: Model.Scope.Id,
     made: ?answers.Instance = null,
 };
-pub const Size = std.builtin.Type.Pointer.Size;
+pub const Size = std.lang.Type.Pointer.Size;
 /// A pointer to a value of `child`'s type, of the size its type gives.
 pub const Pointer = struct { child: *const Value, size: Size };
 

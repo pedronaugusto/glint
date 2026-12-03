@@ -18,7 +18,7 @@ gpa: std.mem.Allocator,
 project: *const Project,
 /// The file whose graph `reached` holds, if any.
 file: ?Project.FileId = null,
-reached: std.DynamicBitSetUnmanaged = .{},
+reached: std.bit_set.Dynamic = .{},
 pending: std.ArrayList(Project.FileId) = .empty,
 
 pub fn init(gpa: std.mem.Allocator, project: *const Project) RuleReach {
@@ -45,7 +45,7 @@ fn walk(self: *RuleReach, file: Project.FileId) error{OutOfMemory}!void {
     const input = project.at(file).input;
     const program_code = input.classification != .@"test";
     // The file's module: each file that reaches it through a file's path, and so compiles it.
-    var module: std.DynamicBitSetUnmanaged = try .initEmpty(self.gpa, project.count());
+    var module: std.bit_set.Dynamic = try .initEmpty(self.gpa, project.count());
     defer module.deinit(self.gpa);
     module.set(@backingInt(file));
     try self.pending.append(self.gpa, file);

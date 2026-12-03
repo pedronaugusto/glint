@@ -15,7 +15,7 @@ const syntax = @import("../syntax.zig");
 /// or a container the program declares (a file's own structure, or one declared on its line).
 pub const Type = union(enum) {
     primitive: []const u8,
-    pointer: struct { size: std.builtin.Type.Pointer.Size, child: *const Type },
+    pointer: struct { size: std.lang.Type.Pointer.Size, child: *const Type },
     array: *const Type,
     optional: *const Type,
     error_union: *const Type,
@@ -580,7 +580,7 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
         .typedef, .@"const", .@"volatile" => return typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1),
         .base => return if (Model.primitive(name)) .{ .primitive = name } else null,
         .pointer => {
-            const size: std.builtin.Type.Pointer.Size = if (std.mem.startsWith(u8, name, "[*c]")) .c else if (std.mem.startsWith(u8, name, "[*")) .many else if (std.mem.startsWith(u8, name, "*")) .one else return null;
+            const size: std.lang.Type.Pointer.Size = if (std.mem.startsWith(u8, name, "[*c]")) .c else if (std.mem.startsWith(u8, name, "[*")) .many else if (std.mem.startsWith(u8, name, "*")) .one else return null;
             const child = (try typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1)) orelse return null;
             return try pointerTo(gpa, child, size);
         },
@@ -621,7 +621,7 @@ fn boxed(gpa: std.mem.Allocator, t: Type) error{OutOfMemory}!*const Type {
     return box;
 }
 
-fn pointerTo(gpa: std.mem.Allocator, child: Type, size: std.builtin.Type.Pointer.Size) error{OutOfMemory}!Type {
+fn pointerTo(gpa: std.mem.Allocator, child: Type, size: std.lang.Type.Pointer.Size) error{OutOfMemory}!Type {
     const held = try gpa.create(Type);
     held.* = child;
     return .{ .pointer = .{ .size = size, .child = held } };

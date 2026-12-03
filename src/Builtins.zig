@@ -1,6 +1,5 @@
 //! Built-in code rules use the public rule context, like project-owned rules.
 const std = @import("std");
-const binding = @import("binding.zig");
 const Typed = @import("Typed.zig");
 const syntax = @import("syntax.zig");
 const rules = @import("Rule.zig");
@@ -45,6 +44,7 @@ const UnwrapTrap = @import("UnwrapTrap.zig");
 const Unchecked = @import("Unchecked.zig");
 const SameTypeIds = @import("SameTypeIds.zig");
 const Escapes = @import("Escapes.zig");
+const Deprecated = @import("Deprecated.zig");
 const RunError = Context.Error;
 
 pub fn check(context: *Context) RunError!void {
@@ -52,7 +52,7 @@ pub fn check(context: *Context) RunError!void {
     try lineLength(context);
     if ((try context.project.status(try context.source())) != .parsed) return;
     try unusedImports(context);
-    try priorityRules(context);
+    try Deprecated.check(context);
     try amendedPolicies(context);
     try emptyHandlers(context);
     try syntaxRules(context);
@@ -256,33 +256,6 @@ fn unusedImports(self: *Context) RunError!void {
 
 fn selected(self: *const Context, selection: []const rules.Rule) bool {
     return self.selected(selection);
-}
-
-/// Z011: each call by meaning (`Typed.calls`: a direct call, a method's, `@call`, a callee
-/// `@field` names) of a deprecated declaration, or through an alias that is one; a function
-/// handed along as a value is not followed. A choice of callees counts only when every one is deprecated. A callee that
-/// does not resolve is silent: a miss is allowed, a wrong report is not.
-fn priorityRules(self: *Context) RunError!void {
-    if (!self.config.has(.Z011)) return;
-    const tree = &self.project.at(self.file).file.tree;
-    for (try self.callsIn(self.file)) |call| {
-        const token = if (tree.nodeTag(call.callee_expr) == .field_access) tree.nodeData(call.callee_expr).node_and_token[1] else tree.nodeMainToken(call.callee_expr);
-        // An alias that is itself deprecated; one not followed leaves the callee to decide.
-        switch (try self.definition(self.file, call.callee_expr)) {
-            .decl => |alias| if (deprecated(self, alias)) {
-                try self.atDefinition(.Z011, token, "call uses a deprecated declaration", alias);
-                continue;
-            },
-            .none, .unknown => {},
-        }
-        switch (call.callee) {
-            .function => |function| if (deprecated(self, function)) try self.atDefinition(.Z011, token, "call uses a deprecated declaration", function),
-            .choice => |each| if (each.len != 0 and for (each) |function| {
-                if (!deprecated(self, function)) break false;
-            } else true) try self.atDefinition(.Z011, token, "call uses a deprecated declaration", each[0]),
-            .any => {},
-        }
-    }
 }
 
 fn amendedPolicies(self: *Context) RunError!void {
@@ -537,21 +510,6 @@ fn publicValue(self: *Context, signature: Signature, index: Model.Declaration.Id
 fn encloses(model: *const Model, outer: Model.Scope.Id, inner: Model.Scope.Id) bool {
     var at: ?Model.Scope.Id = inner;
     while (at) |s| : (at = model.scopes[@backingInt(s)].parent) if (s == outer) return true;
-    return false;
-}
-
-fn deprecated(self: *const Context, definition: binding.Decl) bool {
-    const tree = &self.project.at(definition.file).file.tree;
-    const decl = self.project.at(definition.file).model.declarations[@backingInt(definition.index)];
-    var token = tree.firstToken(decl.node);
-    while (token > 0) {
-        token -= 1;
-        if (tree.tokenTag(token) == .keyword_pub) continue;
-        if (tree.tokenTag(token) != .doc_comment) break;
-        const line = std.mem.trim(u8, tree.tokenSlice(token)[3..], " \t\r");
-        if (std.ascii.startsWithIgnoreCase(line, "this function is deprecated")) return true;
-        if (std.ascii.startsWithIgnoreCase(line, "deprecated") and (line.len == 10 or std.mem.findScalar(u8, ":;,. ", line[10]) != null)) return true;
-    }
     return false;
 }
 

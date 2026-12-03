@@ -203,7 +203,7 @@ pub const Config = struct {
 
     /// The first seam that holds the input named `name` for the rule named `rule`.
     pub fn seamOf(self: Config, name: []const u8, rule: []const u8) ?usize {
-        var buffer: [5 * std.fs.max_path_bytes]u8 = undefined;
+        var buffer: [5 * std.Io.Dir.max_path_bytes]u8 = undefined;
         const relative = self.fromRoot(&buffer, name) orelse return null;
         for (self.seams, 0..) |seam, i| {
             if (!covers(seam.file, seam.module, relative)) continue;
@@ -213,7 +213,7 @@ pub const Config = struct {
     }
     /// The first test input entry that holds the input named `name`.
     pub fn testInput(self: Config, name: []const u8) ?usize {
-        var buffer: [5 * std.fs.max_path_bytes]u8 = undefined;
+        var buffer: [5 * std.Io.Dir.max_path_bytes]u8 = undefined;
         const relative = self.fromRoot(&buffer, name) orelse return null;
         for (self.test_inputs, 0..) |entry, i| if (covers(entry.path, entry.module, relative)) return i;
         return null;
@@ -231,7 +231,7 @@ pub const Config = struct {
         const root = slashed(a, self.paths_from orelse return relative) catch return null;
         if (absolute(relative)) return under(root, relative);
         const cwd = slashed(a, self.names_from orelse return relative) catch return null;
-        const resolved = std.fs.path.resolveAllocPosix(a, &.{ cwd, relative }) catch return null;
+        const resolved = std.Io.Dir.path.resolveAllocPosix(a, &.{ cwd, relative }) catch return null;
         return under(root, resolved);
     }
     /// Whether `path`, `/` between its parts, starts at a root: `/`, or a drive (`D:/`).

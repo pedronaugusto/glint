@@ -1,9 +1,9 @@
-// matrix: Z011 branch: an if expression that chooses between a deprecated function and a current
-// one: one deprecated alternative of several is not certain, so the call is not reported
+// matrix: Z011 branch: an if expression that chooses between two current functions, called
 /// Deprecated: use `fresh`.
 fn old() void {}
 fn fresh() void {}
+fn other() void {}
 pub fn run(c: bool) void {
-    const f = if (c) &old else &fresh;
+    const f = if (c) &fresh else &other;
     f();
 }

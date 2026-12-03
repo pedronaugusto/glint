@@ -307,7 +307,7 @@ fn treeSources(b: *std.Build, package: *std.Build) ![]const []const u8 {
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
         const path = try b.allocator.dupe(u8, entry.path);
-        std.mem.replaceScalar(u8, path, std.fs.path.sep, '/');
+        std.mem.replaceScalar(u8, path, std.Io.Dir.path.sep, '/');
         try paths.append(b.allocator, path);
     }
     std.mem.sort([]const u8, paths.items, {}, struct {

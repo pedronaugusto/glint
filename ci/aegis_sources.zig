@@ -199,7 +199,7 @@ fn imports(gpa: std.mem.Allocator) ![]Project.Import {
             if (!std.mem.eql(u8, source.bytes[before[0].loc.start..before[0].loc.end], "@import")) continue;
             const spelling = source.bytes[token.loc.start + 1 .. token.loc.end - 1];
             if (!std.mem.endsWith(u8, spelling, ".zig") and !std.mem.endsWith(u8, spelling, ".zon")) continue;
-            const path = try std.fs.path.resolveAllocPosix(gpa, &.{ std.fs.path.dirnamePosix(source.name) orelse ".", spelling });
+            const path = try std.Io.Dir.path.resolveAllocPosix(gpa, &.{ std.Io.Dir.path.dirnamePosix(source.name) orelse ".", spelling });
             defer gpa.free(path);
             const target = for (sources, 1..) |each, i| {
                 if (std.mem.eql(u8, each.name, path)) break i;
@@ -272,7 +272,7 @@ pub const aegis_file: u32 = std.math.maxInt(u32) - 1;
 /// root publishes what the pinned revision does.
 pub fn writeTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
     for (sources) |source| {
-        if (std.fs.path.dirnamePosix(source.name)) |parent| try dir.createDirPath(io, parent);
+        if (std.Io.Dir.path.dirnamePosix(source.name)) |parent| try dir.createDirPath(io, parent);
         try dir.writeFile(io, .{ .sub_path = source.name, .data = source.bytes });
     }
     for (sources) |source| {
@@ -281,10 +281,10 @@ pub fn writeTree(gpa: std.mem.Allocator, io: std.Io, dir: std.Io.Dir) !void {
             rest = rest[at + "@import(\"".len ..];
             const end = std.mem.findScalar(u8, rest, '"') orelse break;
             if (!std.mem.endsWith(u8, rest[0..end], ".zig")) continue;
-            const path = try std.fs.path.resolveAllocPosix(gpa, &.{ std.fs.path.dirnamePosix(source.name) orelse ".", rest[0..end] });
+            const path = try std.Io.Dir.path.resolveAllocPosix(gpa, &.{ std.Io.Dir.path.dirnamePosix(source.name) orelse ".", rest[0..end] });
             defer gpa.free(path);
             if (pinned(path) != null) continue;
-            if (std.fs.path.dirnamePosix(path)) |parent| try dir.createDirPath(io, parent);
+            if (std.Io.Dir.path.dirnamePosix(path)) |parent| try dir.createDirPath(io, parent);
             try dir.writeFile(io, .{ .sub_path = path, .data = "" });
         }
     }

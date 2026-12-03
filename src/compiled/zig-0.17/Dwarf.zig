@@ -999,7 +999,7 @@ fn readEntries(gpa: std.mem.Allocator, s: Sections, c: *Cursor, offset_size: u8,
         if (directories) |dirs| {
             // A directory other than the first, relative, is relative to the first: the unit's.
             const dir = if (dir_index < dirs.len) dirs[@intCast(dir_index)] else ""; // safe: below the list's length
-            const base = if (dir_index != 0 and dirs.len > 0 and !std.fs.path.isAbsolute(dir)) dirs[0] else "";
+            const base = if (dir_index != 0 and dirs.len > 0 and !std.Io.Dir.path.isAbsolute(dir)) dirs[0] else "";
             const p = try joinedIn(gpa, base, dir, name);
             out.append(gpa, p) catch |err| {
                 gpa.free(p);
@@ -1011,15 +1011,15 @@ fn readEntries(gpa: std.mem.Allocator, s: Sections, c: *Cursor, offset_size: u8,
 
 /// `name` in `dir` in `base`, normalized: whichever is absolute starts it.
 fn joinedIn(gpa: std.mem.Allocator, base: []const u8, dir: []const u8, name: []const u8) error{OutOfMemory}![]u8 {
-    if (std.fs.path.isAbsolute(name)) return std.fs.path.resolveAllocPosix(gpa, &.{name});
+    if (std.Io.Dir.path.isAbsolute(name)) return std.Io.Dir.path.resolveAllocPosix(gpa, &.{name});
     if (base.len == 0) return joined(gpa, dir, name);
-    return std.fs.path.resolveAllocPosix(gpa, &.{ base, dir, name });
+    return std.Io.Dir.path.resolveAllocPosix(gpa, &.{ base, dir, name });
 }
 
 /// `dir` joined to `name`, normalized; `name` alone where it is absolute.
 fn joined(gpa: std.mem.Allocator, dir: []const u8, name: []const u8) error{OutOfMemory}![]u8 {
-    if (std.fs.path.isAbsolute(name) or dir.len == 0) return std.fs.path.resolveAllocPosix(gpa, &.{name});
-    return std.fs.path.resolveAllocPosix(gpa, &.{ dir, name });
+    if (std.Io.Dir.path.isAbsolute(name) or dir.len == 0) return std.Io.Dir.path.resolveAllocPosix(gpa, &.{name});
+    return std.Io.Dir.path.resolveAllocPosix(gpa, &.{ dir, name });
 }
 
 // --- tests -------------------------------------------------------------------------------------

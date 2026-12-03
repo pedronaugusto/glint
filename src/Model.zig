@@ -251,7 +251,7 @@ pub fn modes(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: 
             const sides: [2]Ast.Node.Index = .{ compared.left, compared.right };
             const named = for ([_][2]Ast.Node.Index{ sides, .{ sides[1], sides[0] } }) |pair| {
                 if (tree.nodeTag(pair[1]) != .enum_literal or !try modeValue(a, tree, model, pair[0], depth + 1)) continue;
-                break std.meta.stringToEnum(std.builtin.OptimizeMode, try identifier(a, tree.tokenSlice(tree.nodeMainToken(pair[1])))) orelse return null;
+                break std.meta.stringToEnum(std.lang.Optimize, try identifier(a, tree.tokenSlice(tree.nodeMainToken(pair[1])))) orelse return null;
             } else return null;
             const equal: Modes = .initOne(named);
             return if (compared.order == .equal) equal else equal.complement();
@@ -273,7 +273,7 @@ pub fn modes(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: 
     }
 }
 /// A set of build modes.
-pub const Modes = std.EnumSet(std.builtin.OptimizeMode);
+pub const Modes = std.EnumSet(std.lang.Optimize);
 
 /// Whether `node` is `builtin.mode`, through lexical aliases.
 fn modeValue(a: std.mem.Allocator, tree: *const Ast, model: *const Model, node: Ast.Node.Index, depth: usize) InitError!bool {

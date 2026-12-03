@@ -1,0 +1,193 @@
+//! Z011, the migration off what a declaration's own doc comment deprecates (`/// Deprecated: use
+//! x.`, std's form): each reference to a deprecated declaration by meaning, and a fix where the
+//! deprecation's answer follows from the declaration alone. A name resolves through the checked
+//! file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`); a call the
+//! names do not show (a method through a value, `@call`, a callee `@field` names, a choice of
+//! callees) counts by its callee. A reference that does not resolve is silent: a miss is
+//! allowed, a wrong report is not.
+const std = @import("std");
+const Ast = std.zig.Ast;
+const binding = @import("binding.zig");
+const Context = @import("RuleContext.zig");
+const PackageRules = @import("PackageRules.zig");
+const Report = @import("Report.zig");
+const Spelling = @import("Spelling.zig");
+const Typed = @import("Typed.zig");
+
+const message = "uses a deprecated declaration";
+
+pub fn check(c: *Context) Context.Error!void {
+    if (!c.config.has(.Z011)) return;
+    const tree = &c.project.at(c.file).file.tree;
+    const names = try deprecatedNames(c);
+    var reported: std.AutoHashMapUnmanaged(Ast.TokenIndex, void) = .empty;
+    for (tree.nodes.items(.tag), 0..) |tag, n| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        const token = switch (tag) {
+            .identifier => tree.nodeMainToken(node),
+            .field_access => tree.nodeData(node).node_and_token[1],
+            else => continue,
+        };
+        // Only a name some declaration deprecates is resolved.
+        const name = try binding.memberName(c.allocator, tree.tokenSlice(token));
+        if (!names.contains(name)) continue;
+        const decl = switch (try c.definition(c.file, node)) {
+            .decl => |decl| decl,
+            .none, .unknown => continue,
+        };
+        if (!deprecated(c, decl)) continue;
+        try reported.put(c.allocator, token, {});
+        try c.atDefinitionFixed(.Z011, token, message, decl, try aliasFix(c, node, decl));
+    }
+    for (try c.callsIn(c.file)) |call| {
+        const token = if (tree.nodeTag(call.callee_expr) == .field_access) tree.nodeData(call.callee_expr).node_and_token[1] else tree.nodeMainToken(call.callee_expr);
+        if (reported.contains(token)) continue;
+        // A callee a name shows was judged at that name, and an alias's value where it is written.
+        switch (try c.definition(c.file, call.callee_expr)) {
+            .decl => continue,
+            .none, .unknown => {},
+        }
+        const callee: ?binding.Decl = switch (call.callee) {
+            .function => |function| if (deprecated(c, function)) function else null,
+            // A choice counts only when every callee is deprecated.
+            .choice => |each| if (each.len != 0 and for (each) |function| {
+                if (!deprecated(c, function)) break false;
+            } else true) each[0] else null,
+            .any => null,
+        };
+        if (callee) |function| {
+            try reported.put(c.allocator, token, {});
+            try c.atDefinition(.Z011, token, message, function);
+        }
+    }
+}
+
+/// The names of the run's deprecated declarations, each once: a reference by any other name is
+/// none of theirs, so it is never resolved.
+const Names = struct { built: bool = false, set: std.StringHashMapUnmanaged(void) = .empty };
+
+fn deprecatedNames(c: *Context) Context.Error!*const std.StringHashMapUnmanaged(void) {
+    const found = try c.memo(Names);
+    if (found.built) return &found.set;
+    found.built = true;
+    const a = c.runAllocator();
+    for (c.project.sources) |*source| {
+        if (source.input.kind == .zon) continue;
+        for (source.model.declarations, 0..) |record, i| {
+            if (!deprecated(c, .{ .file = source.id, .index = @fromBackingInt(@intCast(i)) })) continue;
+            try found.set.put(a, record.name, {});
+        }
+    }
+    return &found.set;
+}
+
+/// Whether `definition`'s doc comment deprecates it: a line starting `Deprecated` (then the
+/// line's end or `:;,. `), or std's older `This function is deprecated`.
+pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
+    const tree = &c.project.at(definition.file).file.tree;
+    const decl = c.project.at(definition.file).model.declarations[@backingInt(definition.index)];
+    var token = tree.firstToken(decl.node);
+    while (token > 0) {
+        token -= 1;
+        if (tree.tokenTag(token) == .keyword_pub) continue;
+        if (tree.tokenTag(token) != .doc_comment) break;
+        const line = std.mem.trim(u8, tree.tokenSlice(token)[3..], " \t\r");
+        if (std.ascii.startsWithIgnoreCase(line, "this function is deprecated")) return true;
+        if (std.ascii.startsWithIgnoreCase(line, "deprecated") and (line.len == 10 or std.mem.findScalar(u8, ":;,. ", line[10]) != null)) return true;
+    }
+    return false;
+}
+
+/// The fix of a reference to a deprecated alias (`pub const old = new;`) whose value names a
+/// declaration that is not deprecated: a member read of the alias's container reads the target
+/// by its name where the target is that container's (`l.getLastOrNull` -> `l.last`); else the
+/// reference is the target spelled through an import the file makes of its package
+/// (`std.fs.max_path_bytes` -> `std.Io.Dir.max_path_bytes`). No fix for a bare name, which a
+/// local could shadow, or where the target is spelled from nowhere the file reaches.
+fn aliasFix(c: *Context, node: Ast.Node.Index, alias: binding.Decl) Context.Error![]const Report.Edit {
+    const tree = &c.project.at(c.file).file.tree;
+    if (tree.nodeTag(node) != .field_access) return &.{};
+    const target = (try aliasTarget(c, alias)) orelse return &.{};
+    const model = &c.project.at(alias.file).model;
+    const alias_record = model.declarations[@backingInt(alias.index)];
+    const target_record = c.project.at(target.file).model.declarations[@backingInt(target.index)];
+    if (target.file == alias.file and target_record.scope == alias_record.scope) {
+        if (!std.zig.isValidId(target_record.name)) return &.{};
+        const name = tree.nodeData(node).node_and_token[1];
+        const span = tree.tokenToSpan(name);
+        return c.allocator.dupe(Report.Edit, &.{.{ .start = span.start, .end = span.end, .text = target_record.name }});
+    }
+    const path = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, target.file), target)) orelse return &.{};
+    return c.allocator.dupe(Report.Edit, &.{.{ .start = tree.tokenStart(tree.firstToken(node)), .end = tree.tokenToSpan(tree.lastToken(node)).end, .text = path }});
+}
+
+/// The current declaration a deprecated alias stands for: its value's declaration, through
+/// every deprecated alias on the way (`std.DynamicBitSetUnmanaged` -> `bit_set.Dynamic`); else,
+/// where the chain ends in no declaration (`pub const path = @import("fs/path.zig");`), the one
+/// its doc comment names (`use \`std.Io.Dir.path\``), where that is current and is the same value.
+fn aliasTarget(c: *Context, alias: binding.Decl) Context.Error!?binding.Decl {
+    var at = alias;
+    for (0..8) |_| {
+        const next = (try aliasValue(c, at)) orelse break;
+        if (!deprecated(c, next)) return next;
+        at = next;
+    }
+    const named = (try docNamed(c, alias)) orelse return null;
+    if (deprecated(c, named)) return null;
+    const value = try c.declaration(alias);
+    if (value == .unknown or !Typed.same(value, try c.declaration(named))) return null;
+    return named;
+}
+
+/// The declaration a `const` declaration's value names: a name or a member read of one.
+fn aliasValue(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
+    const tree = &c.project.at(decl.file).file.tree;
+    const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    const variable = tree.fullVarDecl(record.node) orelse return null;
+    if (tree.tokenTag(variable.ast.mut_token) != .keyword_const) return null;
+    const init = variable.ast.init_node.unwrap() orelse return null;
+    switch (tree.nodeTag(init)) {
+        .identifier, .field_access => {},
+        else => return null,
+    }
+    return switch (try c.definition(decl.file, init)) {
+        .decl => |found| found,
+        .none, .unknown => null,
+    };
+}
+
+/// The declaration a deprecation's doc comment names first in backticks (`use \`x.y\``), read
+/// from the deprecated declaration's container: its first name a member of that container or
+/// of the file's, each next one a member of the container the one before is.
+fn docNamed(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
+    const tree = &c.project.at(decl.file).file.tree;
+    const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    var token = tree.firstToken(record.node);
+    var first: ?Ast.TokenIndex = null;
+    while (token > 0) {
+        token -= 1;
+        if (tree.tokenTag(token) == .keyword_pub) continue;
+        if (tree.tokenTag(token) != .doc_comment) break;
+        first = token;
+    }
+    var line = first orelse return null;
+    const path = while (tree.tokenTag(line) == .doc_comment) : (line += 1) {
+        const text = tree.tokenSlice(line);
+        const open = std.mem.findScalar(u8, text, '`') orelse continue;
+        const close = std.mem.findScalarPos(u8, text, open + 1, '`') orelse continue;
+        break text[open + 1 .. close];
+    } else return null;
+    var names = std.mem.splitScalar(u8, path, '.');
+    const head = names.first();
+    if (!std.zig.isValidId(head)) return null;
+    var found = c.member(.{ .file = decl.file, .scope = record.scope }, head) orelse c.member(c.rootOf(decl.file), head) orelse return null;
+    while (names.next()) |name| {
+        if (!std.zig.isValidId(name)) return null;
+        const holder = switch (try c.declaration(found)) {
+            .container => |container| container,
+            else => return null,
+        };
+        found = c.member(holder, name) orelse return null;
+    }
+    return found;
+}

@@ -156,7 +156,7 @@ pub fn fileId(c: *const Compiled, path: []const u8) error{OutOfMemory}!?u32 {
     if (c.paths.getIndex(path)) |index| return @intCast(index); // safe: paths are counted in u32, as `files` holds them
     const resolved = try canonical(c.gpa, path);
     defer c.gpa.free(resolved);
-    if (!std.fs.path.isAbsolute(path)) return if (c.paths.getIndex(resolved)) |index| @intCast(index) else null; // safe: as above
+    if (!std.Io.Dir.path.isAbsolute(path)) return if (c.paths.getIndex(resolved)) |index| @intCast(index) else null; // safe: as above
     const index = c.paths.getIndex(relative(c.root, resolved)) orelse return null;
     return @intCast(index); // safe: as above
 }
@@ -608,7 +608,7 @@ fn intern(c: *Compiled, path: []const u8) error{OutOfMemory}!u32 {
 /// compilation's files, the root and glint's inputs come as `D:\a\src\x.zig`, and a file is one
 /// name whichever spelling reached it.
 fn canonical(gpa: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]u8 {
-    const resolved = try std.fs.path.resolveAlloc(gpa, &.{path});
+    const resolved = try std.Io.Dir.path.resolveAlloc(gpa, &.{path});
     if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, resolved, '\\', '/');
     return resolved;
 }
@@ -632,16 +632,16 @@ test "a compiled root loads from its binary's path, as glint's --compiled and a 
     try tmp.dir.writeFile(io, .{ .sub_path = "text", .data = "no binary\n" });
     const at = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(at);
-    const root = try std.fs.path.join(gpa, &.{ at, "root" });
+    const root = try std.Io.Dir.path.join(gpa, &.{ at, "root" });
     defer gpa.free(root);
     var c = try load(gpa, io, root, "/pkg");
     defer c.deinit();
     const file = (try c.fileId("src/s.zig")).?;
     try std.testing.expect(c.compiled(.{ .file = file, .line = 5 }));
-    const text = try std.fs.path.join(gpa, &.{ at, "text" });
+    const text = try std.Io.Dir.path.join(gpa, &.{ at, "text" });
     defer gpa.free(text);
     try std.testing.expect(std.meta.isError(load(gpa, io, text, "/pkg")));
-    const gone = try std.fs.path.join(gpa, &.{ at, "gone" });
+    const gone = try std.Io.Dir.path.join(gpa, &.{ at, "gone" });
     defer gpa.free(gone);
     try std.testing.expectError(error.FileNotFound, load(gpa, io, gone, "/pkg"));
 }

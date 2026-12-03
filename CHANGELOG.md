@@ -4,6 +4,15 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Z011 reports every reference to a deprecated declaration, not only a call: a name that resolves to one through the file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`, `std.builtin.OptimizeMode`), and the function a value holds where its name is written (`&old`, `const f = old;`), as Go's SA1019 and rustc's `deprecated` lint do. A call whose callee resolves where no name shows it still counts by its callee. Only a name some declaration of the run deprecates is resolved.
+
+### Added
+
+- Z011 fixes a member read of a deprecated alias: it reads the current declaration the alias stands for, followed through every deprecated alias on the way (`std.DynamicBitSetUnmanaged` -> `bit_set.Dynamic`), or, where the alias's value is no declaration (`pub const path = @import("fs/path.zig");`), the one its doc comment names in backticks, where that is current and the same value (`std.fs.path` -> `std.Io.Dir.path`). It is written by its name where it is the alias's container's (`l.getLastOrNull()` -> `l.last()`), else spelled through the import the file makes of its package (`std.fs.max_path_bytes` -> `std.Io.Dir.max_path_bytes`). `glint --fix` applies it.
+- glint's own code follows Zig 0.17's deprecations, written by its Z011 fixes.
+
 ## [0.9.0] - 2026-12-01
 
 ### Breaking

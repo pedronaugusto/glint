@@ -18,6 +18,7 @@ const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Report = @import("Report.zig");
 const Rule = @import("Rule.zig");
+const Spelling = @import("Spelling.zig");
 
 /// One entry as the run reads it, with the package that declares it.
 pub const Entry = struct { replacement: PackageRules.Replacement, package: PackageRules.Identity };
@@ -426,7 +427,7 @@ fn importsLeftUnused(c: *Context, edits: []const Report.Edit) Context.Error![]co
     var out: std.ArrayList(Report.Edit) = .empty;
     for (model.declarations, 0..) |record, i| {
         if (record.kind != .variable or record.scope != root.scope or record.public) continue;
-        if (importSpelling(c, tree, record.node) == null) continue;
+        if (Spelling.importSpelling(c, tree, record.node) == null) continue;
         const id: Model.Declaration.Id = @fromBackingInt(@intCast(i));
         var used = false;
         const kept = for (model.references) |reference| {
@@ -471,21 +472,14 @@ fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error
     const model = &c.project.at(c.file).model;
     const root = c.rootOf(c.file);
     // An import the file makes, of a file of the package the answer is reached from.
-    for (model.declarations) |record| {
-        if (record.kind != .variable or record.scope != root.scope) continue;
-        const spelling = importSpelling(c, tree, record.node) orelse continue;
-        const target = c.project.imported(c.file, spelling) orelse continue;
-        if (!entry.package.eql(PackageRules.Identity.of(c.project, target))) continue;
-        const inner = (try pathTo(c, c.rootOf(target), answer, 0)) orelse continue;
-        return .{ .path = try c.allocator.print("{s}.{s}", .{ record.name, inner }), .import = null };
-    }
+    if (try Spelling.throughImports(c, entry.package, answer)) |path| return .{ .path = path, .import = null };
     // The one module name the package's other files of this program import it by.
     const here = PackageRules.Identity.of(c.project, c.file);
     var found: ?struct { spelling: []const u8, path: []const u8 } = null;
     for (c.project.imports) |edge| {
         if (!edge.in.inProgram() or std.mem.endsWith(u8, edge.spelling, ".zig") or std.mem.endsWith(u8, edge.spelling, ".zon")) continue;
         if (!here.eql(PackageRules.Identity.of(c.project, edge.from)) or !entry.package.eql(PackageRules.Identity.of(c.project, edge.target))) continue;
-        const inner = (try pathTo(c, c.rootOf(edge.target), answer, 0)) orelse continue;
+        const inner = (try Spelling.pathTo(c, c.rootOf(edge.target), answer, 0)) orelse continue;
         if (found) |known| {
             if (!std.mem.eql(u8, known.spelling, edge.spelling)) return null;
         } else found = .{ .spelling = edge.spelling, .path = inner };
@@ -500,24 +494,13 @@ fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error
     };
 }
 
-/// The module or file `@import` names where `node` declares `const x = @import("...")`.
-fn importSpelling(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
-    const variable = tree.fullVarDecl(node) orelse return null;
-    const init = variable.ast.init_node.unwrap() orelse return null;
-    if (!syntax.isBuiltin(tree, init, "@import")) return null;
-    var buffer: [2]Ast.Node.Index = undefined;
-    const arguments = syntax.builtinArgs(tree, init, &buffer);
-    if (arguments.len != 1) return null;
-    return syntax.stringText(c.allocator, tree, arguments[0]) catch null;
-}
-
 /// Where an added import goes: the line after the file's last container-level import, or
 /// after its leading `//!` comment lines where it makes none.
 fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Typed.Container) u32 {
     var after: ?u32 = null;
     for (model.declarations) |record| {
         if (record.kind != .variable or record.scope != root.scope) continue;
-        if (importSpelling(c, tree, record.node) == null) continue;
+        if (Spelling.importSpelling(c, tree, record.node) == null) continue;
         const end = tree.tokenToSpan(tree.lastToken(record.node) + 1).end;
         if (after == null or end > after.?) after = end;
     }
@@ -528,32 +511,6 @@ fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Typed.
         return @intCast(at);
     }
     return @intCast(if (std.mem.findScalarPos(u8, bytes, at, '\n')) |newline| newline + 1 else bytes.len);
-}
-
-/// The public path from `container` to `answer`, through public declarations whose value is a
-/// container, at most three deep: `assert.invariant`.
-fn pathTo(c: *Context, container: Typed.Container, answer: binding.Decl, depth: u8) Context.Error!?[]const u8 {
-    const model = &c.project.at(container.file).model;
-    for (model.declarations, 0..) |record, i| {
-        if (record.scope != container.scope or !record.public) continue;
-        const decl: binding.Decl = .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) };
-        if (std.meta.eql(decl, answer)) return record.name;
-    }
-    if (depth == 2) return null;
-    for (model.declarations, 0..) |record, i| {
-        if (record.scope != container.scope or !record.public or record.kind != .variable) continue;
-        const value = try c.declaration(.{ .file = container.file, .index = @fromBackingInt(@intCast(i)) });
-        const inner = switch (value) {
-            .container => |held| held,
-            // A namespace a build chooses is no one path every build spells.
-            .alternatives => continue,
-            else => continue,
-        };
-        if (inner.file == container.file and inner.scope == container.scope) continue;
-        const rest = (try pathTo(c, inner, answer, depth + 1)) orelse continue;
-        return try c.allocator.print("{s}.{s}", .{ record.name, rest });
-    }
-    return null;
 }
 
 /// The container alias of the target whose value a site is. Only a private one, so every use
