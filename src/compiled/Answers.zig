@@ -7,6 +7,7 @@ const Ast = std.zig.Ast;
 const Model = @import("../Model.zig");
 const Project = @import("../Project.zig");
 const Compiled = @import("../Compiled.zig");
+const File = @import("../File.zig");
 const binding = @import("../binding.zig");
 const syntax = @import("../syntax.zig");
 
@@ -68,11 +69,11 @@ pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: [
     const source = project.at(function.file);
     const tree = &source.file.tree;
     const record = source.model.declarations[@backingInt(function.index)];
-    const line = lineOf(tree, tree.firstToken(record.node));
+    const line = lineOf(source.file, tree.firstToken(record.node));
     var found: ?Type = null;
     for (compiled) |c| {
         if (made) |instance| if (instance.compiled != c) continue;
-        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
         const held = c.functions.getPtr(.{ .file = compiled_file, .line = line }) orelse continue;
         const e = c.dwarf.entries.slice();
         instances: for (held.origins.items) |instance| {
@@ -133,8 +134,8 @@ pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: [
     const source = project.at(file);
     var found: std.ArrayList(Type) = .empty;
     for (compiled) |c| {
-        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
-        const container = containerEntry(c, &source.model, &source.file.tree, compiled_file, scope) orelse continue;
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
+        const container = containerEntry(c, &source.model, source.file, compiled_file, scope) orelse continue;
         const t = switch (of) {
             .field => c.member(container, name),
             .result => c.result(container, name),
@@ -272,8 +273,8 @@ pub const Held = enum { yes, no, unknown };
 /// The entry of the container `scope` of `file` in `c`; null where `c` emits none.
 pub fn entryOf(project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id) error{OutOfMemory}!?u32 {
     const source = project.at(file);
-    const compiled_file = (try c.fileId(source.input.name)) orelse return null;
-    return containerEntry(c, &source.model, &source.file.tree, compiled_file, scope);
+    const compiled_file = (try compiledFile(project, c, source.id)) orelse return null;
+    return containerEntry(c, &source.model, source.file, compiled_file, scope);
 }
 
 /// The entry of the type the declaration `name` of the container `scope` names, where it is a
@@ -359,9 +360,9 @@ pub fn realizedValue(project: *const Project, compiled: []const *const Compiled,
     const source = project.at(file);
     const record = source.model.declarations[@backingInt(index)];
     if (record.kind != .variable) return false;
-    const line = lineOf(&source.file.tree, record.token);
+    const line = lineOf(source.file, record.token);
     for (compiled) |c| {
-        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
         const stated = c.declared.getPtr(.{ .file = compiled_file, .line = line }) orelse continue;
         const e = c.dwarf.entries.slice();
         for (stated.items) |d| {
@@ -390,7 +391,7 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
     const tree = &source.file.tree;
     const record = model.declarations[@backingInt(index)];
     const owner = functionNode(model, tree, record.scope) orelse return null;
-    const line = lineOf(tree, tree.firstToken(owner));
+    const line = lineOf(source.file, tree.firstToken(owner));
     // The compilation names a local by its function and name alone. Where the function declares
     // the name more than once (two loops' `|entry|`), each compiled local is the declaration
     // whose region its scope's code is in: Zig refuses a name that shadows another, so the
@@ -410,7 +411,7 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
     var types: std.ArrayList(Type) = .empty;
     var held = false;
     for (compiled) |c| {
-        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
         const place: Compiled.Place = .{ .file = compiled_file, .line = line };
         if (!c.holds(place)) continue;
         held = true;
@@ -489,7 +490,6 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
     if (compiled.len == 0) return null;
     const source = project.at(file);
     const model = &source.model;
-    const tree = &source.file.tree;
     const record = model.declarations[@backingInt(index)];
     if (record.kind != .variable and record.kind != .function) return null;
     switch (model.scopes[@backingInt(record.scope)].kind) {
@@ -498,8 +498,8 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
     }
     var unknown = false;
     for (compiled) |c| {
-        const compiled_file = (try c.fileId(source.input.name)) orelse continue;
-        const reach = reachIn(c, model, tree, compiled_file, record.scope, record.name, 0) orelse {
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
+        const reach = reachIn(c, model, source.file, compiled_file, record.scope, record.name, 0) orelse {
             unknown = true;
             continue;
         };
@@ -524,7 +524,7 @@ pub fn site(project: *const Project, compiled: []const *const Compiled, file: Pr
         switch (model.scopes[@backingInt(id)].kind) {
             .function, .@"test" => {
                 const owner = functionNode(model, tree, id) orelse return null;
-                return try heldAt(compiled, source.input.name, lineOf(tree, tree.firstToken(owner)));
+                return try heldAt(project, compiled, file, lineOf(source.file, tree.firstToken(owner)));
             },
             .file => break,
             else => {},
@@ -534,10 +534,10 @@ pub fn site(project: *const Project, compiled: []const *const Compiled, file: Pr
     return declared(project, compiled, file, decl);
 }
 
-/// Whether a root holds the function declared on `line` of the file named `name`.
-fn heldAt(compiled: []const *const Compiled, name: []const u8, line: u32) error{OutOfMemory}!Reach {
+/// Whether a root holds the function declared on `line` of `file`.
+fn heldAt(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, line: u32) error{OutOfMemory}!Reach {
     for (compiled) |c| {
-        const compiled_file = (try c.fileId(name)) orelse continue;
+        const compiled_file = (try compiledFile(project, c, file)) orelse continue;
         if (c.holds(.{ .file = compiled_file, .line = line })) return .held;
     }
     return .not_reached;
@@ -565,12 +565,12 @@ fn containerDeclarationAt(model: *const Model, tree: *const Ast, token: Ast.Toke
 
 /// Whether root `c` emits the declaration `name` of container `scope`. A container with no
 /// entry of its own is not compiled where its own declaration is not.
-fn reachIn(c: *const Compiled, model: *const Model, tree: *const Ast, file: u32, scope: Model.Scope.Id, name: []const u8, depth: u8) ?Reach {
+fn reachIn(c: *const Compiled, model: *const Model, source_file: *const File, file: u32, scope: Model.Scope.Id, name: []const u8, depth: u8) ?Reach {
     if (depth > 32) return null;
-    if (containerEntry(c, model, tree, file, scope)) |container| return if (c.declaration(container, name) != null) .held else .not_reached;
+    if (containerEntry(c, model, source_file, file, scope)) |container| return if (c.declaration(container, name) != null) .held else .not_reached;
     const outer = containerDeclaration(model, scope) orelse return null;
     const record = model.declarations[@backingInt(outer)];
-    return switch (reachIn(c, model, tree, file, record.scope, record.name, depth + 1) orelse return null) {
+    return switch (reachIn(c, model, source_file, file, record.scope, record.name, depth + 1) orelse return null) {
         .held => null,
         .not_reached => .not_reached,
     };
@@ -579,7 +579,7 @@ fn reachIn(c: *const Compiled, model: *const Model, tree: *const Ast, file: u32,
 /// Root `c`'s entry for container `scope`: the file's own structure, or the container declared
 /// on its line. Null for a container inside a function, whose every instance has an entry of
 /// its own, and where none is found.
-fn containerEntry(c: *const Compiled, model: *const Model, tree: *const Ast, file: u32, scope: Model.Scope.Id) ?u32 {
+fn containerEntry(c: *const Compiled, model: *const Model, source_file: *const File, file: u32, scope: Model.Scope.Id) ?u32 {
     const s = model.scopes[@backingInt(scope)];
     if (s.kind == .file) return c.file_structs.get(file);
     if (s.kind != .container) return null;
@@ -590,7 +590,7 @@ fn containerEntry(c: *const Compiled, model: *const Model, tree: *const Ast, fil
             else => return null,
         }
     }
-    return c.containers.get(.{ .file = file, .line = lineOf(tree, s.first) });
+    return c.containers.get(.{ .file = file, .line = lineOf(source_file, s.first) });
 }
 
 /// The declaration whose value is the container `scope` (`const Inner = struct { ... }`), in
@@ -658,8 +658,10 @@ fn functionNode(model: *const Model, tree: *const Ast, scope: Model.Scope.Id) ?A
     return null;
 }
 
-fn lineOf(tree: *const Ast, token: Ast.TokenIndex) u32 {
-    return @intCast(tree.tokenLocation(0, token).line + 1); // safe: a file's lines fit u32, as Ast counts its tokens in u32
+/// The 1-based line of `token` in `file`, by its index of line starts: a question asked of every
+/// scope of a file reads no byte before the token.
+fn lineOf(file: *const File, token: Ast.TokenIndex) u32 {
+    return file.line(file.tree.tokenStart(token)) + 1;
 }
 
 /// What the compilation's type `ty` is: a container the program declares, a pointer to one, a
@@ -734,7 +736,7 @@ fn containerOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compil
         if (c.files[c.origin(ty)] == Compiled.none or c.dwarf.entries.items(.line)[c.origin(ty)] != 0) {
             for (model.scopes, 0..) |s, i| {
                 if (s.kind != .container) continue;
-                if (lineOf(tree, s.first) != place.line) continue;
+                if (lineOf(source.file, s.first) != place.line) continue;
                 const scope: Model.Scope.Id = @fromBackingInt(@intCast(i)); // safe: scopes are counted in u32
                 if (c.instance(ty)) return .{ .instance = .{ .file = project_file, .scope = scope, .compiled = c, .entry = ty } };
                 return .{ .container = .{ .file = project_file, .scope = scope } };
@@ -910,11 +912,21 @@ fn nameSegments(gpa: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]
     return segments.items;
 }
 
-/// The project's file the compilation's file `file` is: the input `Compiled.fileId` names so,
-/// whether the input is named relative to the package's root or absolute.
+/// The project's file the compilation's file `file` is: the first input `Compiled.fileId` names
+/// so, whether the input is named relative to the package's root or absolute, read from the table
+/// `Compiled.bound` makes once for the project.
 fn projectFile(project: *const Project, c: *const Compiled, file: u32) error{OutOfMemory}!?Project.FileId {
-    for (project.sources) |*source| if ((try c.fileId(source.input.name)) == file) return source.id;
-    return null;
+    const table = try c.bound(project.identity, project.sources);
+    if (file >= table.sources.len or table.sources[file] == Compiled.none) return null;
+    return project.sources[table.sources[file]].id;
+}
+
+/// The compilation's file the project's file `file` is (`Compiled.fileId` of its input's name), read
+/// from the table `Compiled.bound` makes once for the project.
+fn compiledFile(project: *const Project, c: *const Compiled, file: Project.FileId) error{OutOfMemory}!?u32 {
+    const table = try c.bound(project.identity, project.sources);
+    const compiled_file = table.files[@backingInt(file)];
+    return if (compiled_file == Compiled.none) null else compiled_file;
 }
 
 test "a container declaration no compiled root emits is not reached; one it emits is held" {
@@ -970,4 +982,39 @@ test "a container declaration no compiled root emits is not reached; one it emit
         };
     }
     try std.testing.expectEqual(@as(?Reach, null), try declared(&project, &.{}, file, @fromBackingInt(0)));
+}
+
+test "a type question resolves no file name: a project's names are resolved once, one per source, however many questions and files" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    const questions = 40;
+    // The compiled file and the project's, from a project of the one compiled file and from one
+    // with six more beside it: a fixed count of names, never one per question per file.
+    for ([_]usize{ 0, 6 }) |extra| {
+        var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+        defer c.deinit();
+        var inputs: std.ArrayList(Project.Input) = .empty;
+        defer inputs.deinit(gpa);
+        var names: std.ArrayList([]u8) = .empty;
+        defer {
+            for (names.items) |name| gpa.free(name);
+            names.deinit(gpa);
+        }
+        try inputs.append(gpa, .{ .name = "src/s.zig", .bytes = "pub const List = struct { len: usize };\n" });
+        for (0..extra) |i| {
+            try names.append(gpa, try gpa.print("src/other{d}.zig", .{i}));
+            try inputs.append(gpa, .{ .name = names.items[i], .bytes = "pub const x: u32 = 0;\n" });
+        }
+        var project = try Project.init(gpa, inputs.items, &.{}, .{});
+        defer project.deinit();
+        const file = try project.fileAt(0);
+        const compiled_file = (try compiledFile(&project, &c, file)).?;
+        for (0..questions) |_| {
+            try std.testing.expectEqual(@as(?Project.FileId, file), try projectFile(&project, &c, compiled_file));
+            try std.testing.expectEqual(@as(?u32, compiled_file), try compiledFile(&project, &c, file));
+            if (extra != 0) try std.testing.expectEqual(@as(?u32, null), try compiledFile(&project, &c, try project.fileAt(extra)));
+        }
+        try std.testing.expectEqual(1 + extra, c.sources.resolutions);
+    }
 }
