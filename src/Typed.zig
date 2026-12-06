@@ -873,6 +873,24 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
     return self.valueOf(picked);
 }
 
+/// The type of the parameter at `position` of the method `function` a call binds `receiver` to,
+/// where the receiver is an instance the compilation made (each one's, where each root or build
+/// makes its own): null where it is none, or one does not answer.
+fn instanceParameter(self: *Typed, file: Project.FileId, receiver: Ast.Node.Index, function: Decl, position: usize) Error!?Value {
+    const holder = try self.resolve(file, receiver);
+    const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
+    const one = [_]Value{inner};
+    const instances = (try instancesOf(self.gpa, if (inner == .alternatives) inner.alternatives else &one)) orelse return null;
+    const name = self.project.at(function.file).model.declarations[@backingInt(function.index)].name;
+    var parts: std.ArrayList(Value) = .empty;
+    for (instances) |instance| {
+        const made = instance.made orelse return null;
+        const t = (try answers.parameterOf(self.gpa, self.project, made, name, position)) orelse return null;
+        try parts.append(self.gpa, try self.valueOf(t));
+    }
+    return try self.choose(parts.items);
+}
+
 /// The instance each part of a choice is, a single pointer's child read through; null where a
 /// part is anything else.
 fn instancesOf(gpa: std.mem.Allocator, parts: []const Value) Error!?[]const Container {
@@ -1118,6 +1136,10 @@ fn placeTypeAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: 
         };
         const index = std.mem.findScalar(Ast.Node.Index, args, at) orelse return .{ .unknown = .untyped };
         const parameter = self.parameterOf(function, index) orelse return .{ .unknown = .untyped };
+        // A method of an instance: its parameter as the receiver's instance declares it, never
+        // every instance's (`Atomic(Detection).store` takes a `Detection`, whatever other
+        // instances store).
+        if (call.receiver == .bound) if (try self.instanceParameter(file, call.receiver.bound, function, index)) |answer| return answer;
         return self.declaration(parameter);
     };
     if (tree.fullVarDecl(place)) |variable| {
