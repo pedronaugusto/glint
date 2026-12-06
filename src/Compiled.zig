@@ -53,6 +53,9 @@ declared: std.AutoHashMapUnmanaged(Place, std.ArrayList(u32)),
 /// Each instance's own constant or variable a declaration of `declared` is the origin of: what
 /// each instance of the container holds for it, by the declaration.
 realized: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)),
+/// A project's sources against the compilation's files, both ways (`bound`): made on the
+/// project's first question and read by every one after, so a question costs no path.
+sources: *SourceTable,
 
 pub const Place = struct { file: u32, line: u32 };
 /// A source position some code is at, as the line programs give it: 1-based.
@@ -61,6 +64,18 @@ pub const Site = struct { file: u32, line: u32, column: u32 };
 pub const Function = struct { origins: std.ArrayList(u32) = .empty, code: bool = false };
 /// Names to entries: a declaration, a member's type, a local's types.
 pub const Names = std.array_hash_map.String(std.ArrayList(u32));
+/// The files of one project, by its identity, against the compilation's.
+pub const SourceTable = struct {
+    /// The project it was made for; null before the first.
+    project: ?u64 = null,
+    /// Per project source, by index: the compilation's file it is, or `none`.
+    files: []u32 = &.{},
+    /// Per compiled file: the first project source it is, or `none`.
+    sources: []u32 = &.{},
+    /// The names `fileId` resolved, counted over the compilation's life: the tables take one per
+    /// source per project, and a question none.
+    resolutions: usize = 0,
+};
 
 /// The most a compiled root may hold, read whole: a package's test binary with its DWARF, in
 /// Debug, is tens to hundreds of MiB.
@@ -90,6 +105,13 @@ pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfM
         owned.deinit(gpa);
         return err;
     };
+    const sources = gpa.create(SourceTable) catch |err| {
+        gpa.free(resolved_root);
+        var owned = dwarf;
+        owned.deinit(gpa);
+        return err;
+    };
+    sources.* = .{};
     var c: Compiled = .{
         .gpa = gpa,
         .dwarf = dwarf,
@@ -110,6 +132,7 @@ pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfM
         .inlined = .empty,
         .declared = .empty,
         .realized = .empty,
+        .sources = sources,
     };
     errdefer c.deinit();
     try c.build();
@@ -142,6 +165,9 @@ pub fn deinit(c: *Compiled) void {
     }
     c.dwarf.deinit(gpa);
     gpa.free(c.root);
+    gpa.free(c.sources.files);
+    gpa.free(c.sources.sources);
+    gpa.destroy(c.sources);
 }
 
 fn freeNames(gpa: std.mem.Allocator, names: *Names) void {
@@ -153,12 +179,34 @@ fn freeNames(gpa: std.mem.Allocator, names: *Names) void {
 /// The id of the file at `path`: relative to the package's root as the compilation's are named,
 /// or absolute, resolved and named relative to the root where it is under it.
 pub fn fileId(c: *const Compiled, path: []const u8) error{OutOfMemory}!?u32 {
+    c.sources.resolutions += 1;
     if (c.paths.getIndex(path)) |index| return @intCast(index); // safe: paths are counted in u32, as `files` holds them
     const resolved = try canonical(c.gpa, path);
     defer c.gpa.free(resolved);
     if (!std.Io.Dir.path.isAbsolute(path)) return if (c.paths.getIndex(resolved)) |index| @intCast(index) else null; // safe: as above
     const index = c.paths.getIndex(relative(c.root, resolved)) orelse return null;
     return @intCast(index); // safe: as above
+}
+
+/// The tables of the project `identity`, whose sources (each with `.input.name`) are `sources` in
+/// order: each name resolved by `fileId` on the project's first question, read after. A project
+/// other than the last one asked remakes them.
+pub fn bound(c: *const Compiled, identity: u64, sources: anytype) error{OutOfMemory}!*const SourceTable {
+    const table = c.sources;
+    if (table.project == identity) return table;
+    const files = try c.gpa.alloc(u32, sources.len);
+    errdefer c.gpa.free(files);
+    const back = try c.gpa.alloc(u32, c.paths.count());
+    errdefer c.gpa.free(back);
+    @memset(back, none);
+    for (sources, files, 0..) |*source, *file, i| {
+        file.* = (try c.fileId(source.input.name)) orelse none;
+        if (file.* != none and back[file.*] == none) back[file.*] = @intCast(i); // safe: sources are counted in u32, as their ids are
+    }
+    c.gpa.free(table.files);
+    c.gpa.free(table.sources);
+    table.* = .{ .project = identity, .files = files, .sources = back, .resolutions = table.resolutions };
+    return table;
 }
 
 /// The entry `offset` refers to, by index; null for none or one not kept.
