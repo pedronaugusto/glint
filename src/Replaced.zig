@@ -13,6 +13,7 @@ const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
 const PackageRules = @import("PackageRules.zig");
 const Typed = @import("Typed.zig");
+const Answers = @import("compiled/Answers.zig");
 const syntax = @import("syntax.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
@@ -499,6 +500,9 @@ fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value, answers: []con
             // the value as the ban means.
             if (c.project.at(container.file).input.selected) return .no;
             for (answers) |answer| if (answer.file == container.file and answer.scope == container.scope) return .no;
+            // A container its source declares holds what it never closes as a borrow; a built
+            // type or a type function's instance holds what its maker chose (`Answers.typeHolds`).
+            if (container.made == null and !Answers.closesHeld(c.project, container.file, container.scope)) return .no;
             return c.containerHolds(container, want, answers);
         },
         .alternatives => |parts| {

@@ -294,7 +294,11 @@ pub fn memberTypes(c: *const Compiled, container: u32) []const std.ArrayList(u32
 /// Whether the type `ty` of `c` holds `want` by value, as the compilation gives it: the type
 /// itself, through optionals, arrays and error unions, or held by value in the members of a
 /// structure or union no selected file declares (std's, another package's, or one built by
-/// `@Struct`, `@Union` or `@Tuple`), read the same way, member by member. Never through a
+/// `@Struct`, `@Union` or `@Tuple`), read the same way, member by member. Such a container holds
+/// it as an owner only where its holder is the owner: a built type, a type function's instance
+/// (the caller chose its members' types, as `std.EnumArray(E, File)`), or a container that closes
+/// what it holds (`closesHeld`: `std.testing.TmpDir.cleanup`). One that never closes it holds a
+/// borrow (`std.process.Child.Cwd`, `Io.File.Reader`), as a pointer does. Never through a
 /// pointer or a slice. A container a selected file declares is no holder here: its own fields
 /// are sites where it is declared, and so is one of `stops` (the rule's answers, which hold
 /// the value as the ban means it held). Unknown where the reading goes deeper than it reads.
@@ -323,9 +327,32 @@ pub fn typeHolds(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
             if (at.file == want.file and at.scope == want.scope) return .yes;
             if (project.at(at.file).input.selected) return .no;
             for (stops) |stop| if (at.file == stop.file and at.scope == stop.scope) return .no;
+            if (named == .container and !closesHeld(project, at.file, at.scope)) return .no;
         }
     }
     return containerHolds(gpa, project, c, t, want, stops, depth + 1);
+}
+
+/// Whether the container `scope` of `file` holds its handles as their owner: it is a type
+/// function's result (a scope inside a function: `std.EnumArray(E, File)`, whose caller chose
+/// its members' types), or its own code calls a `close` (`std.testing.TmpDir.cleanup`'s
+/// `self.dir.close(io)`). One that does neither holds them as a borrow, which its holder's owner
+/// closes (`std.process.Child.Cwd`, `Io.File.Reader`), and is no holder (`typeHolds`).
+pub fn closesHeld(project: *const Project, file: Project.FileId, scope: Model.Scope.Id) bool {
+    const source = project.at(file);
+    const scopes = source.model.scopes;
+    var up = scopes[@backingInt(scope)].parent;
+    while (up) |id| : (up = scopes[@backingInt(id)].parent) {
+        if (scopes[@backingInt(id)].kind == .function) return true;
+    }
+    const tree = &source.file.tree;
+    const at = scopes[@backingInt(scope)];
+    var token = at.first;
+    while (token + 2 <= at.last) : (token += 1) {
+        if (tree.tokenTag(token) == .period and tree.tokenTag(token + 1) == .identifier and
+            tree.tokenTag(token + 2) == .l_paren and std.mem.eql(u8, tree.tokenSlice(token + 1), "close")) return true;
+    }
+    return false;
 }
 
 /// Whether a member of the structure or union `container` of `c` holds `want` by value
