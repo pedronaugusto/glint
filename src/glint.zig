@@ -22,7 +22,8 @@ pub const RunOptions = @import("Runner.zig").Options;
 /// `Compiled.load`: the one way glint's `--compiled` and a host running glint as a library
 /// read one.
 pub const Compiled = @import("Compiled.zig");
-/// A run's fixes applied: each file's bytes after them.
+/// A run's fixes applied: each file's bytes after them; and `Fix.edit`, any edits of a file's
+/// bytes made as a fix's are.
 pub const Fix = @import("Fix.zig");
 /// The forms the release glint is built with took out of the language, rewritten over the
 /// tokens: Z003's fix, and `Dropped.repair` for a caller that must compile a file before glint

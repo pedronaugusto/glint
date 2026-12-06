@@ -43,35 +43,48 @@ pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Repor
         try slot.value_ptr.append(a, entry.name);
     }
     for (stale.keys(), stale.values()) |at, names| {
-        const edit = (try staleSuppression(a, project.at(at[0]).file, at[1], at[2], names.items)) orelse continue;
+        const kept = (try staleSuppression(a, project.at(at[0]).file, at[1], at[2], names.items)) orelse continue;
         const slot = try by_file.getOrPut(a, at[0]);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, edit);
+        try slot.value_ptr.append(a, kept);
         (try sites.getOrPutValue(a, at[0], 0)).value_ptr.* += 1;
     }
     var out: std.ArrayList(Changed) = .empty;
     for (by_file.keys(), by_file.values()) |file, *edits| {
-        const source = project.at(file).file.source;
-        std.mem.sort(Report.Edit, edits.items, {}, earlier);
-        var bytes: std.ArrayList(u8) = .empty;
-        var at: u32 = 0;
-        var made: usize = 0;
-        var last: ?Report.Edit = null;
-        for (edits.items) |e| {
-            if (last) |l| if (!e.nests and l.start == e.start and l.end == e.end and std.mem.eql(u8, l.text, e.text)) continue;
-            if (e.start < at) continue;
-            if (e.start > e.end or e.start > source.len or e.end > source.len) return error.InvalidEdit;
-            try bytes.appendSlice(a, source[at..e.start]);
-            try bytes.appendSlice(a, e.text);
-            at = e.end;
-            last = e;
-            made += 1;
-        }
-        if (at > source.len) return error.InvalidEdit;
-        try bytes.appendSlice(a, source[at..]);
-        try out.append(a, .{ .file = file, .bytes = bytes.items, .edits = made, .sites = sites.get(file) orelse 0 });
+        const result = try edit(a, project.at(file).file.source, edits.items);
+        try out.append(a, .{ .file = file, .bytes = result.bytes, .edits = result.made, .sites = sites.get(file) orelse 0 });
     }
     return out.items;
+}
+
+/// A file's bytes after `edits`, and how many of them were made.
+pub const Edited = struct { bytes: []const u8, made: usize };
+
+/// `source` after `edits`, the one way glint edits a file's bytes: a finding's fix (`apply`), or
+/// any host's edits made through glint (preflight's coverage instrumentation). The edits are
+/// sorted in place by where they start, then end, keeping their order where both are the same:
+/// insertions at one offset are made in the order given. Overlapping edits keep the first; an
+/// edit the one before repeats is made once, unless it `nests`. An edit outside `source` is
+/// none: `InvalidEdit`.
+pub fn edit(a: std.mem.Allocator, source: []const u8, edits: []Report.Edit) error{ OutOfMemory, InvalidEdit }!Edited {
+    std.mem.sort(Report.Edit, edits, {}, earlier);
+    var bytes: std.ArrayList(u8) = .empty;
+    var at: u32 = 0;
+    var made: usize = 0;
+    var last: ?Report.Edit = null;
+    for (edits) |e| {
+        if (last) |l| if (!e.nests and l.start == e.start and l.end == e.end and std.mem.eql(u8, l.text, e.text)) continue;
+        if (e.start < at) continue;
+        if (e.start > e.end or e.start > source.len or e.end > source.len) return error.InvalidEdit;
+        try bytes.appendSlice(a, source[at..e.start]);
+        try bytes.appendSlice(a, e.text);
+        at = e.end;
+        last = e;
+        made += 1;
+    }
+    if (at > source.len) return error.InvalidEdit;
+    try bytes.appendSlice(a, source[at..]);
+    return .{ .bytes = bytes.items, .made = made };
 }
 
 /// A suppression without the rules `stale` names, which suppress nothing under it: the rest with
@@ -120,4 +133,31 @@ fn removal(file: *const File, start: u32, end: u32) ?Report.Edit {
     var from = start;
     while (from > line_start and from <= source.len and (source[from - 1] == ' ' or source[from - 1] == '\t')) from -= 1;
     return .{ .start = from, .end = end, .text = "" };
+}
+
+test "edits are made in order of where they start and end, insertions at one offset as given, the first of two that overlap" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Two insertions at 2 stay in the order given; the replacement of 4..5 comes after the
+    // insertion at 4; 4..6 overlaps it and is dropped; a repeat of an edit is made once, but a
+    // nesting one each time.
+    var edits = [_]Report.Edit{
+        .{ .start = 4, .end = 5, .text = "E" },
+        .{ .start = 2, .end = 2, .text = "<" },
+        .{ .start = 2, .end = 2, .text = "{" },
+        .{ .start = 4, .end = 4, .text = "^" },
+        .{ .start = 4, .end = 6, .text = "X" },
+        .{ .start = 0, .end = 0, .text = "(" },
+        .{ .start = 0, .end = 0, .text = "(" },
+        .{ .start = 6, .end = 6, .text = ")", .nests = true },
+        .{ .start = 6, .end = 6, .text = ")", .nests = true },
+    };
+    const result = try edit(a, "abcdef", &edits);
+    try std.testing.expectEqualStrings("(ab<{cd^Ef))", result.bytes);
+    try std.testing.expectEqual(@as(usize, 7), result.made);
+    var outside = [_]Report.Edit{.{ .start = 3, .end = 9, .text = "" }};
+    try std.testing.expectError(error.InvalidEdit, edit(a, "abcdef", &outside));
+    var backwards = [_]Report.Edit{.{ .start = 3, .end = 2, .text = "" }};
+    try std.testing.expectError(error.InvalidEdit, edit(a, "abcdef", &backwards));
 }
