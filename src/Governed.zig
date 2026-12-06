@@ -364,6 +364,7 @@ pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Conta
     var first: Seen = .{};
     var printed: Seen = .{};
     const format = try Format.of(self, tree, full.ast.params);
+    const callers = if (format == null) try Callers.of(self, tree, full.ast.params) else null;
     for (full.ast.params, 0..) |arg, at| {
         var buffer: [2]Ast.Node.Index = undefined;
         const written = syntax.ungrouped(tree, arg);
@@ -380,6 +381,18 @@ pub fn namedStd(self: *Context, node: Ast.Node.Index, types: []const Typed.Conta
             const seen: Seen = .{ .governed = madeType(value, types) != null, .unknown = unknownIn(value) };
             all.join(seen);
             if (at == 0) first.join(seen);
+            if (callers) |c| if (tuple and at == c.args) {
+                // Each call's format, with the value it passes where the element is one of the
+                // function's parameters.
+                for (c.sites) |site| {
+                    const each: Seen = if (try c.passed(self, tree, site, part)) |passed| blk: {
+                        const given = try self.resolveIn(self.file, passed);
+                        break :blk .{ .governed = madeType(given, types) != null, .unknown = unknownIn(given) };
+                    } else seen;
+                    if (!site.format.ownFormat(element)) printed.join(each);
+                }
+                continue;
+            };
             const own = if (format) |f| tuple and at == f.args and f.ownFormat(element) else false;
             if (!own) printed.join(seen);
         }
@@ -466,6 +479,87 @@ const Format = struct {
             printed = true;
         }
         return printed;
+    }
+};
+
+/// A print whose format is a `comptime` parameter of a private function no other code refers to
+/// but its calls, each in the function's file, each passing a string literal there: each call's
+/// format, with the arguments it passes, so a tuple element that is one of the function's
+/// parameters is read as the value that call passes (`counted("{f}", v)` and
+/// `counted("{d}", raw)`, each instance its own pair). Null where the format is no such parameter
+/// or a call passes no literal: no format is read.
+const Callers = struct {
+    /// Which parameter of the print is the tuple of arguments: the one after the format.
+    args: usize,
+    /// The function's parameters' name tokens, in order.
+    params: []const Ast.TokenIndex,
+    sites: []const Caller,
+    const Caller = struct { format: Format, args: []const Ast.Node.Index };
+
+    fn of(self: *Context, tree: *const Ast, params: []const Ast.Node.Index) Context.Error!?Callers {
+        const at = for (params, 0..) |param, i| {
+            if (tree.nodeTag(syntax.ungrouped(tree, param)) == .identifier) break i;
+        } else return null;
+        const decl = switch (try self.definition(self.file, syntax.ungrouped(tree, params[at]))) {
+            .decl => |decl| decl,
+            else => return null,
+        };
+        if (decl.file != self.file) return null;
+        const model = &self.project.at(self.file).model;
+        const record = model.declarations[@backingInt(decl.index)];
+        if (record.kind != .parameter) return null;
+        if (record.token == 0 or tree.tokenTag(record.token - 1) != .keyword_comptime) return null;
+        var proto_buffer: [1]Ast.Node.Index = undefined;
+        const proto = tree.fullFnProto(&proto_buffer, model.scopes[@backingInt(record.scope)].node) orelse return null;
+        if (proto.visib_token != null or proto.extern_export_inline_token != null) return null;
+        const name = proto.name_token orelse return null;
+        var names: std.ArrayList(Ast.TokenIndex) = .empty;
+        var format_param: ?usize = null;
+        var it = proto.iterate(tree);
+        while (it.next()) |param| {
+            const token = param.name_token orelse return null;
+            if (token == record.token) format_param = names.items.len;
+            try names.append(self.allocator, token);
+        }
+        const index = format_param orelse return null;
+        // The function, referred to by its calls alone.
+        const function = for (model.declarations, 0..) |d, i| {
+            if (d.kind == .function and d.token == name) break i;
+        } else return null;
+        var sites: std.ArrayList(Caller) = .empty;
+        for (try self.callsIn(self.file)) |call| {
+            const callee = switch (call.callee) {
+                .function => |f| f,
+                else => continue,
+            };
+            if (callee.file != self.file or @backingInt(callee.index) != function) continue;
+            const args = switch (call.args) {
+                .known => |args| args,
+                .unknown => return null,
+            };
+            if (args.len != names.items.len) return null;
+            const written = syntax.ungrouped(tree, args[index]);
+            if (tree.nodeTag(written) != .string_literal) return null;
+            const format = (try Format.of(self, tree, &.{written})) orelse return null;
+            try sites.append(self.allocator, .{ .format = format, .args = args });
+        }
+        if (sites.items.len == 0 or sites.items.len != model.declarations[function].references) return null;
+        return .{ .args = at + 1, .params = names.items, .sites = sites.items };
+    }
+
+    /// The argument `site` passes for the function's parameter `element` names, where it names
+    /// one; null where it is no parameter of the function.
+    fn passed(callers: Callers, self: *Context, tree: *const Ast, site: Caller, element: Ast.Node.Index) Context.Error!?Ast.Node.Index {
+        const written = syntax.ungrouped(tree, element);
+        if (tree.nodeTag(written) != .identifier) return null;
+        const decl = switch (try self.definition(self.file, written)) {
+            .decl => |decl| decl,
+            else => return null,
+        };
+        if (decl.file != self.file) return null;
+        const token = self.project.at(self.file).model.declarations[@backingInt(decl.index)].token;
+        for (callers.params, 0..) |param, i| if (param == token) return site.args[i];
+        return null;
     }
 };
 
