@@ -1,0 +1,11 @@
+.{
+    // The rule reads the map type a std call makes, its key type's declaration, and inserts into a field or local of that type keyed by a counter the function steps; other rows carry no case of it yet.
+    .no_hole = .{ .assignment, .destructure, .capture, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .capture, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+    .open = .{
+        // SlotPool returns its keyed or its indexed type by a comptime choice on its options, and
+        // a member read through that choice does not resolve: a keyed pool's Handle, its Key
+        // under another name, is not followed yet.
+        "field/keyed_pool_handle/hole.zig",
+    },
+}

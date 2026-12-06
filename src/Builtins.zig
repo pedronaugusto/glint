@@ -33,6 +33,7 @@ const NarrowWidened = @import("NarrowWidened.zig");
 const NeverLoops = @import("NeverLoops.zig");
 const PositionalStream = @import("PositionalStream.zig");
 const OwnedElements = @import("OwnedElements.zig");
+const HandleMaps = @import("HandleMaps.zig");
 const PublicAnytype = @import("PublicAnytype.zig");
 const RepeatedCondition = @import("RepeatedCondition.zig");
 const SameOperands = @import("SameOperands.zig");
@@ -102,6 +103,7 @@ fn breadth(context: *Context) RunError!void {
     if (context.config.has(.P013)) try FunctionShape.check(context, .P013);
     if (context.config.has(.P014)) try PositionalStream.check(context, .P014);
     if (context.config.has(.P015)) try OwnedElements.check(context, .P015);
+    if (context.config.has(.P016)) try HandleMaps.check(context, .P016);
 }
 
 /// Z003: the parser's errors. A file that does not parse may hold a form the release dropped

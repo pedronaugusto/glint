@@ -39,6 +39,7 @@ pub const FunctionShape = @import("FunctionShape.zig");
 pub const EmptyBranch = @import("EmptyBranch.zig");
 pub const PositionalStream = @import("PositionalStream.zig");
 pub const OwnedElements = @import("OwnedElements.zig");
+pub const HandleMaps = @import("HandleMaps.zig");
 
 /// A rule's check, as each breadth rule exports it.
 pub const Check = fn (*Context, Rule) Context.Error!void;
@@ -287,4 +288,5 @@ test {
     _ = EmptyBranch;
     _ = PositionalStream;
     _ = OwnedElements;
+    _ = HandleMaps;
 }
