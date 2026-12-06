@@ -134,6 +134,54 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     };
     try builtinSites(c, definition, all, builtins.items);
     try heldSites(c, definition, declared.kind == .ban, all, held.items);
+    try viewReleases(c, definition, all, held.items);
+}
+
+/// Each release of an entry's target through a std view's own handle (`w.file.close(io)`, `w`
+/// one of `stdViews`): the view held the handle's owner, which nothing checks. A view borrows
+/// its handle only where something else releases it.
+fn viewReleases(c: *Context, definition: Rule.Definition, all: []const Entry, indexes: []const usize) Context.Error!void {
+    if (indexes.len == 0) return;
+    const views = try stdViews(c);
+    if (views.len == 0) return;
+    const tree = &c.project.at(c.file).file.tree;
+    for (try c.callsIn(c.file)) |call| {
+        const holder = switch (call.receiver) {
+            .bound => |node| syntax.ungrouped(tree, node),
+            .none, .unknown => continue,
+        };
+        const callee = switch (call.callee) {
+            .function => |function| function,
+            .choice, .any => continue,
+        };
+        if (tree.nodeTag(holder) != .field_access) continue;
+        if (!isView(try c.resolveIn(c.file, tree.nodeData(holder).node_and_token[0]), views)) continue;
+        const record = c.project.at(callee.file).model.declarations[@backingInt(callee.index)];
+        if (!std.mem.eql(u8, record.name, "close")) continue;
+        const token = tree.lastToken(call.callee_expr);
+        if (c.inTest(token)) continue;
+        for (indexes) |index| {
+            const entry = all[index];
+            if (!try applies(c, entry, call.node)) continue;
+            for (entry.replacement.declarations()) |target| switch (try c.declaration(target)) {
+                .container, .instance => |made| if (made.file == callee.file and made.scope == record.scope) {
+                    try c.at(definition.id, token, try message(c, entry));
+                },
+                else => {},
+            };
+        }
+    }
+}
+
+/// Whether `value` is one of `views`, or a single pointer to one.
+fn isView(value: Typed.Value, views: []const Typed.Container) bool {
+    const inner = if (value == .pointer and value.pointer.size == .one) value.pointer.child.* else value;
+    const made = switch (inner) {
+        .container, .instance => |made| made,
+        else => return false,
+    };
+    for (views) |view| if (view.file == made.file and view.scope == made.scope) return true;
+    return false;
 }
 
 /// Whether `entry` governs the site at `node`: anywhere outside its package; inside it, only
