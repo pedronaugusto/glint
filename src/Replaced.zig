@@ -320,7 +320,8 @@ fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const E
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     var stops: std.ArrayList([]const Typed.Container) = .empty;
-    for (indexes) |index| try stops.append(c.allocator, try answerContainers(c, all[index]));
+    const views = try stdViews(c);
+    for (indexes) |index| try stops.append(c.allocator, try std.mem.concat(c.allocator, Typed.Container, &.{ try answerContainers(c, all[index]), views }));
     for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         if (builtType(tree, node)) |types_at| {
@@ -466,6 +467,28 @@ fn answerContainers(c: *Context, entry: Entry) Context.Error![]const Typed.Conta
     return out.items;
 }
 
+/// std's readers and writers over a handle: each holds its handle by value and never closes it,
+/// by std's design, so a field holding one borrows the handle, as `*std.Io.File` does. The
+/// handle's owner, wherever it lives, is the one a ban on holding the handle checks.
+const std_views = [_][]const u8{ "Io.File.Reader", "Io.File.Writer", "Io.net.Stream.Reader", "Io.net.Stream.Writer" };
+
+/// The containers `std_views` name in the run's std: a value held in one is borrowed.
+fn stdViews(c: *Context) Context.Error![]const Typed.Container {
+    var out: std.ArrayList(Typed.Container) = .empty;
+    for (std_views) |path| switch (try Governed.declarations(c, "std", path)) {
+        .decls => |decls| for (decls) |decl| switch (try c.declaration(decl)) {
+            .container, .instance => |made| try out.append(c.allocator, made),
+            .alternatives => |parts| for (parts) |part| switch (part) {
+                .container, .instance => |made| try out.append(c.allocator, made),
+                else => {},
+            },
+            else => {},
+        },
+        .none, .unknown => {},
+    };
+    return out.items;
+}
+
 /// Whether a field's type `value` holds `target`'s type by value, as the compilation types it,
 /// through optionals, arrays and error unions, and the members of containers no selected file
 /// declares but `answers`.
@@ -496,7 +519,7 @@ fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value, answers: []con
         .container, .instance => |container| {
             if (container.file == want.file and container.scope == want.scope) return .yes;
             // A container a selected file declares has its own fields' sites; an answer holds
-            // the value as the ban means.
+            // the value as the ban means, and a std view (`stdViews`) borrows it.
             if (c.project.at(container.file).input.selected) return .no;
             for (answers) |answer| if (answer.file == container.file and answer.scope == container.scope) return .no;
             return c.containerHolds(container, want, answers);
