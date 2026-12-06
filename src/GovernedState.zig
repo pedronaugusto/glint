@@ -179,11 +179,13 @@ fn governedIn(c: *Context, node: Ast.Node.Index, name: []const u8, cast: bool, t
     // first operand (`@field(h, n)`, `@typeInfo(T)`, `@offsetOf(T, n)`), a cast its last.
     const operand = if (std.mem.eql(u8, name, "@fieldParentPtr")) null else if (cast) innermost(tree, args[args.len - 1]) else args[0];
     var unknown: ?binding.Unknown = null;
-    if (operand) |each| {
+    // An operand written as an integer-making builtin (`@fromBackingInt(@intCast(word))`) is a
+    // number, never one of `types`, whatever width its place gives it.
+    if (operand) |each| if (!among(&to_number, syntax.builtinName(tree, syntax.ungrouped(tree, each)) orelse "")) {
         const value = try c.resolveIn(c.file, each);
         if (madeType(value, types)) |found| return .{ .found = found };
         unknown = Governed.unknownIn(value);
-    }
+    };
     if (!cast and operand != null) return if (unknown) |why| .{ .unknown = why } else .none;
     // A cast to an integer makes a number, never one of `types`: its operand alone is read.
     if (among(&to_integer, name)) return if (unknown) |why| .{ .unknown = why } else .none;
@@ -203,6 +205,9 @@ fn enclosingCast(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?Ast.Node.
 
 /// The casts whose result is an integer by what they are, whatever their place.
 const to_integer = [_][]const u8{ "@intFromEnum", "@backingInt", "@intFromError", "@intFromPtr" };
+
+/// The builtins whose result is an integer by what they are, its width their place's.
+const to_number = [_][]const u8{ "@intCast", "@truncate", "@intFromFloat", "@intFromBool" };
 
 /// The casts that keep what a pointer points at: an inner one's result is its outer one's.
 const keeping = [_][]const u8{ "@alignCast", "@constCast", "@volatileCast", "@addrSpaceCast" };

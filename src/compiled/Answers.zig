@@ -50,6 +50,13 @@ pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, nam
     return typeOf(gpa, project, of.compiled, t, 0);
 }
 
+/// The type of the parameter at `position` (a bound receiver first) of `of`'s function `name`,
+/// read with the instance's arguments; null where it declares none or its type is not read yet.
+pub fn parameterOf(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8, position: usize) error{OutOfMemory}!?Type {
+    const t = of.compiled.parameterType(of.entry, name, position) orelse return null;
+    return typeOf(gpa, project, of.compiled, t, 0);
+}
+
 /// The result of the generic function `function` a call makes (`errors`: the error set of its
 /// error union), by the instances the compilation made of it that the call may be: those of
 /// the instance `made`, where the call binds one as the receiver (its first parameter `made` or

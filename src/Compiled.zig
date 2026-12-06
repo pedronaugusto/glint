@@ -277,6 +277,15 @@ pub fn result(c: *const Compiled, container: u32, name: []const u8) ?u32 {
     return c.dwarf.at(e.items(.type)[c.origin(function)]);
 }
 
+/// The type of the parameter at `position`, in its declared order, of the function `name` the
+/// container `container` declares: that instance's own, its abstract origin's where it gives none.
+pub fn parameterType(c: *const Compiled, container: u32, name: []const u8, position: usize) ?u32 {
+    const function = c.declaration(container, name) orelse return null;
+    if (c.dwarf.entries.items(.kind)[function] != .subprogram) return null;
+    const parameter = c.parameterAt(function, position) orelse c.parameterAt(c.origin(function), position) orelse return null;
+    return c.localType(parameter);
+}
+
 /// The parameter at `position` of the function instance `function`, in its declared order.
 pub fn parameterAt(c: *const Compiled, function: u32, position: usize) ?u32 {
     const e = c.dwarf.entries.slice();
