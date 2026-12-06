@@ -814,26 +814,34 @@ fn writtenInFunction(c: *const Compiled, ty: u32, file: Project.FileId, model: *
 /// An instance Zig names and places in its file but gives no line (one whose container's
 /// declarations no root analyzed): the container its type function returns, the function named
 /// by the instance's name before its arguments (`secret.inline.Secret(u32)`'s `Secret`) as the
-/// file declares it, through the containers the name gives. Null where the name binds no type
-/// function there, or the function returns other than one written container.
+/// file declares it, through the containers the name gives. A step of that path may itself be a
+/// type function's instance (`Order.Order(&.{ ... }).Ordered(T,1)`, `Ordered` declared in the
+/// container `Order` returns): it is the container its function returns, as written. Null where
+/// the name binds no type function there, or a function on the path returns other than one
+/// written container.
 fn instanceNamed(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, file: Project.FileId) error{OutOfMemory}!?Type {
-    const name = c.dwarf.entries.items(.name)[ty];
-    const open = std.mem.findScalar(u8, name, '(') orelse return null;
-    var segments: std.ArrayList([]const u8) = .empty;
-    var parts = std.mem.splitScalar(u8, name[0..open], '.');
-    while (parts.next()) |part| try segments.append(gpa, part);
+    const segments = (try nameSegments(gpa, c.dwarf.entries.items(.name)[ty])) orelse return null;
+    if (segments.len == 0 or !segments[segments.len - 1].called) return null;
     // The function is the last segment; the module's path comes first: the shortest path from
     // the file's root that binds is the one.
     var take: usize = 1;
-    while (take <= segments.items.len) : (take += 1) {
-        const path = segments.items[segments.items.len - take ..];
+    while (take <= segments.len) : (take += 1) {
+        const path = segments[segments.len - take ..];
         var at = binding.rootOf(project, file);
         var bound = true;
         for (path[0 .. path.len - 1]) |segment| {
-            const decl = binding.member(project, at, segment) orelse {
+            const decl = binding.member(project, at, segment.name) orelse {
                 bound = false;
                 break;
             };
+            if (segment.called) {
+                // A type function's instance on the way: the one container it returns.
+                at = (try returnedContainer(gpa, project, decl)) orelse {
+                    bound = false;
+                    break;
+                };
+                continue;
+            }
             const held = binding.declared(gpa, project, decl) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidIdentifier => return null,
@@ -845,16 +853,81 @@ fn instanceNamed(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
             at = held.namespace;
         }
         if (!bound) continue;
-        const function = binding.member(project, at, path[path.len - 1]) orelse continue;
+        const function = binding.member(project, at, path[path.len - 1].name) orelse continue;
         if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) continue;
-        const returned = binding.returned(gpa, project, function) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidIdentifier => return null,
-        };
-        if (returned.len != 1 or returned[0] != .namespace) return null;
-        return .{ .instance = .{ .file = returned[0].namespace.file, .scope = returned[0].namespace.scope, .compiled = c, .entry = ty } };
+        const returned = (try returnedContainer(gpa, project, function)) orelse return null;
+        return .{ .instance = .{ .file = returned.file, .scope = returned.scope, .compiled = c, .entry = ty } };
     }
     return null;
+}
+
+/// The one written container the function `function` returns; null where it is no function,
+/// or returns other than one written container.
+fn returnedContainer(gpa: std.mem.Allocator, project: *const Project, function: binding.Decl) error{OutOfMemory}!?binding.Namespace {
+    if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) return null;
+    const returned = binding.returned(gpa, project, function) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidIdentifier => return null,
+    };
+    if (returned.len != 1 or returned[0] != .namespace) return null;
+    return returned[0].namespace;
+}
+
+/// A step of a compiled type's name: a name, and whether arguments follow it (a type
+/// function's instance, `Secret(u32)`).
+const NameSegment = struct { name: []const u8, called: bool };
+
+/// A compiled type's name split at its dots outside any arguments (`Order.Order(&.{ .{ ... } }[0..2]).Ordered(T,1)`
+/// is `Order`, `Order(…)` and `Ordered(…)`), each segment's arguments dropped. Null where the
+/// name's brackets do not close in order, or a segment is no name, or arguments are followed by
+/// other than a dot.
+fn nameSegments(gpa: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]const NameSegment {
+    var segments: std.ArrayList(NameSegment) = .empty;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= name.len) {
+        if (i == name.len or name[i] == '.') {
+            if (i == start) return null;
+            try segments.append(gpa, .{ .name = name[start..i], .called = false });
+            i += 1;
+            start = i;
+            continue;
+        }
+        if (name[i] != '(') {
+            i += 1;
+            continue;
+        }
+        if (i == start) return null;
+        const segment = name[start..i];
+        // The arguments, to the parenthesis that closes them: brackets nested, a string's bytes
+        // skipped.
+        var stack: std.ArrayList(u8) = .empty;
+        try stack.append(gpa, ')');
+        i += 1;
+        while (stack.items.len > 0) : (i += 1) {
+            if (i >= name.len) return null;
+            switch (name[i]) {
+                '(' => try stack.append(gpa, ')'),
+                '[' => try stack.append(gpa, ']'),
+                '{' => try stack.append(gpa, '}'),
+                ')', ']', '}' => if (stack.pop().? != name[i]) return null,
+                '"', '\'' => |quote| {
+                    i += 1;
+                    while (i < name.len and name[i] != quote) : (i += 1) {
+                        if (name[i] == '\\') i += 1;
+                    }
+                    if (i >= name.len) return null;
+                },
+                else => {},
+            }
+        }
+        try segments.append(gpa, .{ .name = segment, .called = true });
+        if (i == name.len) return segments.items;
+        if (name[i] != '.') return null;
+        i += 1;
+        start = i;
+    }
+    return segments.items;
 }
 
 /// The project's file the compilation's file `file` is: the input `Compiled.fileId` names so,
