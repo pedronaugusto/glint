@@ -1113,7 +1113,9 @@ pub fn castType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!
 /// initializes, or the type `@as` writes around it; through parentheses, `try`, a branch of an
 /// `if` or a `switch`, and the fallback of `orelse` or `catch`, each of which writes its value
 /// where the whole expression's goes. Untyped at any other place: its result location's, which
-/// the compilation does not name at the site.
+/// the compilation does not name at the site. Under `compiled_or_written`, a variable the
+/// compilation gives no type takes the container type its declaration writes, as a parameter's
+/// and a field's place already do through `declaration`.
 pub fn placeType(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
     return self.placeTypeAt(file, node, 0);
 }
@@ -1165,7 +1167,7 @@ fn placeTypeAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: 
     if (tree.fullVarDecl(place)) |variable| {
         if (variable.ast.init_node.unwrap() != at) return .{ .unknown = .untyped };
         const decl = declarationOfVar(model, file, place) orelse return .{ .unknown = .untyped };
-        return self.compiledType(decl);
+        return self.orWritten(try self.compiledType(decl), decl, depth);
     }
     if (tree.nodeTag(place) == .@"return") {
         const function = self.functionHolding(file, place) orelse return .{ .unknown = .untyped };
@@ -2265,6 +2267,57 @@ test "an editor's reader reads a file AstGen refuses from its tree: a member thr
     const n = try editor.definitionSourced(root, accessNode(&project, root, "self.n"));
     try testing.expect(n.written);
     try testing.expectEqualStrings("n", declName(&project, n.named.decl));
+}
+
+/// The first node tagged `tag` whose source is `text`.
+fn nodeSpelled(project: *const Project, file: Project.FileId, tag: Ast.Node.Tag, text: []const u8) Ast.Node.Index {
+    const tree = &project.at(file).file.tree;
+    for (tree.nodes.items(.tag), 0..) |each, i| {
+        if (each != tag) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        const span = tree.nodeToSpan(node);
+        if (std.mem.eql(u8, tree.source[span.start..span.end], text)) return node;
+    }
+    unreachable; // unreachable: each test names a node its source writes
+}
+
+test "with written types, a literal initializing a variable the compilation never typed is of the type the variable writes; compiled alone it is untyped" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{.{ .name = "root.zig", .bytes =
+        \\const Mode = enum { slow, fast };
+        \\const Point = struct { x: u32, y: u32 };
+        \\fn use() void {
+        \\    const m: Mode = .slow;
+        \\    var p: Point = .{ .x = 1, .y = 2 };
+        \\    const inferred = .fast;
+        \\    _ = .{ m, &p, inferred };
+        \\}
+        \\
+    }}, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    const slow = nodeSpelled(&project, root, .enum_literal, ".slow");
+    const point = nodeSpelled(&project, root, .struct_init_dot_two, ".{ .x = 1, .y = 2 }");
+
+    // A rule's reader: no compilation typed `m` or `p`, so their places are not typed.
+    var compiled_only: Typed = .{ .project = &project, .gpa = a };
+    defer compiled_only.deinit();
+    try testing.expect((try compiled_only.placeType(root, slow)) == .unknown);
+    try testing.expect((try compiled_only.placeType(root, point)) == .unknown);
+
+    var written: Typed = .{ .project = &project, .gpa = a, .types = .compiled_or_written };
+    defer written.deinit();
+    const mode = try written.placeType(root, slow);
+    try testing.expectEqual(@as(?std.zig.Token.Tag, .keyword_enum), written.kindOf(mode.instance));
+    const held = (try written.placeType(root, point)).instance;
+    const tree = &project.at(root).file.tree;
+    const span = tree.nodeToSpan(project.at(root).model.scopes[@backingInt(held.scope)].node);
+    try testing.expectEqualStrings("struct { x: u32, y: u32 }", tree.source[span.start..span.end]);
+    try testing.expectEqual(@as(usize, 2), written.written_reads);
+    // A variable that writes no type has none to take.
+    try testing.expect((try written.placeType(root, nodeSpelled(&project, root, .enum_literal, ".fast"))) == .unknown);
 }
 
 /// The node of the first identifier `name` that is no declaration's own name.
