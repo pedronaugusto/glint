@@ -135,6 +135,54 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     };
     try builtinSites(c, definition, all, builtins.items);
     try heldSites(c, definition, declared.kind == .ban, all, held.items);
+    try borrowerReleases(c, definition, all, held.items);
+}
+
+/// Each release of an entry's target through a member of a container that holds it as a borrow
+/// (`w.file.close(io)`, `w` an `Io.File.Writer`: another package's container that never closes
+/// what it holds, `Answers.closesHeld`): the holder was the handle's owner after all, which
+/// nothing checks. A borrow is one only where something else releases the handle.
+fn borrowerReleases(c: *Context, definition: Rule.Definition, all: []const Entry, indexes: []const usize) Context.Error!void {
+    if (indexes.len == 0) return;
+    const tree = &c.project.at(c.file).file.tree;
+    for (try c.callsIn(c.file)) |call| {
+        const holder = switch (call.receiver) {
+            .bound => |node| syntax.ungrouped(tree, node),
+            .none, .unknown => continue,
+        };
+        const callee = switch (call.callee) {
+            .function => |function| function,
+            .choice, .any => continue,
+        };
+        if (tree.nodeTag(holder) != .field_access) continue;
+        const record = c.project.at(callee.file).model.declarations[@backingInt(callee.index)];
+        if (!std.mem.eql(u8, record.name, "close")) continue;
+        if (!try borrows(c, try c.resolveIn(c.file, tree.nodeData(holder).node_and_token[0]))) continue;
+        const token = tree.lastToken(call.callee_expr);
+        if (c.inTest(token)) continue;
+        for (indexes) |index| {
+            const entry = all[index];
+            if (!try applies(c, entry, call.node)) continue;
+            for (entry.replacement.declarations()) |target| switch (try c.declaration(target)) {
+                .container, .instance => |made| if (made.file == callee.file and made.scope == record.scope) {
+                    try c.at(definition.id, token, try message(c, entry));
+                },
+                else => {},
+            };
+        }
+    }
+}
+
+/// Whether `value`, or what a single pointer points at, is a container no selected file
+/// declares that holds its handles as a borrow (`Answers.closesHeld`, as `heldByType` reads it).
+fn borrows(c: *Context, value: Typed.Value) Context.Error!bool {
+    const inner = if (value == .pointer and value.pointer.size == .one) value.pointer.child.* else value;
+    const container = switch (inner) {
+        .container, .instance => |container| container,
+        else => return false,
+    };
+    if (container.made != null or c.project.at(container.file).input.selected) return false;
+    return !Answers.closesHeld(c.project, container.file, container.scope);
 }
 
 /// Whether `entry` governs the site at `node`: anywhere outside its package; inside it, only
