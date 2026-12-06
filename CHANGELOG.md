@@ -16,6 +16,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z011 fixes a forward that catches every error its replacement returns as null: `b.lazyDependency(n, .{}) orelse x` becomes `b.dependencyLazy(n, .{}) catch x`, any other read `... catch null`.
 - Z011 carries what Zig 0.17 deprecates that no source says how to follow (src/Migrations.zig): `std.mem.copyForwards(T, dest, source)` and `copyBackwards` become `@memmove(dest[0..source.len], source)`, and the compiler's `builtin.os`, `cpu`, `abi`, `object_format` and `mode` become `builtin.target.os`, `target.cpu`, `target.abi`, `target.ofmt` and `optimize`, each reported with its fix. preflight's `deprecations` step did this; glint's Z011 is where it lives now.
 - `@setRuntimeSafety` and the other readers of a build-mode condition read `builtin.optimize` as they read `builtin.mode`.
+- `glint.Fix.edit`: a file's bytes after a set of `Report.Edit`s, the one way glint edits a file, which `Fix.apply` makes each file's fixes with, for a host that edits a file through glint without a finding (preflight's coverage instrumentation). Insertions at one offset are made in the order given.
 - `glint.cli.Options.fixed` (`glint.cli.Fixed`): where `--fix` puts the files it fixes, in place of writing them, for a caller that shows fixes.
 - A soundness case may hold `fixed.zig`, the file `--fix` must make of its hole, judged with the case's compiled facts.
 - glint's own code follows Zig 0.17's deprecations, written by its Z011 fixes.
