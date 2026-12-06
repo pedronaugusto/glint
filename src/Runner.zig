@@ -675,3 +675,23 @@ test "with compiled roots, a syntactic ban reports in unreached code and a ban t
     try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
     try std.testing.expectEqual(@as(usize, 2), plain.not_reached[0].sites);
 }
+test "a rule's run refuses a file AstGen refuses, though the run's roots hold its function: a rule reads no type of it" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer compiled.deinit();
+    // The sample's text, with an unused local after `first` on the same lines.
+    const text = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; }\n    pub fn second() usize { const unused = 1; return marker; }\n};\nconst marker: usize = 1;\n";
+    var project = try Project.init(gpa, &.{ .{ .name = "src/s.zig", .bytes = text }, .{ .name = "src/o.zig", .bytes = "// o\n" } }, &.{.{ .from = 0, .target = 1, .spelling = "o.zig" }}, .{});
+    defer project.deinit();
+    try std.testing.expectEqual(File.Status.invalid_lowering, project.at(project.sources[0].id).file.status);
+    const project_rules = [_]Context.Rule{.{ .definition = .{ .id = counted_tests.id, .name = "NUMBER", .group = .family_policy, .purpose = "a ban that needs the site's type", .version = 1 }, .check = counted_tests.check }};
+    const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = counted_tests.id, .level = .gate }}, .strict_suppressions = true };
+    var report = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &.{&compiled} });
+    defer report.deinit();
+    // Neither decided nor counted: the site is unread, and the run is incomplete.
+    try std.testing.expect(!report.complete);
+    try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 0), report.not_reached.len);
+}

@@ -43,7 +43,10 @@ pub const Error = binding.Error;
 /// not establish. `compiled_or_written`: the compilation's first; a parameter, a field or a
 /// variable the compilation gives no type (code no compiled root holds yet: an unsaved edit, a
 /// file never compiled) takes the container type its source writes, as an editor's reader
-/// wants. A generic or `anytype` parameter writes none, and stays unknown.
+/// wants. A generic or `anytype` parameter writes none, and stays unknown. Only this reader reads
+/// a file AstGen refuses (`File.Status.invalid_lowering`: text being written, with an unused
+/// local or a parameter not yet used), from its tree, by binding and written types alone: no
+/// compilation was built from that text (`rootsOf`).
 pub const Types = enum { compiled, compiled_or_written };
 /// The handle a rule's context holds: the run is reached from it only by the context, which gets
 /// it back from the field (`@fieldParentPtr`); it carries nothing a rule can read.
@@ -277,9 +280,10 @@ fn payloadOf(wrapped: Value, comptime kind: std.meta.Tag(Value)) Value {
 
 /// Whether a node of `file` is in code a compiled root holds, or there are none.
 pub fn reached(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
-    if (self.compiled.len == 0) return true;
+    const roots = self.rootsOf(file);
+    if (roots.len == 0) return true;
     const tree = &self.project.at(file).file.tree;
-    const reach = try answers.site(self.project, self.compiled, file, tree.firstToken(node)) orelse return true;
+    const reach = try answers.site(self.project, roots, file, tree.firstToken(node)) orelse return true;
     return reach != .not_reached;
 }
 
@@ -288,10 +292,26 @@ pub fn resolve(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!V
     return self.resolveAt(file, node, 0);
 }
 
+/// Whether this reader reads `file`: one that lowers, or under `compiled_or_written` one AstGen
+/// refuses, read from its tree (`Types`). A rule's reader (`compiled`) reads only what lowers.
+fn reads(self: *const Typed, file: Project.FileId) bool {
+    return switch (self.project.at(file).file.status) {
+        .parsed => true,
+        .invalid_lowering => self.types == .compiled_or_written,
+        .invalid_syntax, .budget_exhausted => false,
+    };
+}
+
+/// The compiled roots that may hold `file`'s code: none for a file AstGen refuses, as no
+/// compilation was built from its text.
+fn rootsOf(self: *const Typed, file: Project.FileId) []const *const Compiled {
+    return if (self.project.at(file).file.status == .parsed) self.compiled else &.{};
+}
+
 fn resolveAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Value {
     if (depth >= binding.depth_limit) return .{ .unknown = .cycle };
     const source = self.project.at(file);
-    if (source.file.status != .parsed) return .{ .unknown = .invalid_front_end };
+    if (!self.reads(file)) return .{ .unknown = .invalid_front_end };
     const tree = &source.file.tree;
     const at = syntax.ungrouped(tree, node);
     switch (tree.nodeTag(at)) {
@@ -647,7 +667,7 @@ fn errorsOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: usi
 /// Whether a compiled instance of a type function's container holds its declaration `decl` as a
 /// value (`Answers.realizedValue`).
 pub fn realizedValue(self: *const Typed, decl: Decl) Error!bool {
-    return answers.realizedValue(self.project, self.compiled, decl.file, decl.index);
+    return answers.realizedValue(self.project, self.rootsOf(decl.file), decl.file, decl.index);
 }
 
 /// Whether the container `holder`, a field's type, holds `want` by value in its members as the
@@ -713,7 +733,7 @@ fn isOf(held: answers.Held) binding.Is {
 /// The type the compiled roots give a local, a parameter or a capture: a value of each type
 /// their instances give it.
 fn local(self: *Typed, decl: Decl) Error!Value {
-    const answer = (try answers.local(self.gpa, self.project, self.compiled, decl.file, decl.index)) orelse return self.missing();
+    const answer = (try answers.local(self.gpa, self.project, self.rootsOf(decl.file), decl.file, decl.index)) orelse return self.missing();
     const types = switch (answer) {
         .not_reached => return .{ .unknown = .not_reached },
         .types => |types| types,
@@ -734,7 +754,7 @@ fn declaredType(self: *Typed, container: Container, name: []const u8, of: answer
         };
         return if (t) |found| self.valueOf(found) else self.missing();
     }
-    const types = (try answers.declaredType(self.gpa, self.project, self.compiled, container.file, container.scope, name, of)) orelse return self.missing();
+    const types = (try answers.declaredType(self.gpa, self.project, self.rootsOf(container.file), container.file, container.scope, name, of)) orelse return self.missing();
     var values: std.ArrayList(Value) = .empty;
     for (types) |t| try values.append(self.gpa, try self.valueOf(t));
     return self.choose(values.items);
@@ -869,7 +889,7 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
     // may be, those its compile-time arguments pick where it names them by enum literal
     // (`items(.kind)`).
     const literals = try self.enumLiterals(file, call) orelse return answer;
-    const picked = (try answers.resultPicked(self.gpa, self.project, self.compiled, function, container.made, literals, of == .result_errors)) orelse return answer;
+    const picked = (try answers.resultPicked(self.gpa, self.project, self.rootsOf(function.file), function, container.made, literals, of == .result_errors)) orelse return answer;
     return self.valueOf(picked);
 }
 
@@ -2194,4 +2214,74 @@ test "with written types, a member of a parameter, a field or a variable the com
     try testing.expect((try written.definition(root, accessNode(&project, root, "items.len"))) != .decl);
     // A name bound by spelling reads no type.
     try testing.expect(!(try written.definitionSourced(root, accessNode(&project, root, "Inner.size"))).written);
+}
+test "an editor's reader reads a file AstGen refuses from its tree: a member through a written type resolves beside an unused local; a rule's reader refuses the file" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{.{ .name = "root.zig", .bytes =
+        \\const Box = struct {
+        \\    n: u32,
+        \\    fn get(self: *const Box) u32 {
+        \\        const unused = 1;
+        \\        return self.n;
+        \\    }
+        \\};
+        \\
+    }}, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    // `unused` is AstGen's error: text an editor holds while it is written.
+    try testing.expectEqual(.invalid_lowering, project.at(root).file.status);
+
+    var rule_reader: Typed = .{ .project = &project, .gpa = a };
+    defer rule_reader.deinit();
+    try testing.expectEqual(Unknown.invalid_front_end, (try rule_reader.definition(root, accessNode(&project, root, "self.n"))).unknown);
+
+    var editor: Typed = .{ .project = &project, .gpa = a, .types = .compiled_or_written };
+    defer editor.deinit();
+    const n = try editor.definitionSourced(root, accessNode(&project, root, "self.n"));
+    try testing.expect(n.written);
+    try testing.expectEqualStrings("n", declName(&project, n.named.decl));
+}
+
+/// The node of the first identifier `name` that is no declaration's own name.
+fn identifierNode(project: *const Project, file: Project.FileId, name: []const u8) Ast.Node.Index {
+    const tree = &project.at(file).file.tree;
+    for (tree.nodes.items(.tag), 0..) |tag, i| {
+        if (tag != .identifier) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), name)) return node;
+    }
+    unreachable; // unreachable: each test names an identifier its source writes
+}
+
+test "a file AstGen refuses reads no compiled type, though a root holds its function: no compilation was built from its text" {
+    const gpa = testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer compiled.deinit();
+    // The sample's lines: `first`, at 5, is held, its `n` a `usize`. The second text is the
+    // first with an unused local after it, on the same lines.
+    const lowers = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; }\n    pub fn second() usize { return marker; }\n};\nconst marker: usize = 1;\n";
+    const refused = "// s\nconst other = @import(\"o.zig\");\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; }\n    pub fn second() usize { const unused = 1; return marker; }\n};\nconst marker: usize = 1;\n";
+    for ([_][]const u8{ lowers, refused }) |text| {
+        var project = try Project.init(gpa, &.{ .{ .name = "src/s.zig", .bytes = text }, .{ .name = "src/o.zig", .bytes = "// o\n" } }, &.{.{ .from = 0, .target = 1, .spelling = "o.zig" }}, .{});
+        defer project.deinit();
+        const file = project.sources[0].id;
+        var editor: Typed = .{ .project = &project, .gpa = a, .compiled = &.{&compiled}, .types = .compiled_or_written };
+        defer editor.deinit();
+        const n = try editor.resolve(file, identifierNode(&project, file, "n"));
+        if (text.ptr == lowers.ptr) {
+            try testing.expectEqual(.parsed, project.at(file).file.status);
+            try testing.expectEqualStrings("usize", n.primitive);
+        } else {
+            try testing.expectEqual(.invalid_lowering, project.at(file).file.status);
+            try testing.expect(n == .unknown);
+        }
+    }
 }
