@@ -6,6 +6,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Changed
 
+- Z011 does not report what a Zig release deprecates ahead of a replacement that does its job, each named with why in `src/Migrations.zig` (`Migrations.unready`): Zig 0.17's `std.Build.Step.Run.StdIo.zig_test`, whose `.protocol` passes the test runner no argv and cannot fuzz. A test fails when glint's std no longer declares an entry, so it goes with the Zig that replaces it.
 - Z011 reports every reference to a deprecated declaration, not only a call: a name that resolves to one through the file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`, `std.builtin.OptimizeMode`), and the function a value holds where its name is written (`&old`, `const f = old;`), as Go's SA1019 and rustc's `deprecated` lint do. A call whose callee resolves where no name shows it still counts by its callee. Only a name some declaration of the run deprecates is resolved.
 
 ### Added

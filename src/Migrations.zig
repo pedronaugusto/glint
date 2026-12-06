@@ -27,6 +27,22 @@ pub const builtin_renamed = [_]Renamed{
     .{ .old = "mode", .new = "optimize" },
 };
 
+/// A std declaration Zig 0.17 deprecates ahead of a replacement that does its job, by its path
+/// from std's root, and why the replacement does not: Z011 reports none (a reference has nothing
+/// to follow yet). An entry goes when the Zig glint is built with gives the replacement; a test
+/// fails when that std no longer declares it.
+pub const Unready = struct { path: []const u8, why: []const u8 };
+
+pub const unready = [_]Unready{
+    .{ .path = "Build.Step.Run.StdIo.zig_test", .why = "`.protocol` passes the test runner no argv (its cache directory and seed) and cannot fuzz (0.17's build runner: \"protocol fuzz unimplemented\"); std's own `addRunArtifact` still sets `.zig_test`" },
+};
+
+/// Whether `decl` is std's declaration at an `unready` entry's path.
+pub fn isUnready(c: *Context, decl: binding.Decl) Context.Error!bool {
+    for (unready) |entry| if (try Governed.isStd(c, decl, entry.path) == .yes) return true;
+    return false;
+}
+
 /// The rename of `@import("builtin")`'s member `name`, null where it is current.
 pub fn builtinRenamed(name: []const u8) ?[]const u8 {
     for (builtin_renamed) |entry| if (std.mem.eql(u8, entry.old, name)) return entry.new;
@@ -103,4 +119,26 @@ test "each builtin rename is a declaration of this compiler's builtin of the sam
         const new = builtinType(entry.new) orelse return error.TestUnexpectedResult;
         try std.testing.expect(old == new);
     }
+}
+
+/// Whether this compiler's std declares `path` from its root: a declaration, or a field of the
+/// container the path's head names.
+fn stdDeclares(comptime path: []const u8) bool {
+    comptime var holder: type = std;
+    comptime var rest: []const u8 = path;
+    inline while (comptime std.mem.findScalar(u8, rest, '.')) |dot| {
+        const head = rest[0..dot];
+        if (!@hasDecl(holder, head)) return false;
+        holder = @field(holder, head);
+        rest = rest[dot + 1 ..];
+    }
+    return @hasDecl(holder, rest) or switch (@typeInfo(holder)) {
+        .@"struct", .@"union", .@"enum" => @hasField(holder, rest),
+        else => false,
+    };
+}
+
+test "each unready deprecation is one this compiler's std still declares: an entry goes with it" {
+    inline for (unready) |entry| try std.testing.expect(comptime stdDeclares(entry.path));
+    try std.testing.expect(!comptime stdDeclares("Build.Step.Run.StdIo.no_such_field"));
 }

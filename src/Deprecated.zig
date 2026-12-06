@@ -2,7 +2,8 @@
 //! x.`, std's form): each reference to a deprecated declaration by meaning, and a fix where the
 //! deprecation's answer follows from the declaration alone: an alias's target, or the call a
 //! function that only forwards to its named replacement makes (Forward.zig); and what a Zig
-//! release deprecates that no source says how to follow (Migrations.zig). A name resolves
+//! release deprecates that no source says how to follow (Migrations.zig). What a release
+//! deprecates ahead of a replacement that does its job is not reported (`Migrations.unready`). A name resolves
 //! through the checked file's aliases and the holder's type (`list.getLastOrNull()`,
 //! `std.fs.path.join`); a call the names do not show (a method through a value, `@call`, a callee
 //! `@field` names, a choice of callees) counts by its callee. A literal's field (`.{ .old = x }`,
@@ -57,7 +58,7 @@ pub fn check(c: *Context) Context.Error!void {
             .decl => |decl| decl,
             .none, .unknown => continue,
         };
-        if (!deprecated(c, decl)) continue;
+        if (!try followable(c, decl)) continue;
         try reported.put(c.allocator, token, {});
         try c.atDefinitionFixed(.Z011, token, message, decl, try fixOf(c, node, decl));
     }
@@ -79,10 +80,10 @@ pub fn check(c: *Context) Context.Error!void {
             .none, .unknown => {},
         }
         const callee: ?binding.Decl = switch (call.callee) {
-            .function => |function| if (deprecated(c, function)) function else null,
+            .function => |function| if (try followable(c, function)) function else null,
             // A choice counts only when every callee is deprecated.
             .choice => |each| if (each.len != 0 and for (each) |function| {
-                if (!deprecated(c, function)) break false;
+                if (!try followable(c, function)) break false;
             } else true) each[0] else null,
             .any => null,
         };
@@ -105,7 +106,7 @@ fn literalField(c: *Context, names: *const std.StringHashMapUnmanaged(void), rep
         .unknown => return,
     };
     if (decls.len == 0) return;
-    for (decls) |decl| if (!deprecated(c, decl)) return;
+    for (decls) |decl| if (!try followable(c, decl)) return;
     try reported.put(c.allocator, token, {});
     try c.atDefinition(.Z011, token, message, decls[0]);
 }
@@ -127,6 +128,12 @@ fn deprecatedNames(c: *Context) Context.Error!*const std.StringHashMapUnmanaged(
         }
     }
     return &found.set;
+}
+
+/// Whether a reference to `decl` is reported: its doc comment deprecates it and its replacement
+/// does its job (not `Migrations.unready`).
+fn followable(c: *Context, decl: binding.Decl) Context.Error!bool {
+    return deprecated(c, decl) and !try Migrations.isUnready(c, decl);
 }
 
 /// Whether `definition`'s doc comment deprecates it: a line starting `Deprecated` (then the
