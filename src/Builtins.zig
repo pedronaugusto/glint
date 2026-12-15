@@ -560,10 +560,11 @@ fn syntaxRules(self: *Context) RunError!void {
         if (decl.kind == .function) {
             var buffer: [1]Ast.Node.Index = undefined;
             const function = tree.fullFnProto(&buffer, decl.node).?;
+            // A result type that does not resolve may be `type`: neither casing is wrong for sure.
             const returns_type = if (function.ast.return_type.unwrap()) |t| try namesType(self, self.file, t) else false;
-            if (returns_type) {
+            if (returns_type == true) {
                 if (!names.isPascalCase(name)) try self.at(.Z005, decl.token, "type-producing function should use TitleCase");
-            } else if (!names.isValidFunctionName(name)) try self.at(.Z001, decl.token, "callable should use camelCase");
+            } else if (returns_type == false and !names.isValidFunctionName(name)) try self.at(.Z001, decl.token, "callable should use camelCase");
             if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms as ordinary words, for example readXml");
             continue;
         }
@@ -629,9 +630,9 @@ fn syntaxRules(self: *Context) RunError!void {
                         }
                         if (names.acronymIssue(name)) try self.at(.Z032, decl.token, "treat acronyms in callable aliases as ordinary words, for example readXml");
                         const returns_type = if (function.ast.return_type.unwrap()) |t| try namesType(self, definition.file, t) else false;
-                        if (returns_type) {
+                        if (returns_type == true) {
                             if (!names.isPascalCase(name)) try self.at(.Z006, decl.token, "type-producing callable alias should use TitleCase");
-                        } else if (!names.isValidFunctionName(name)) try self.at(.Z006, decl.token, "callable alias should use camelCase");
+                        } else if (returns_type == false and !names.isValidFunctionName(name)) try self.at(.Z006, decl.token, "callable alias should use camelCase");
                     },
                     else => if (!try interfaceName(self, decl, name)) try self.at(.Z006, decl.token, "value binding should use snake_case"),
                 }
@@ -653,7 +654,7 @@ fn callsTypeFunction(self: *Context, node: Ast.Node.Index) RunError!bool {
     var buffer: [1]Ast.Node.Index = undefined;
     const function = target.fullFnProto(&buffer, record.node) orelse return false;
     const returned = function.ast.return_type.unwrap() orelse return false;
-    return namesType(self, definition.file, returned);
+    return try namesType(self, definition.file, returned) == true;
 }
 
 /// Whether a container's declaration `name` spells a member a generic reads on its type
@@ -687,20 +688,22 @@ fn typeParameter(self: *Context, node: Ast.Node.Index) RunError!bool {
     };
     const decl = self.project.at(named.file).model.declarations[@backingInt(named.index)];
     if (decl.kind != .parameter) return false;
-    return namesType(self, named.file, decl.node);
+    return try namesType(self, named.file, decl.node) == true;
 }
 
-/// Whether `node` of `file` is the type `type`, by what it resolves to (an alias of it too).
-fn namesType(self: *Context, file: Project.FileId, node: Ast.Node.Index) RunError!bool {
-    const value = try self.resolveIn(file, node);
+/// Whether `node` of `file`, the type a declaration writes (a function's result, a parameter's),
+/// is the type `type`, by what it resolves to (an alias of it too); null where it does not
+/// resolve, or the builds differ. Read in code no compiled root holds as anywhere: a type
+/// function only a fuzz build calls is still one.
+fn namesType(self: *Context, file: Project.FileId, node: Ast.Node.Index) RunError!?bool {
+    const value = try self.spelled(file, node);
     var each: Typed.Join = .{};
     for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
         .primitive => |name| std.mem.eql(u8, name, "type"),
         .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
         else => false,
     });
-    // The type `type` only where every build's is.
-    return each.agreed() == true;
+    return each.agreed();
 }
 
 /// Whether a selected file reads `T.name` where `T` is a parameter that takes a type: declared
@@ -724,7 +727,7 @@ fn genericReads(self: *Context, name: []const u8) RunError!bool {
             const parameter = model.declarations[@backingInt(holder.index)];
             if (parameter.kind != .parameter) continue;
             // `anytype` has no type expression of its own: the parameter's node is the keyword.
-            if (tree.tokenTag(parameter.token + 2) == .keyword_anytype or try namesType(self, each.id, parameter.node)) return true;
+            if (tree.tokenTag(parameter.token + 2) == .keyword_anytype or try namesType(self, each.id, parameter.node) == true) return true;
         }
     }
     return false;
@@ -805,7 +808,7 @@ fn functionLengths(self: *Context) RunError!void {
         const last = tree.lastToken(node);
         var count = file.line(tree.tokenStart(last)) - file.line(tree.tokenStart(first)) + 1;
         const ret = function.ast.return_type.unwrap();
-        if (ret != null and try namesType(self, self.file, ret.?)) {
+        if (ret != null and try namesType(self, self.file, ret.?) == true) {
             var widest: u32 = 0;
             var container_buffer: [2]Ast.Node.Index = undefined;
             for (0..tree.nodes.len) |j| {

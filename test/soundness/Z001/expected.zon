@@ -1,0 +1,6 @@
+.{
+    // Z001: a function that returns a value is named in camelCase; one that returns `type` is Z005's,
+    // and one whose result type glint cannot resolve says nothing, in code no compiled root holds too.
+    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+}

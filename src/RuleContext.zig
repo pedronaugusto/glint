@@ -105,6 +105,12 @@ pub fn resolveIn(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index)
 pub fn imported(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
     return self.typed().resolve(file, node);
 }
+/// What the words at `node` of `file` name: the type a declaration writes (a function's result, a
+/// parameter's), a callee's path. Read in every file, reached or not: they name the same whether or
+/// not a compiled root holds the code around them.
+pub fn spelled(self: *RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.Value {
+    return self.typed().resolve(file, node);
+}
 /// Whether a node of `file` is in code a compiled root holds, or there are none (a plain run,
 /// which reads every file as reached). Unknown reachability (no function or declaration holds
 /// the node) is reached: the source answers, as it does without compiled roots.
