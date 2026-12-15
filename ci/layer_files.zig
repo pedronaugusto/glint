@@ -53,6 +53,7 @@ pub const layers = [_]Layer{
         "src/Forward.zig",
         "src/Dropped.zig",
         "src/Migrations.zig",
+        "src/SafetyRead.zig",
         "src/GovernedState.zig",
         "src/Unchecked.zig",
         "src/SameTypeIds.zig",

@@ -176,3 +176,43 @@ test "Z011 renames what Zig 0.17 deprecates in the compiler's builtin module, re
     // A member of that name on anything else, and the current names, are not.
     try std.testing.expectEqual(0, (try migrated(a, .{ .dep = "pub const os: u8 = 1;", .root = "const builtin = @import(\"builtin\");\nconst d = @import(\"dep\");\npub fn run() bool { return d.os == 1 and builtin.target.os.tag == .linux and builtin.optimize == .debug; }" })).findings);
 }
+
+// What a read of std's runtime safety asks follows from what it gates: a package's own checks, or
+// what std does with memory it frees. The rewrite holds in a mixed-mode build only for the first.
+test "Z011 rewrites a read of std's runtime safety to the module's own where it gates the module's checks, and gives no fix where it may ask what std does" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "pub const debug = struct {\n /// Deprecated: callsites want their own module's mode.\n pub const runtime_safety = true;\n pub fn assert(ok: bool) void { if (!ok) unreachable; }\n};";
+    const fixed = [_][2][]const u8{
+        // An `if` of its own in a body, and one part of a condition there.
+        .{ "const std = @import(\"std\");\npub fn run(n: u8) void {\n    if (std.debug.runtime_safety) std.debug.assert(n != 0);\n    if (std.debug.runtime_safety and n > 1) @panic(\"n\");\n}", "const std = @import(\"std\");\npub fn run(n: u8) void {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) std.debug.assert(n != 0);\n    if ((comptime @import(\"builtin\").optimize.runtimeSafety()) and n > 1) @panic(\"n\");\n}" },
+        // The file's constant, its readers as they were, by the file's name for builtin.
+        .{ "const std = @import(\"std\");\nconst compiler = @import(\"builtin\");\nconst checked = std.debug.runtime_safety;\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}", "const std = @import(\"std\");\nconst compiler = @import(\"builtin\");\nconst checked = compiler.optimize.runtimeSafety();\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}" },
+        // A field's type is read as the file is compiled, where `comptime` is refused.
+        .{ "const std = @import(\"std\");\nbound: if (std.debug.runtime_safety) u8 else void,\npub fn run(s: @This()) void {\n    if (std.debug.runtime_safety) std.debug.assert(s.bound != 0);\n}", "const std = @import(\"std\");\nbound: if (@import(\"builtin\").optimize.runtimeSafety()) u8 else void,\npub fn run(s: @This()) void {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) std.debug.assert(s.bound != 0);\n}" },
+        // A test runs in the root module alone, whose mode is std's.
+        .{ "const std = @import(\"std\");\ntest {\n    if (!std.debug.runtime_safety) return;\n}", "const std = @import(\"std\");\ntest {\n    if (!(comptime @import(\"builtin\").optimize.runtimeSafety())) return;\n}" },
+    };
+    for (fixed) |each| {
+        const got = try migrated(a, .{ .dep_name = "std", .dep = dep, .root = each[0] });
+        try std.testing.expectEqualStrings(each[1], got.fixed);
+    }
+    const kept = [_][]const u8{
+        // Whether std filled what it freed: an answer, not a check (shakedown's Erased).
+        "const std = @import(\"std\");\npub fn overwritten(n: u8) bool {\n    if (!std.debug.runtime_safety or n == 0) return false;\n    return n == 0xaa;\n}",
+        "const std = @import(\"std\");\npub fn sees() bool { return std.debug.runtime_safety; }",
+        // Both arms do something, and a gate with no check in it.
+        "const std = @import(\"std\");\npub fn run(n: u8) u8 { return if (std.debug.runtime_safety) n else n + 1; }",
+        "const std = @import(\"std\");\npub fn run(n: *u8) void { if (std.debug.runtime_safety) n.* = 0xaa; }",
+        // A public constant is another package's to read.
+        "const std = @import(\"std\");\npub const checked = std.debug.runtime_safety;\npub fn run(n: u8) void { if (checked) std.debug.assert(n != 0); }",
+        // One read that asks of std keeps every read of the file.
+        "const std = @import(\"std\");\npub fn run(n: u8) void { if (std.debug.runtime_safety) std.debug.assert(n != 0); }\npub fn sees() bool { return std.debug.runtime_safety; }",
+    };
+    for (kept) |root| {
+        const got = try migrated(a, .{ .dep_name = "std", .dep = dep, .root = root });
+        try std.testing.expect(got.findings != 0);
+        try std.testing.expectEqualStrings(root, got.fixed);
+    }
+}

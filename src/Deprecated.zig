@@ -2,7 +2,8 @@
 //! x.`, std's form): each reference to a deprecated declaration by meaning, and a fix where the
 //! deprecation's answer follows from the declaration alone: an alias's target, or the call a
 //! function that only forwards to its named replacement makes (Forward.zig); and what a Zig
-//! release deprecates that no source says how to follow (Migrations.zig). What a release
+//! release deprecates that no source says how to follow (Migrations.zig), std's runtime safety
+//! among it where the read gates the module's own checks (SafetyRead.zig). What a release
 //! deprecates ahead of a replacement that does its job is not reported (`Migrations.unready`). A name resolves
 //! through the checked file's aliases and the holder's type (`list.getLastOrNull()`,
 //! `std.fs.path.join`); a call the names do not show (a method through a value, `@call`, a callee
@@ -15,7 +16,9 @@ const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");
 const PackageRules = @import("PackageRules.zig");
 const Report = @import("Report.zig");
+const SafetyRead = @import("SafetyRead.zig");
 const Forward = @import("Forward.zig");
+const Governed = @import("Governed.zig");
 const Migrations = @import("Migrations.zig");
 const Model = @import("Model.zig");
 const Spelling = @import("Spelling.zig");
@@ -60,6 +63,12 @@ pub fn check(c: *Context) Context.Error!void {
         };
         if (!try followable(c, decl)) continue;
         try reported.put(c.allocator, token, {});
+        // std's own runtime safety, which a module's own replaces only where its checks are gated.
+        if (try Governed.isStd(c, decl, SafetyRead.path) == .yes) {
+            const own = try SafetyRead.fix(c, node);
+            try c.atDefinitionFixed(.Z011, token, if (own.len == 0) SafetyRead.message else message, decl, own);
+            continue;
+        }
         try c.atDefinitionFixed(.Z011, token, message, decl, try fixOf(c, node, decl));
     }
     // A literal's field, by the type it is written as or its place gives it: a struct literal's
