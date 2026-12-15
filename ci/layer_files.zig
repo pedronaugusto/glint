@@ -16,6 +16,8 @@ pub const layers = [_]Layer{
         "src/Written.zig",
         "src/SameOperands.zig",
         "src/LostUpdate.zig",
+        "src/LocalHandle.zig",
+        "src/UniterableDir.zig",
         "src/WriteOnlyHandle.zig",
         "src/RepeatedCondition.zig",
         "src/NarrowWidened.zig",

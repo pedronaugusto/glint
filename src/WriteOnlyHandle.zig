@@ -5,19 +5,20 @@
 //! given a literal options struct whose `read` is false (by default or fixed at compile time), or
 //! `Io.Dir.openFile` or `openFileAbsolute` a literal whose `mode` is fixed at compile time as
 //! `.write_only`; each callee, field and tag is read by what it resolves to, std's declaration.
-//! The handle is held in a `const` local the call initializes, past `try` and `catch`. Through
+//! The handle is held in a local the call initializes and nothing else writes (LocalHandle.zig). Through
 //! that local, std's `stat` and reads (`readStreaming`, `readPositional`, `readPositionalAll`,
 //! `reader`, `readerStreaming`) are reported; `length`, `setLength`, `sync`, `setTimestamps`,
 //! `setPermissions` and the writes need no read access and are not. Not read: options that are
 //! no literal (a name, a call's result), a `read` or `mode` not fixed at compile time, a callee,
 //! field or tag that does not resolve to std's (a plain run's, whose receivers no compilation
-//! types), a `var` (the function may assign it another file), and a handle that leaves the local
+//! types), a `var` written again or whose address is taken, and a handle that leaves the local
 //! (handed to a call, stored in a field, returned): what is done with it there is not this
 //! function's to read. Hygiene: what it does not read is silent, so its silence claims nothing.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Governed = @import("Governed.zig");
+const LocalHandle = @import("LocalHandle.zig");
 const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
@@ -55,7 +56,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             if (opened.kind != opener[1]) continue;
             if (try Governed.stdCall(c, node, opener[0]) == .yes) break opener[1];
         } else continue;
-        const local = handle(tree, model, node) orelse continue;
+        const local = LocalHandle.of(tree, model, node) orelse continue;
         for (model.references) |reference| {
             if (reference.declaration != local) continue;
             const method = (try readThrough(c, model, reference.node)) orelse continue;
@@ -115,33 +116,6 @@ fn modeIsWriteOnly(c: *Context, value: Ast.Node.Index) Context.Error!?bool {
 fn isAny(c: *Context, decls: []const binding.Decl, path: []const u8) Context.Error!bool {
     for (decls) |decl| if (try Governed.isStd(c, decl, path) == .yes) return true;
     return false;
-}
-
-/// The `const` local of a function the call's result initializes, past parentheses, `try` and
-/// the left of a `catch`: `const f = try dir.createFile(...)`; null for any other place.
-fn handle(tree: *const Ast, model: *const Model, call: Ast.Node.Index) ?Model.Declaration.Id {
-    var child = call;
-    var parent = model.parentOf(call) orelse return null;
-    while (true) {
-        switch (tree.nodeTag(parent)) {
-            .grouped_expression, .@"try" => {},
-            .@"catch" => if (tree.nodeData(parent).node_and_node[0] != child) return null,
-            else => break,
-        }
-        child = parent;
-        parent = model.parentOf(parent) orelse return null;
-    }
-    const declaration = tree.fullVarDecl(parent) orelse return null;
-    if (declaration.ast.init_node.unwrap() != child) return null;
-    if (tree.tokenTag(declaration.ast.mut_token) != .keyword_const) return null;
-    for (model.declarations, 0..) |each, index| {
-        if (each.kind != .variable or each.node != parent) continue;
-        return switch (model.scopes[@backingInt(each.scope)].kind) {
-            .file, .container => null,
-            else => @fromBackingInt(@intCast(index)),
-        };
-    }
-    return null;
 }
 
 /// The method needing read access a reference of the handle calls (`f.stat(io)`), by what the

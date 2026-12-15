@@ -74,6 +74,7 @@ pub const Rule = enum(u16) {
     Z056 = 156,
     Z057 = 157,
     Z058 = 158,
+    Z059 = 159,
     P007 = 207,
     P008 = 208,
     P009 = 209,
@@ -89,7 +90,7 @@ pub const Rule = enum(u16) {
     pub fn group(self: Rule) Group {
         return switch (self) {
             .Z003, .Z011, .Z013, .Z026, .Z034, .D001 => .correctness,
-            .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058 => .correctness,
+            .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058, .Z059 => .correctness,
             .Z012, .Z016, .P003, .P005, .P006 => .family_policy,
             .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014, .P015, .P016 => .family_policy,
             else => .zig_style,
@@ -131,6 +132,7 @@ pub const Rule = enum(u16) {
             .Z056 => "empty if or else body with no comment",
             .Z057 => "compound assignment whose right side's call is handed the place it updates",
             .Z058 => "stat or read on a file handle opened write-only",
+            .Z059 => "iteration of a directory opened without .iterate",
             .P007 => "operation Zig leaves unchecked, outside a seam",
             .P008 => "identifying integers of one type that one may pass for another",
             .P009 => "pointer into the frame carried out of the call",

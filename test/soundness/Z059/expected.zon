@@ -1,0 +1,6 @@
+.{
+    // The rule reads an open call's literal options, the local its handle initializes, and the
+    // calls made through that local or handed it; other rows carry no case of it.
+    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .aggregate, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .aggregate, .memory },
+}
