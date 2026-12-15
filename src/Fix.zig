@@ -8,6 +8,7 @@ const Project = @import("Project.zig");
 const File = @import("File.zig");
 const Report = @import("Report.zig");
 const Suppression = @import("Suppression.zig");
+const syntax = @import("syntax.zig");
 
 /// A file's bytes after its fixes, how many edits made them, and how many sites they fix (a
 /// fix may be several edits: Z034's two parentheses).
@@ -22,7 +23,7 @@ pub fn copy(a: std.mem.Allocator, fix: []const Report.Edit) std.mem.Allocator.Er
 
 /// Each file a run's fixes change, with its bytes after them: every finding's fix, and each rule
 /// dropped from a suppression it met no site under (the suppression gone where none is left). Overlapping edits keep the first; an edit two
-/// findings share is made once.
+/// findings share is made once. A private import whose last use they rewrite goes with them.
 /// An edit outside its file's bytes is no edit glint makes: `InvalidEdit`.
 pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Report) error{ OutOfMemory, InvalidEdit }![]const Changed {
     var by_file: std.array_hash_map.Auto(Project.FileId, std.ArrayList(Report.Edit)) = .empty;
@@ -51,8 +52,11 @@ pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Repor
     }
     var out: std.ArrayList(Changed) = .empty;
     for (by_file.keys(), by_file.values()) |file, *edits| {
-        const result = try edit(a, project.at(file).file.source, edits.items);
-        try out.append(a, .{ .file = file, .bytes = result.bytes, .edits = result.made, .sites = sites.get(file) orelse 0 });
+        const source = project.at(file).file.source;
+        const result = try edit(a, source, edits.items);
+        const unused = try importsLeftUnused(a, source, result.bytes);
+        const left = try edit(a, result.bytes, unused);
+        try out.append(a, .{ .file = file, .bytes = left.bytes, .edits = result.made + left.made, .sites = sites.get(file) orelse 0 });
     }
     return out.items;
 }
@@ -85,6 +89,76 @@ pub fn edit(a: std.mem.Allocator, source: []const u8, edits: []Report.Edit) erro
     if (at > source.len) return error.InvalidEdit;
     try bytes.appendSlice(a, source[at..]);
     return .{ .bytes = bytes.items, .made = made };
+}
+
+/// The removal, from `fixed`, of each private file-level `const x = @import(...)` whose last use the
+/// edits that made it of `source` rewrote: Zig refuses an unused one, and no finding's own fix can
+/// tell, as another's may hold the last use. A use is the name spelled anywhere but the declaration,
+/// as an identifier or a whole string (`@field`), so one kept is allowed and one lost is not; an
+/// import `source` did not use is another rule's finding. None where `fixed` does not parse.
+fn importsLeftUnused(a: std.mem.Allocator, source: [:0]const u8, fixed: []const u8) error{OutOfMemory}![]Report.Edit {
+    const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, fixed, 0), .{ .mode = .zig });
+    var out: std.ArrayList(Report.Edit) = .empty;
+    if (tree.errors.len != 0) return out.items;
+    for (tree.rootDecls()) |node| {
+        const variable = tree.fullVarDecl(node) orelse continue;
+        if (variable.visib_token != null or variable.extern_export_token != null) continue;
+        const init = variable.ast.init_node.unwrap() orelse continue;
+        if (!syntax.isBuiltin(&tree, init, "@import")) continue;
+        const name = tree.tokenSlice(variable.ast.mut_token + 1);
+        // The declaration spells its name once, and once more where the module is named the same.
+        const own: usize = if (std.mem.eql(u8, unquoted(name), importName(&tree, init))) 2 else 1;
+        if (spellings(tree.source, name) != own or spellings(source, name) <= own) continue;
+        try out.append(a, wholeLine(&tree, node));
+    }
+    return out.items;
+}
+
+/// What `init`, an `@import(...)`, names between its quotes.
+fn importName(tree: *const std.zig.Ast, init: std.zig.Ast.Node.Index) []const u8 {
+    return unquoted(tree.tokenSlice(tree.nodeMainToken(init) + 2));
+}
+
+/// How many tokens of `source` spell `name`: an identifier, quoted or not, or a whole string
+/// (`@field(@This(), "name")`). A comment's words are none.
+fn spellings(source: [:0]const u8, name: []const u8) usize {
+    const bare = unquoted(name);
+    var lexer: std.zig.Tokenizer = .init(source);
+    var count: usize = 0;
+    while (true) {
+        const token = lexer.next();
+        switch (token.tag) {
+            .eof => return count,
+            .identifier, .string_literal => if (std.mem.eql(u8, unquoted(source[token.loc.start..token.loc.end]), bare)) {
+                count += 1;
+            },
+            else => {},
+        }
+    }
+}
+
+/// What a name or a string's quotes hold: `@"x"` and `"x"` as `x`; a bare name as it is.
+fn unquoted(text: []const u8) []const u8 {
+    const opened = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, text, "@") orelse text, "\"") orelse return text;
+    return std.mem.cutSuffix(u8, opened, "\"") orelse text;
+}
+
+/// The edit removing a file-level declaration: its line, newline included, where the line holds
+/// nothing else; else the declaration's own tokens.
+fn wholeLine(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) Report.Edit {
+    const bytes = tree.source;
+    var start = tree.tokenToSpan(tree.firstToken(node)).start;
+    // The `;` after a variable declaration is its last token's next.
+    var end = tree.tokenToSpan(tree.lastToken(node) + 1).end;
+    var line_start = start;
+    while (line_start > 0 and (bytes[line_start - 1] == ' ' or bytes[line_start - 1] == '\t')) line_start -= 1;
+    var line_end = end;
+    while (line_end < bytes.len and (bytes[line_end] == ' ' or bytes[line_end] == '\t')) line_end += 1;
+    if ((line_start == 0 or bytes[line_start - 1] == '\n') and (line_end == bytes.len or bytes[line_end] == '\n')) {
+        start = line_start;
+        end = if (line_end < bytes.len) line_end + 1 else line_end;
+    }
+    return .{ .start = start, .end = end, .text = "" };
 }
 
 /// A suppression without the rules `stale` names, which suppress nothing under it: the rest with

@@ -156,7 +156,7 @@ test "Z011 rewrites std's copyForwards and copyBackwards as @memmove, where the 
     const std_root = "pub const mem = @import(\"inner.zig\");";
     const mem = "/// This function is deprecated; use @memmove instead.\npub fn copyForwards(comptime T: type, dest: []T, source: []const T) void {\n    for (dest[0..source.len], source) |*d, s| d.* = s;\n}\n";
     const moved = try migrated(a, .{ .dep_name = "std", .dep = std_root, .inner = mem, .root = "const std = @import(\"std\");\npub fn run(x: []u8, y: []const u8) void { std.mem.copyForwards(u8, x[1..], y); }" });
-    try std.testing.expectEqualStrings("const std = @import(\"std\");\npub fn run(x: []u8, y: []const u8) void { @memmove(x[1..][0..y.len], y); }", moved.fixed);
+    try std.testing.expectEqualStrings("pub fn run(x: []u8, y: []const u8) void { @memmove(x[1..][0..y.len], y); }", moved.fixed);
     const effects = "const std = @import(\"std\");\nfn f() []const u8 { return \"ab\"; }\npub fn run(x: []u8) void { std.mem.copyForwards(u8, x, f()); }";
     const kept = try migrated(a, .{ .dep_name = "std", .dep = std_root, .inner = mem, .root = effects });
     try std.testing.expectEqual(1, kept.findings);
@@ -187,12 +187,13 @@ test "Z011 rewrites a read of std's runtime safety to the module's own where it 
     const fixed = [_][2][]const u8{
         // An `if` of its own in a body, and one part of a condition there.
         .{ "const std = @import(\"std\");\npub fn run(n: u8) void {\n    if (std.debug.runtime_safety) std.debug.assert(n != 0);\n    if (std.debug.runtime_safety and n > 1) @panic(\"n\");\n}", "const std = @import(\"std\");\npub fn run(n: u8) void {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) std.debug.assert(n != 0);\n    if ((comptime @import(\"builtin\").optimize.runtimeSafety()) and n > 1) @panic(\"n\");\n}" },
-        // The file's constant, its readers as they were, by the file's name for builtin.
-        .{ "const std = @import(\"std\");\nconst compiler = @import(\"builtin\");\nconst checked = std.debug.runtime_safety;\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}", "const std = @import(\"std\");\nconst compiler = @import(\"builtin\");\nconst checked = compiler.optimize.runtimeSafety();\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}" },
+        // The file's constant, its readers as they were, by the file's name for builtin; std, read
+        // nowhere else, goes.
+        .{ "const std = @import(\"std\");\nconst compiler = @import(\"builtin\");\nconst checked = std.debug.runtime_safety;\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}", "const compiler = @import(\"builtin\");\nconst checked = compiler.optimize.runtimeSafety();\nlive: if (checked) bool else void = if (checked) true else {},\npub fn run(s: *@This()) void {\n    if (checked and !s.live) @panic(\"dead\");\n    if (checked) s.live = false;\n}" },
         // A field's type is read as the file is compiled, where `comptime` is refused.
         .{ "const std = @import(\"std\");\nbound: if (std.debug.runtime_safety) u8 else void,\npub fn run(s: @This()) void {\n    if (std.debug.runtime_safety) std.debug.assert(s.bound != 0);\n}", "const std = @import(\"std\");\nbound: if (@import(\"builtin\").optimize.runtimeSafety()) u8 else void,\npub fn run(s: @This()) void {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) std.debug.assert(s.bound != 0);\n}" },
         // A test runs in the root module alone, whose mode is std's.
-        .{ "const std = @import(\"std\");\ntest {\n    if (!std.debug.runtime_safety) return;\n}", "const std = @import(\"std\");\ntest {\n    if (!(comptime @import(\"builtin\").optimize.runtimeSafety())) return;\n}" },
+        .{ "const std = @import(\"std\");\ntest {\n    if (!std.debug.runtime_safety) return;\n}", "test {\n    if (!(comptime @import(\"builtin\").optimize.runtimeSafety())) return;\n}" },
     };
     for (fixed) |each| {
         const got = try migrated(a, .{ .dep_name = "std", .dep = dep, .root = each[0] });
@@ -215,4 +216,22 @@ test "Z011 rewrites a read of std's runtime safety to the module's own where it 
         try std.testing.expect(got.findings != 0);
         try std.testing.expectEqualStrings(root, got.fixed);
     }
+}
+
+test "fixes that rewrite a private import's last use take the import, whichever rule's they are; one named again, public, or read elsewhere stays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "pub const debug = struct {\n /// Deprecated: callsites want their own module's mode.\n pub const runtime_safety = true;\n};\n/// Deprecated: use `mem.fresh`.\npub const old = mem.fresh;\npub const mem = struct { pub const fresh: u8 = 1; };";
+    const cases = [_][2][]const u8{
+        // Two findings hold the last two uses, and a comment's std is none.
+        .{ "//! std's.\nconst std = @import(\"std\");\n\ntest {\n    if (std.debug.runtime_safety and std.debug.runtime_safety) return;\n}\n", "//! std's.\n\ntest {\n    if ((comptime @import(\"builtin\").optimize.runtimeSafety()) and (comptime @import(\"builtin\").optimize.runtimeSafety())) return;\n}\n" },
+        // The rewrite names the import itself.
+        .{ "const std = @import(\"std\");\npub const n = std.old;\n", "const std = @import(\"std\");\npub const n = std.mem.fresh;\n" },
+        .{ "pub const std = @import(\"std\");\ntest {\n    if (std.debug.runtime_safety) return;\n}\n", "pub const std = @import(\"std\");\ntest {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) return;\n}\n" },
+        .{ "const std = @import(\"std\");\ntest {\n    if (std.debug.runtime_safety) return;\n    _ = @field(@This(), \"std\");\n}\n", "const std = @import(\"std\");\ntest {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) return;\n    _ = @field(@This(), \"std\");\n}\n" },
+        // An import the source did not use is another rule's finding.
+        .{ "const std = @import(\"std\");\nconst unread = @import(\"std\");\npub const n = std.old;\n", "const std = @import(\"std\");\nconst unread = @import(\"std\");\npub const n = std.mem.fresh;\n" },
+    };
+    for (cases) |each| try std.testing.expectEqualStrings(each[1], (try migrated(a, .{ .dep_name = "std", .dep = dep, .root = each[0] })).fixed);
 }
