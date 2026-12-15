@@ -1,0 +1,6 @@
+.{
+    // The rule reads one call: whose function it is and the number it is given, written there or
+    // in a const. Other rows carry no case of it.
+    .no_hole = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .aggregate, .memory, .branch, .unwrap },
+    .no_twin = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .aggregate, .memory, .unwrap },
+}

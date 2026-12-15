@@ -982,7 +982,7 @@ fn paired(self: *Context, decl: binding.Decl) Context.Error!union(enum) { pair: 
 }
 
 /// The symbol an `extern` function binds: its name.
-fn externSymbol(project: *const Project, decl: binding.Decl) ?[]const u8 {
+pub fn externSymbol(project: *const Project, decl: binding.Decl) ?[]const u8 {
     const record = project.at(decl.file).model.declarations[@backingInt(decl.index)];
     if (record.kind != .function) return null;
     const tree = &project.at(decl.file).file.tree;

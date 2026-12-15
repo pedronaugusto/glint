@@ -13,6 +13,7 @@ const rules = @import("Rule.zig");
 pub const SameOperands = @import("SameOperands.zig");
 pub const LostUpdate = @import("LostUpdate.zig");
 pub const UniterableDir = @import("UniterableDir.zig");
+pub const FixedDescriptor = @import("FixedDescriptor.zig");
 pub const WriteOnlyHandle = @import("WriteOnlyHandle.zig");
 pub const RepeatedCondition = @import("RepeatedCondition.zig");
 pub const NarrowWidened = @import("NarrowWidened.zig");
@@ -263,6 +264,7 @@ test {
     _ = SameOperands;
     _ = LostUpdate;
     _ = UniterableDir;
+    _ = FixedDescriptor;
     _ = WriteOnlyHandle;
     _ = RepeatedCondition;
     _ = NarrowWidened;
