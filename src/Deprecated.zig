@@ -23,6 +23,7 @@ const Migrations = @import("Migrations.zig");
 const Model = @import("Model.zig");
 const Spelling = @import("Spelling.zig");
 const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 
 const message = "uses a deprecated declaration";
 
@@ -117,7 +118,28 @@ fn literalField(c: *Context, names: *const std.StringHashMapUnmanaged(void), rep
     if (decls.len == 0) return;
     for (decls) |decl| if (!try followable(c, decl)) return;
     try reported.put(c.allocator, token, {});
-    try c.atDefinition(.Z011, token, message, decls[0]);
+    try c.atDefinitionFixed(.Z011, token, message, decls[0], try literalFix(c, literal, token, decls));
+}
+
+/// The fix of a literal naming one of `decls` at `token`: an enum literal's alias (`.ReleaseSafe`)
+/// becomes the name its value has in the same type (`.safe`), where every type the place may have
+/// gives that one; a struct literal's field, a release's rewrite (`Migrations.cwdPathFix`).
+fn literalFix(c: *Context, literal: Ast.Node.Index, token: Ast.TokenIndex, decls: []const binding.Decl) Context.Error![]const Report.Edit {
+    const tree = &c.project.at(c.file).file.tree;
+    if (tree.nodeTag(literal) != .enum_literal) return if (decls.len == 1) Migrations.cwdPathFix(c, literal, decls[0]) else &.{};
+    var current: ?[]const u8 = null;
+    for (decls) |alias| {
+        const target = (try aliasTarget(c, alias)) orelse return &.{};
+        const model = &c.project.at(alias.file).model;
+        // Zig looks `.name` up in the place's type, which declares the alias.
+        if (target.file != alias.file or model.declarations[@backingInt(target.index)].scope != model.declarations[@backingInt(alias.index)].scope) return &.{};
+        const name = model.declarations[@backingInt(target.index)].name;
+        if (!std.zig.isValidId(name)) return &.{};
+        if (current) |one| if (!std.mem.eql(u8, one, name)) return &.{};
+        current = name;
+    }
+    const span = tree.tokenToSpan(token);
+    return c.allocator.dupe(Report.Edit, &.{.{ .start = span.start, .end = span.end, .text = current orelse return &.{} }});
 }
 
 /// The names of the run's deprecated declarations, each once: a reference by any other name is
@@ -216,7 +238,8 @@ fn aliasTarget(c: *Context, alias: binding.Decl) Context.Error!?binding.Decl {
     return named;
 }
 
-/// The declaration a `const` declaration's value names: a name or a member read of one.
+/// The declaration a `const` declaration's value names: a name, a member read of one, or an enum
+/// literal, by the type the declaration is written with (`pub const ReleaseSafe: @This() = .safe;`).
 fn aliasValue(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
     const tree = &c.project.at(decl.file).file.tree;
     const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
@@ -225,6 +248,17 @@ fn aliasValue(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
     const init = variable.ast.init_node.unwrap() orelse return null;
     switch (tree.nodeTag(init)) {
         .identifier, .field_access => {},
+        .enum_literal => {
+            const written = variable.ast.type_node.unwrap() orelse return null;
+            const holder: Typed.Container = if (syntax.isBuiltin(tree, written, "@This")) .{ .file = decl.file, .scope = record.scope } else switch (try c.definition(decl.file, written)) {
+                .decl => |named| switch (try c.declaration(named)) {
+                    .container => |container| container,
+                    else => return null,
+                },
+                .none, .unknown => return null,
+            };
+            return c.member(holder, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeMainToken(init))));
+        },
         else => return null,
     }
     return switch (try c.definition(decl.file, init)) {

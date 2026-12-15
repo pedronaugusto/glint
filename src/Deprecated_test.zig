@@ -89,6 +89,49 @@ test "Z011 fixes a member read of a deprecated alias: its target's name where th
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run() u8 { return d.old.max; }", other.fixed);
 }
 
+test "Z011 fixes an alias whose value is an enum literal: an enum literal naming it, and a member read of it, take the field's name in the same type" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // std's optimize modes are declared so.
+    const dep = "pub const Mode = enum { debug, safe,\n /// Deprecated, to be removed after 0.18.0\n pub const ReleaseSafe: @This() = .safe;\n /// Deprecated\n pub const Debug: Mode = .debug;\n /// Deprecated\n pub const loose = .safe;\n /// Deprecated\n pub const other: Other = .safe; };\npub const Other = enum { safe };";
+    const programs = [_][3][]const u8{
+        .{ "d.Mode", "@as(d.Mode, .ReleaseSafe)", "@as(d.Mode, .safe)" },
+        .{ "d.Mode", "@as(d.Mode, .Debug)", "@as(d.Mode, .debug)" },
+        .{ "d.Mode", "d.Mode.ReleaseSafe", "d.Mode.safe" },
+        // A value with no written type, and one of another type: reported, and left as it is.
+        .{ "d.Mode", "d.Mode.loose", "d.Mode.loose" },
+        .{ "d.Other", "@as(d.Other, @as(d.Mode, .other))", "@as(d.Other, @as(d.Mode, .other))" },
+    };
+    for (programs) |program| {
+        const source = "const d = @import(\"dep\");\npub fn run() {s} {{ return {s}; }}";
+        const result = try migrated(a, .{ .dep = dep, .root = try a.print(source, .{ program[0], program[1] }) });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(try a.print(source, .{ program[0], program[2] }), result.fixed);
+    }
+}
+
+test "Z011 rewrites a literal of std's cwd_relative to the graph's cwdRelativePath through the builder the function takes, and nowhere an address holds it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "pub const Build = struct { graph: *Graph, verbose: bool,\n pub const Graph = struct { pub fn cwdRelativePath(g: *Graph, p: []const u8) LazyPath { _ = g; _ = p; unreachable; } };\n pub const LazyPath = union(enum) { other: u8,\n /// Deprecated; call `Graph.cwdRelativePath` instead.\n cwd_relative: []const u8 }; };";
+    const programs = [_][2][]const u8{
+        .{ "b: *std.Build, p: []const u8) std.Build.LazyPath { if (b.verbose) unreachable; return std.Build.LazyPath{ .cwd_relative = p };", "b: *std.Build, p: []const u8) std.Build.LazyPath { if (b.verbose) unreachable; return b.graph.cwdRelativePath(p);" },
+        .{ "p: []const u8, owner: *std.Build) std.Build.LazyPath { if (owner.verbose) unreachable; return @as(std.Build.LazyPath, .{ .cwd_relative = p });", "p: []const u8, owner: *std.Build) std.Build.LazyPath { if (owner.verbose) unreachable; return @as(std.Build.LazyPath, owner.graph.cwdRelativePath(p));" },
+        // No builder to ask, one the function discards, and an array whose address it returns.
+        .{ "b: *std.Build, p: []const u8) std.Build.LazyPath { _ = b; return std.Build.LazyPath{ .cwd_relative = p };", "b: *std.Build, p: []const u8) std.Build.LazyPath { _ = b; return std.Build.LazyPath{ .cwd_relative = p };" },
+        .{ "p: []const u8) std.Build.LazyPath { return std.Build.LazyPath{ .cwd_relative = p };", "p: []const u8) std.Build.LazyPath { return std.Build.LazyPath{ .cwd_relative = p };" },
+        .{ "b: *std.Build) []const std.Build.LazyPath { if (b.verbose) unreachable; return &.{std.Build.LazyPath{ .cwd_relative = \"/usr\" }};", "b: *std.Build) []const std.Build.LazyPath { if (b.verbose) unreachable; return &.{std.Build.LazyPath{ .cwd_relative = \"/usr\" }};" },
+    };
+    for (programs) |program| {
+        const source = "const std = @import(\"std\");\npub fn run({s} }}";
+        const result = try migrated(a, .{ .dep_name = "std", .dep = dep, .root = try a.print(source, .{program[0]}) });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(try a.print(source, .{program[1]}), result.fixed);
+    }
+}
+
 test "Z011 fixes a call of a deprecated function whose one statement calls the declaration its doc names: that call, with the call's arguments in place of its parameters, each evaluated as the call evaluated it" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

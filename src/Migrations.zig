@@ -75,6 +75,69 @@ pub fn memmoveFix(c: *Context, callee_expr: Ast.Node.Index, function: binding.De
     }});
 }
 
+/// The fix of a literal that sets std's deprecated `Build.LazyPath.cwd_relative`, `field`: the call
+/// its doc comment names, made on the graph of the builder the function takes
+/// (`.{ .cwd_relative = path }` -> `b.graph.cwdRelativePath(path)`). None where the function takes
+/// no `*std.Build`, or discards it (`_ = b;`, which Zig refuses beside a use), or where an address is
+/// taken around the literal: a constant's lives for the program, a call's result for its statement.
+pub fn cwdPathFix(c: *Context, literal: Ast.Node.Index, field: binding.Decl) Context.Error![]const Report.Edit {
+    if (try Governed.isStd(c, field, "Build.LazyPath.cwd_relative") != .yes) return &.{};
+    const tree = &c.project.at(c.file).file.tree;
+    const model = &c.project.at(c.file).model;
+    var init_buffer: [2]Ast.Node.Index = undefined;
+    const written = tree.fullStructInit(&init_buffer, literal) orelse return &.{};
+    if (written.ast.fields.len != 1) return &.{};
+    const function = c.functionHolding(c.file, literal) orelse return &.{};
+    var up = model.parentOf(literal);
+    while (up) |parent| : (up = model.parentOf(parent)) switch (tree.nodeTag(parent)) {
+        .address_of, .@"comptime" => return &.{},
+        .fn_decl => break,
+        else => {},
+    };
+    const builder = (try builderParameter(c, function)) orelse return &.{};
+    return c.allocator.dupe(Report.Edit, &.{.{
+        .start = tree.tokenStart(tree.firstToken(literal)),
+        .end = tree.tokenToSpan(tree.lastToken(literal)).end,
+        .text = try c.allocator.print("{s}.graph.cwdRelativePath({s})", .{ builder, try Forward.argumentText(c, tree, written.ast.fields[0]) }),
+    }});
+}
+
+/// The name of the first parameter `function`, of the checked file, writes as a `*std.Build` and
+/// does not discard.
+fn builderParameter(c: *Context, function: binding.Decl) Context.Error!?[]const u8 {
+    const tree = &c.project.at(function.file).file.tree;
+    var buffer: [1]Ast.Node.Index = undefined;
+    const proto = tree.fullFnProto(&buffer, c.project.at(function.file).model.declarations[@backingInt(function.index)].node) orelse return null;
+    var it = proto.iterate(tree);
+    while (it.next()) |param| {
+        const name = param.name_token orelse continue;
+        const pointer = tree.fullPtrType(param.type_expr orelse continue) orelse continue;
+        if (pointer.size != .one or pointer.const_token != null) continue;
+        const named = switch (try c.definition(function.file, pointer.ast.child_type)) {
+            .decl => |decl| decl,
+            .none, .unknown => continue,
+        };
+        const spelled = tree.tokenSlice(name);
+        if (try Governed.isStd(c, named, "Build") == .yes and !std.mem.eql(u8, spelled, "_") and !discards(c, function, spelled)) return spelled;
+    }
+    return null;
+}
+
+/// Whether the body of `function` discards its parameter `name`: `_ = name;`.
+fn discards(c: *Context, function: binding.Decl, name: []const u8) bool {
+    const tree = &c.project.at(function.file).file.tree;
+    for (tree.nodes.items(.tag), 0..) |tag, n| {
+        if (tag != .assign) continue;
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        const lhs, const rhs = tree.nodeData(node).node_and_node;
+        if (tree.nodeTag(lhs) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(lhs)), "_")) continue;
+        if (tree.nodeTag(rhs) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(rhs)), name)) continue;
+        const holder = c.functionHolding(function.file, node) orelse continue;
+        if (std.meta.eql(holder, function)) return true;
+    }
+    return false;
+}
+
 /// Whether `function`, as the std the run reads declares it, takes `(comptime T: type, dest: []T,
 /// source: []const T)`: the arguments the rewrite moves mean what they meant.
 fn copies(c: *Context, function: binding.Decl) Context.Error!bool {
