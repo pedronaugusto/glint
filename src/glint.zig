@@ -22,6 +22,10 @@ pub const RunOptions = @import("Runner.zig").Options;
 /// `Compiled.load`: the one way glint's `--compiled` and a host running glint as a library
 /// read one.
 pub const Compiled = @import("Compiled.zig");
+/// Gives each line a compiled root states the one a project's sources have now, before a run over
+/// that project reads the root. Only a build of Zig's incremental linker states others, as it
+/// leaves the line of what only moved: such a root answers nothing of a project it does not follow.
+pub const follow = @import("compiled/Lines.zig").follow;
 /// A run's fixes applied: each file's bytes after them; and `Fix.edit`, any edits of a file's
 /// bytes made as a fix's are.
 pub const Fix = @import("Fix.zig");
@@ -50,6 +54,7 @@ test {
     _ = @import("syntax.zig");
     _ = @import("Compiled.zig");
     _ = @import("compiled/Answers.zig");
+    _ = @import("compiled/Lines.zig");
     _ = @import("compiled/zig-0.17/Dwarf.zig");
     _ = @import("PackageRules.zig");
     _ = @import("fuzz_test.zig");

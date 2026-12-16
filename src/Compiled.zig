@@ -56,6 +56,16 @@ realized: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)),
 /// A project's sources against the compilation's files, both ways (`bound`): made on the
 /// project's first question and read by every one after, so a question costs no path.
 sources: *SourceTable,
+/// The project whose sources' lines the entries state (`Lines.follow`); null before one. What
+/// an incremental build states of any other is not asked (`current`).
+followed: ?u64 = null,
+/// The lines an incremental build was written with, by entry, its calls' beside them: what each
+/// project's are found from. Empty before `Lines.follow` first reads them.
+written: struct { lines: []const u32 = &.{}, calls: []const u32 = &.{} } = .{},
+/// Each place of which an incremental build says nothing sure: its one declaration has two
+/// entries, one of a declaration an update took out and nothing says which, or an entry whose
+/// place the sources do not settle has its name. What is held there, and whether, is unknown.
+unsure: std.AutoHashMapUnmanaged(Place, void) = .empty,
 
 pub const Place = struct { file: u32, line: u32 };
 /// A source position some code is at, as the line programs give it: 1-based.
@@ -141,6 +151,40 @@ pub fn init(gpa: std.mem.Allocator, dwarf: Dwarf, root: []const u8) error{OutOfM
 
 pub fn deinit(c: *Compiled) void {
     const gpa = c.gpa;
+    c.unindex();
+    c.unsure.deinit(gpa);
+    gpa.free(c.written.lines);
+    gpa.free(c.written.calls);
+    c.dwarf.deinit(gpa);
+    gpa.free(c.root);
+    gpa.free(c.sources.files);
+    gpa.free(c.sources.sources);
+    gpa.destroy(c.sources);
+}
+
+/// Indexes the entries again, by the lines they now state (`Lines.follow`).
+pub fn reindex(c: *Compiled) error{OutOfMemory}!void {
+    c.unindex();
+    inline for (.{ &c.paths, &c.functions, &c.locals, &c.decls, &c.members, &c.file_structs, &c.module_roots, &c.containers, &c.inlined, &c.declared, &c.realized }) |table| table.* = .empty;
+    c.files = &.{};
+    c.own_start = &.{};
+    c.own = &.{};
+    c.child_start = &.{};
+    c.children = &.{};
+    // Its files are ids into the paths just let go.
+    c.sources.project = null;
+    try c.build();
+}
+
+/// Whether the entries state the lines of the project `identity`: always, but where an
+/// incremental build wrote them and they follow another project's sources, or none's.
+pub fn current(c: *const Compiled, identity: u64) bool {
+    return !c.dwarf.incremental or c.followed == identity;
+}
+
+/// Lets the index go: every table `build` makes of the entries.
+fn unindex(c: *Compiled) void {
+    const gpa = c.gpa;
     for (c.paths.keys()) |p| gpa.free(p);
     c.paths.deinit(gpa);
     gpa.free(c.files);
@@ -163,11 +207,6 @@ pub fn deinit(c: *Compiled) void {
         while (it.next()) |list| list.deinit(gpa);
         table.deinit(gpa);
     }
-    c.dwarf.deinit(gpa);
-    gpa.free(c.root);
-    gpa.free(c.sources.files);
-    gpa.free(c.sources.sources);
-    gpa.destroy(c.sources);
 }
 
 fn freeNames(gpa: std.mem.Allocator, names: *Names) void {
@@ -216,15 +255,20 @@ pub fn entry(c: *const Compiled, offset: u32) ?u32 {
 
 /// The entry an instance is of: its abstract origin or specification, followed to the end.
 pub fn origin(c: *const Compiled, start: u32) u32 {
-    const e = c.dwarf.entries.slice();
     var index = start;
     for (0..16) |_| {
-        const next_offset = if (e.items(.abstract_origin)[index] != none) e.items(.abstract_origin)[index] else e.items(.specification)[index];
-        const next = c.dwarf.at(next_offset) orelse return index;
+        const next = c.dwarf.at(c.instanceOf(index)) orelse return index;
         if (next == index) return index;
         index = next;
     }
     return index;
+}
+
+/// The offset of the entry `index` says it is an instance of, `none` for one of its own: its
+/// abstract origin, or where an incremental build wrote it, its specification.
+fn instanceOf(c: *const Compiled, index: u32) u32 {
+    const e = c.dwarf.entries.slice();
+    return if (e.items(.abstract_origin)[index] != none) e.items(.abstract_origin)[index] else e.items(.specification)[index];
 }
 
 /// Whether a function declared at `file`:`line` was compiled to code by any root.
@@ -396,13 +440,32 @@ pub fn instance(c: *const Compiled, container: u32) bool {
     return std.mem.findScalar(u8, c.dwarf.entries.items(.name)[container], '(') != null;
 }
 
-/// Whether `name` is one Zig gives a file's own structure: a module-qualified path, never an
-/// instance's arguments or a function's anonymous structure.
-fn fileStructName(name: []const u8) bool {
-    if (name.len == 0 or std.mem.findScalar(u8, name, '(') != null) return false;
-    // A container written in place: `X__struct_N`, `X__enum_N`, `X__union_N`, `X__opaque_N`.
-    for ([_][]const u8{ "__struct_", "__enum_", "__union_", "__opaque_" }) |mark| if (std.mem.find(u8, name, mark) != null) return false;
-    return true;
+/// Whether `name` is the one Zig gives the structure the file at `path` is: the file's path in
+/// its module, without its extension, its separators dots (`debug.Dwarf` for `debug/Dwarf.zig`);
+/// an incremental build gives the last step alone (`Dwarf`).
+fn namesFile(name: []const u8, path: []const u8) bool {
+    const bare = path[0 .. path.len - std.Io.Dir.path.extension(path).len];
+    if (name.len == 0 or name.len > bare.len) return false;
+    const end = bare[bare.len - name.len ..];
+    for (name, end) |n, p| if (n != p and !(n == '.' and std.Io.Dir.path.isSep(p))) return false;
+    return end.len == bare.len or std.Io.Dir.path.isSep(bare[bare.len - name.len - 1]);
+}
+
+test "a file's structure is named by its path, whole or its last step; a container in the file never is" {
+    const Case = struct { []const u8, []const u8, bool };
+    for ([_]Case{
+        .{ "debug.Dwarf", "/zig/lib/std/debug/Dwarf.zig", true },
+        .{ "Dwarf", "/zig/lib/std/debug/Dwarf.zig", true },
+        .{ "root", "root.zig", true },
+        .{ "a.b", "src/a.b.zig", true },
+        .{ "b", "src/a.b.zig", false },
+        .{ "warf", "debug/Dwarf.zig", false },
+        .{ "std.debug.Dwarf", "debug/Dwarf.zig", false },
+        .{ "Scan.test.a block.Run", "src/Scan.zig", false },
+        .{ "mem.Iterator(u8)", "/zig/lib/std/mem.zig", false },
+        .{ "File.Permissions__enum_0", "Io/File.zig", false },
+        .{ "", "src/Scan.zig", false },
+    }) |case| try std.testing.expectEqual(case[2], namesFile(case[0], case[1]));
 }
 
 fn build(c: *Compiled) error{OutOfMemory}!void {
@@ -424,18 +487,16 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
         const i: u32 = @intCast(i_usize); // safe: entries are counted in u32
         switch (kinds[i]) {
             .structure, .@"union", .enumeration => {
-                // A file's structure names its file and no line, under a dotted path: a type
-                // function's instance (`Keyed(.x)`) and a container written in place
-                // (`initialGroups__struct_4146`, `Io.File.Permissions__enum_0`) name their file
-                // and no line too. A file is a structure, never an enum or a union. A module's
-                // root is the one the module's entry encloses under the module's name.
-                // A container a function or test declares names its file and no line as well, and
-                // its declaration may come first (airlock's `Scan.test.<name>.Run`): a file's
-                // structure is a definition, and the shortest name of its file's, as each
-                // container in a file is named under the file's.
-                if (kinds[i] == .structure and e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and !e.items(.declaration)[i] and files[i] != none and fileStructName(names[i])) {
+                // A file's structure names its file and no line, and is named by the file's path.
+                // So name their file and no line a type function's instance (`Keyed(.x)`), a
+                // container written in place (`Io.File.Permissions__enum_0`) and one a function or
+                // test declares (airlock's `Scan.test.<name>.Run`), each by another name. A file is
+                // a structure, never an enum or a union; an incremental build writes one as a
+                // declaration until something asks for its fields. A module's root is the one the
+                // module's entry encloses under the module's name.
+                if (kinds[i] == .structure and e.items(.line)[i] == 0 and e.items(.zig_parent)[i] == none and files[i] != none and namesFile(names[i], c.paths.keys()[files[i]])) {
                     const known = try c.file_structs.getOrPut(gpa, files[i]);
-                    if (!known.found_existing or names[i].len < names[known.value_ptr.*].len) known.value_ptr.* = i;
+                    if (!known.found_existing or (e.items(.declaration)[known.value_ptr.*] and !e.items(.declaration)[i])) known.value_ptr.* = i;
                     const p = parents[i];
                     if (p != none and kinds[p] == .module and std.mem.eql(u8, names[p], names[i])) _ = try c.module_roots.getOrPutValue(gpa, names[i], i);
                 }
@@ -489,7 +550,7 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
                 if (!got.found_existing) got.value_ptr.* = .empty;
                 try got.value_ptr.append(gpa, i);
             };
-            if (e.items(.zig_parent)[i] != none) if (c.dwarf.at(e.items(.abstract_origin)[i])) |o| {
+            if (e.items(.zig_parent)[i] != none) if (c.dwarf.at(c.instanceOf(i))) |o| {
                 const got = try c.realized.getOrPut(gpa, o);
                 if (!got.found_existing) got.value_ptr.* = .empty;
                 try got.value_ptr.append(gpa, i);
@@ -589,7 +650,7 @@ fn indexScopes(c: *Compiled, per_unit: *std.AutoHashMapUnmanaged(u64, u32)) erro
             }
             while (stack.items.len > 0 and highs[stack.items[stack.items.len - 1]] <= row.address) _ = stack.pop();
             if (stack.items.len == 0 or row.line == 0 or row.file == Dwarf.none) continue;
-            const file = try c.pathIn(per_unit, unit, row.file, false);
+            const file = try c.pathIn(per_unit, row.unit, row.file, false);
             if (file == none) continue;
             try owned.append(gpa, .{ .block = stack.items[stack.items.len - 1], .position = .{ .file = file, .line = row.line, .column = row.column } });
         }
@@ -701,6 +762,29 @@ test "a compiled root loads from its binary's path, as glint's --compiled and a 
     const gone = try std.Io.Dir.path.join(gpa, &.{ at, "gone" });
     defer gpa.free(gone);
     try std.testing.expectError(error.FileNotFound, load(gpa, io, gone, "/pkg"));
+}
+
+test "an incremental build's files, calls and instances are indexed as a plain one's" {
+    const gpa = std.testing.allocator;
+    const bytes = try Dwarf.incrementalForTests(gpa);
+    defer gpa.free(bytes);
+    var c = try init(gpa, try Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer c.deinit();
+    const names = c.dwarf.entries.items(.name);
+    const m = (try c.fileId("src/m.zig")).?;
+    const dep = (try c.fileId("/dep/dep.zig")).?;
+    // A file's structure is a declaration there until something asks for its fields.
+    try std.testing.expectEqualStrings("m", names[c.file_structs.get(m).?]);
+    try std.testing.expectEqualStrings("dep", names[c.file_structs.get(dep).?]);
+    try std.testing.expect(c.declaration(c.file_structs.get(m).?, "mid") != null);
+    // A call's line counts from its function's, which an instance leaves to what it is of.
+    try std.testing.expectEqualStrings("mid", names[c.inlined.get(.{ .file = m, .line = 12, .column = 7 }).?]);
+    try std.testing.expectEqualStrings("helper", names[c.inlined.get(.{ .file = m, .line = 23, .column = 9 }).?]);
+    try std.testing.expectEqualStrings("helper", names[c.inlined.get(.{ .file = m, .line = 14, .column = 11 }).?]);
+    // What an instance holds for a declaration, by its specification.
+    const held = c.declared.get(.{ .file = m, .line = 30 }).?.items;
+    try std.testing.expectEqual(1, held.len);
+    try std.testing.expectEqual(1, c.realized.get(held[0]).?.items.len);
 }
 
 test "a sample's declarations, instances, locals, members and container declarations, by file and line" {

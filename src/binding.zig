@@ -392,6 +392,18 @@ pub fn returned(gpa: std.mem.Allocator, project: *const Project, function: Decl)
     return returnedAt(gpa, project, function, 0);
 }
 
+/// The one written container the function `function` returns; null where it is no function,
+/// or returns other than one written container.
+pub fn returnedContainer(gpa: std.mem.Allocator, project: *const Project, function: Decl) error{OutOfMemory}!?Namespace {
+    if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) return null;
+    const made = returned(gpa, project, function) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidIdentifier => return null,
+    };
+    if (made.len != 1 or made[0] != .namespace) return null;
+    return made[0].namespace;
+}
+
 fn returnedAt(gpa: std.mem.Allocator, project: *const Project, function: Decl, depth: usize) Error![]const Holder {
     if (depth >= depth_limit) return gpa.dupe(Holder, &.{.{ .unknown = .cycle }});
     const source = project.at(function.file);

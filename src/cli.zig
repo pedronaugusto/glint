@@ -1,6 +1,7 @@
 //! Filesystem front end for explicit inputs. No globs, build execution or hidden cache.
 const std = @import("std");
 const Compiled = @import("Compiled.zig");
+const Lines = @import("compiled/Lines.zig");
 const Project = @import("Project.zig");
 const Rule = @import("Rule.zig");
 const Report = @import("Report.zig");
@@ -791,6 +792,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         const package_root = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
         try compiled_roots.ensureTotalCapacity(a, arguments.compiled.len);
         for (arguments.compiled) |path| compiled_roots.appendAssumeCapacity(try readCompiled(gpa, io, path, package_root, problems));
+        for (compiled_roots.items) |*root| try Lines.follow(root, &project);
     }
     const compiled = try a.alloc(*const Compiled, compiled_roots.items.len);
     for (compiled, compiled_roots.items) |*slot, *root| slot.* = root;

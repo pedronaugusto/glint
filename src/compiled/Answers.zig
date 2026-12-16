@@ -66,6 +66,7 @@ pub fn parameterOf(gpa: std.mem.Allocator, project: *const Project, of: Instance
 /// no literal). A reached call's instance is among them. The type every root and every such
 /// instance gives; null where none is, two differ, or one is not read yet.
 pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, function: binding.Decl, made: ?Instance, literals: []const ?[]const u8, errors: bool) error{OutOfMemory}!?Type {
+    if (!answerable(project, compiled)) return null;
     const source = project.at(function.file);
     const tree = &source.file.tree;
     const record = source.model.declarations[@backingInt(function.index)];
@@ -74,6 +75,7 @@ pub fn resultPicked(gpa: std.mem.Allocator, project: *const Project, compiled: [
     for (compiled) |c| {
         if (made) |instance| if (instance.compiled != c) continue;
         const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
+        if (c.unsure.contains(.{ .file = compiled_file, .line = line })) return null;
         const held = c.functions.getPtr(.{ .file = compiled_file, .line = line }) orelse continue;
         const e = c.dwarf.entries.slice();
         instances: for (held.origins.items) |instance| {
@@ -131,6 +133,7 @@ pub const Of = enum { field, result, global, result_errors };
 /// `Atomic(u32)`), each once. Null where no root is given, none answers, or two give different
 /// types.
 pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) error{OutOfMemory}!?[]const Type {
+    if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     var found: std.ArrayList(Type) = .empty;
     for (compiled) |c| {
@@ -412,7 +415,7 @@ pub const Local = union(enum) {
 /// given; where one holds its function without the name (a value fixed at compile time, which
 /// the compiler does not emit); or where it gives it a type not yet read from the compilation.
 pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, index: Model.Declaration.Id) error{OutOfMemory}!?Local {
-    if (compiled.len == 0) return null;
+    if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     const model = &source.model;
     const tree = &source.file.tree;
@@ -440,6 +443,7 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
     for (compiled) |c| {
         const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
         const place: Compiled.Place = .{ .file = compiled_file, .line = line };
+        if (c.unsure.contains(place)) return null;
         if (!c.holds(place)) continue;
         held = true;
         for (try c.localEntries(gpa, place, record.name)) |each| {
@@ -518,7 +522,7 @@ pub const Reach = enum { held, not_reached };
 /// root's entry for its container is not found: a container inside a function (each instance
 /// has its own) or one whose own declaration is emitted but whose entry is not read.
 pub fn declared(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, index: Model.Declaration.Id) error{OutOfMemory}!?Reach {
-    if (compiled.len == 0) return null;
+    if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     const model = &source.model;
     const record = model.declarations[@backingInt(index)];
@@ -535,6 +539,7 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
             continue;
         };
         if (reach == .held) return .held;
+        if (c.unsure.contains(.{ .file = compiled_file, .line = lineOf(source.file, source.file.tree.firstToken(record.node)) })) unknown = true;
     }
     if (unknown) return null;
     return .not_reached;
@@ -546,7 +551,7 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
 /// held as that function is, and a test as its block is. Null where no root is given or the
 /// place is not read: a finding there stands.
 pub fn site(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, token: Ast.TokenIndex) error{OutOfMemory}!?Reach {
-    if (compiled.len == 0) return null;
+    if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     const model = &source.model;
     const tree = &source.file.tree;
@@ -566,12 +571,14 @@ pub fn site(project: *const Project, compiled: []const *const Compiled, file: Pr
 }
 
 /// Whether a root holds the function declared on `line` of `file`.
-fn heldAt(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, line: u32) error{OutOfMemory}!Reach {
+fn heldAt(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, line: u32) error{OutOfMemory}!?Reach {
+    var unknown = false;
     for (compiled) |c| {
         const compiled_file = (try compiledFile(project, c, file)) orelse continue;
-        if (c.holds(.{ .file = compiled_file, .line = line })) return .held;
+        const place: Compiled.Place = .{ .file = compiled_file, .line = line };
+        if (c.unsure.contains(place)) unknown = true else if (c.holds(place)) return .held;
     }
-    return .not_reached;
+    return if (unknown) null else .not_reached;
 }
 
 /// The innermost declaration of a file or container (a constant, variable or function) whose
@@ -864,7 +871,7 @@ fn instanceNamed(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
             };
             if (segment.called) {
                 // A type function's instance on the way: the one container it returns.
-                at = (try returnedContainer(gpa, project, decl)) orelse {
+                at = (try binding.returnedContainer(gpa, project, decl)) orelse {
                     bound = false;
                     break;
                 };
@@ -883,22 +890,10 @@ fn instanceNamed(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
         if (!bound) continue;
         const function = binding.member(project, at, path[path.len - 1].name) orelse continue;
         if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) continue;
-        const returned = (try returnedContainer(gpa, project, function)) orelse return null;
+        const returned = (try binding.returnedContainer(gpa, project, function)) orelse return null;
         return .{ .instance = .{ .file = returned.file, .scope = returned.scope, .compiled = c, .entry = ty } };
     }
     return null;
-}
-
-/// The one written container the function `function` returns; null where it is no function,
-/// or returns other than one written container.
-fn returnedContainer(gpa: std.mem.Allocator, project: *const Project, function: binding.Decl) error{OutOfMemory}!?binding.Namespace {
-    if (project.at(function.file).model.declarations[@backingInt(function.index)].kind != .function) return null;
-    const returned = binding.returned(gpa, project, function) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidIdentifier => return null,
-    };
-    if (returned.len != 1 or returned[0] != .namespace) return null;
-    return returned[0].namespace;
 }
 
 /// A step of a compiled type's name: a name, and whether arguments follow it (a type
@@ -958,10 +953,19 @@ fn nameSegments(gpa: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]
     return segments.items;
 }
 
+/// Whether the compiled roots answer for `project`: some are given, and each states its sources'
+/// lines. Where one does not (`Compiled.current`), what the others hold is neither all there is
+/// nor all that is missing.
+fn answerable(project: *const Project, compiled: []const *const Compiled) bool {
+    for (compiled) |c| if (!c.current(project.identity)) return false;
+    return compiled.len != 0;
+}
+
 /// The project's file the compilation's file `file` is: the first input `Compiled.fileId` names
 /// so, whether the input is named relative to the package's root or absolute, read from the table
 /// `Compiled.bound` makes once for the project.
 fn projectFile(project: *const Project, c: *const Compiled, file: u32) error{OutOfMemory}!?Project.FileId {
+    if (!c.current(project.identity)) return null;
     const table = try c.bound(project.identity, project.sources);
     if (file >= table.sources.len or table.sources[file] == Compiled.none) return null;
     return project.sources[table.sources[file]].id;
@@ -970,6 +974,7 @@ fn projectFile(project: *const Project, c: *const Compiled, file: u32) error{Out
 /// The compilation's file the project's file `file` is (`Compiled.fileId` of its input's name), read
 /// from the table `Compiled.bound` makes once for the project.
 fn compiledFile(project: *const Project, c: *const Compiled, file: Project.FileId) error{OutOfMemory}!?u32 {
+    if (!c.current(project.identity)) return null;
     const table = try c.bound(project.identity, project.sources);
     const compiled_file = table.files[@backingInt(file)];
     return if (compiled_file == Compiled.none) null else compiled_file;
@@ -1028,6 +1033,35 @@ test "a container declaration no compiled root emits is not reached; one it emit
         };
     }
     try std.testing.expectEqual(@as(?Reach, null), try declared(&project, &.{}, file, @fromBackingInt(0)));
+}
+
+test "an incremental build that follows no sources, or whose place has two entries, answers nothing" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.incrementalForTests(gpa);
+    defer gpa.free(bytes);
+    var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer c.deinit();
+    // `outer` on the line the build states it at, and a function it does not hold.
+    const source = "//\n//\n//\n//\n//\n//\n//\n//\n//\nfn outer() void {}\nfn unheld() void {}\n";
+    var project = try Project.init(gpa, &.{.{ .name = "src/m.zig", .bytes = source }}, &.{}, .{});
+    defer project.deinit();
+    const file = try project.fileAt(0);
+    const roots: []const *const Compiled = &.{&c};
+    const model = &project.at(file).model;
+    const Ask = struct {
+        fn of(p: *const Project, from: []const *const Compiled, in: Project.FileId, at: *const Model, name: []const u8) !?Reach {
+            const index = at.scopes[0].names.get(name) orelse return error.TestUnexpectedResult;
+            const body = p.at(in).file.tree.lastToken(at.declarations[@backingInt(index)].node);
+            return site(p, from, in, body);
+        }
+    };
+    try std.testing.expectEqual(null, try Ask.of(&project, roots, file, model, "outer"));
+    try std.testing.expectEqual(null, try Ask.of(&project, roots, file, model, "unheld"));
+    c.followed = project.identity;
+    try std.testing.expectEqual(.held, try Ask.of(&project, roots, file, model, "outer"));
+    try std.testing.expectEqual(.not_reached, try Ask.of(&project, roots, file, model, "unheld"));
+    try c.unsure.put(gpa, .{ .file = (try c.fileId("src/m.zig")).?, .line = 10 }, {});
+    try std.testing.expectEqual(null, try Ask.of(&project, roots, file, model, "outer"));
 }
 
 test "a type question resolves no file name: a project's names are resolved once, one per source, however many questions and files" {
