@@ -4,7 +4,7 @@
 //! array of values would hold in one, each element a pointer to chase; a map that owns a copy of
 //! each key (`while (it.next()) |entry| gpa.free(entry.key_ptr.*)`, or `|key| gpa.free(key.*)`
 //! from a `keyIterator`) is a copy per key that an interned table, keyed by id, makes once. Both
-//! are layouts aegis has an answer for (`handle.SlotPool`, `handle.RunPool`, `handle.DenseSlotMap`),
+//! are layouts aegis has an answer for (`handle.SlotPool`, `handle.DenseSlotMap`),
 //! which is a design decision: the rule reports, it does not gate, and it binds only in a file that can
 //! import aegis, which has the answer. Purely syntactic: the loop's
 //! own capture freed, or destroyed, by a call in its body.
@@ -23,7 +23,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         if (tree.fullFor(node)) |loop| {
             const capture = captured(tree, loop.payload_token) orelse continue;
-            if (freesEach(tree, loop.ast.then_expr, capture, .array)) try c.at(rule, tree.nodeMainToken(node), "each element freed on its own: an array of owned pointers or slices; one pool (aegis handle.SlotPool, handle.RunPool) or an array of values holds them in one allocation");
+            if (freesEach(tree, loop.ast.then_expr, capture, .array)) try c.at(rule, tree.nodeMainToken(node), "each element freed on its own: an array of owned pointers or slices; one pool (aegis handle.SlotPool) or an array of values holds them in one allocation");
         } else if (tree.fullWhile(node)) |loop| {
             const capture = captured(tree, loop.payload_token orelse continue) orelse continue;
             const keys = keyIterated(tree, loop.ast.cond_expr);
