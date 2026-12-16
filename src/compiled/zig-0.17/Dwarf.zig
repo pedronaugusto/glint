@@ -1153,7 +1153,7 @@ const Inlining = struct {
         const own = inlining.own orelse return null;
         const open = &inlining.open;
         if (open.items.len == 1 and open.items[0].high < registers.address) open.clearRetainingCapacity();
-        const decl = if (open.getLastOrNull()) |last| inlined: {
+        const decl = if (open.last()) |last| inlined: {
             if (last.high < registers.address) return null;
             if (open.items.len == 1 and last.high == registers.address) return null;
             break :inlined last.decl orelse return null;
@@ -1172,7 +1172,7 @@ const Inlining = struct {
         const open = &inlining.open;
         if (try inlining.enter(gpa, offset)) return true;
         if (open.pop() == null) return false;
-        if (open.getLastOrNull()) |outer| return outer.origin == offset;
+        if (open.last()) |outer| return outer.origin == offset;
         // Out of the outermost call, unnamed, and into the next.
         return inlining.enter(gpa, offset);
     }
@@ -1190,7 +1190,7 @@ const Inlining = struct {
         var in = blocks.items(.parent)[block];
         while (in != none and kinds[in] == .lexical) in = blocks.items(.parent)[in];
         if (in == none) return false;
-        if (inlining.open.getLastOrNull()) |last| {
+        if (inlining.open.last()) |last| {
             if (in != last.block) return false;
         } else if (kinds[in] != .function) return false;
         try inlining.open.append(gpa, .{ .block = @intCast(block), .origin = origin, .high = blocks.items(.high)[block], .decl = d.declared(origin) }); // safe: blocks are counted in u32
