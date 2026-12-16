@@ -18,15 +18,15 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         }
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         const lhs, const rhs = tree.nodeData(node).node_and_node;
-        if (!try isNan(c, tree, lhs) and !try isNan(c, tree, rhs)) continue;
+        if (!try isNan(c, rule, tree, lhs) and !try isNan(c, rule, tree, rhs)) continue;
         try c.at(rule, tree.nodeMainToken(node), if (tag == .bang_equal) "a comparison with NaN: `!=` is always true; use std.math.isNan" else "a comparison with NaN: it is always false; use std.math.isNan");
     }
 }
 
-fn isNan(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
+fn isNan(c: *Context, rule: Rule, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
     const at = Written.ungrouped(tree, node);
     if (!syntax.written(tree, at)) return false;
-    return try Governed.stdCall(c, at, "math.nan") == .yes;
+    return Governed.callsStd(c, rule, at, "math.nan");
 }
 
 const breadth = @import("breadth_test.zig");

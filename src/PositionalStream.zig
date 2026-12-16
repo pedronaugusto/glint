@@ -26,12 +26,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     for (try c.callsIn(c.file)) |call| {
         const token = tree.nodeMainToken(call.node);
-        switch (try Governed.mayCallStd(c, call.node, "Io.File.writer")) {
-            .no => continue,
-            .yes => {},
-            // Hygiene: what glint does not know is no report.
-            .unknown => continue,
-        }
+        if (!try Governed.mayBeStd(c, rule, call.node, "Io.File.writer")) continue;
         const args = switch (call.args) {
             .known => |args| args,
             // Hygiene: what glint does not know is no report.
@@ -42,8 +37,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const stream = try streamOf(c, c.file, args[0], 0);
         switch (stream) {
             .none => continue,
-            // Hygiene: what glint does not know is no report.
-            .unknown => continue,
+            .unknown => |why| {
+                try c.undecidedAt(rule, token, why);
+                continue;
+            },
             .stdout, .stderr => {},
         }
         try c.at(rule, token, if (stream == .stdout)

@@ -29,7 +29,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             .less_or_equal => .{ rhs, false },
             else => continue,
         } else continue;
-        if (!try unsigned(c, tree, value)) continue;
+        if (!try unsigned(c, rule, tree, tree.nodeMainToken(node), value)) continue;
         try c.at(rule, tree.nodeMainToken(node), if (never) "an unsigned value compared below 0: this is never true" else "an unsigned value compared at or above 0: this is always true");
     }
 }
@@ -41,8 +41,9 @@ fn zero(c: *Context, node: Ast.Node.Index) Context.Error!bool {
 }
 
 /// Whether `node` is unsigned: by the compilation's type of it, an unsigned integer in every
-/// build; where it gives none, a name declared `uN` / `usize` / an unsigned C integer.
-fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
+/// build; where it gives none, a name declared `uN` / `usize` / an unsigned C integer. Where
+/// neither says, the comparison at `site` is undecided.
+fn unsigned(c: *Context, rule: Rule, tree: *const Ast, site: Ast.TokenIndex, node: Ast.Node.Index) Context.Error!bool {
     const at = Written.ungrouped(tree, node);
     const value = try c.resolveIn(c.file, at);
     if (value != .unknown) {
@@ -53,9 +54,12 @@ fn unsigned(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!b
         });
         return each.all() == true;
     }
-    if (tree.nodeTag(at) == .field_access) return false;
-    const written = Written.typeOf(tree, &c.project.at(c.file).model, at) orelse return false;
-    return switch (Written.primitive(tree, written) orelse return false) {
+    const written = if (tree.nodeTag(at) == .field_access) null else Written.typeOf(tree, &c.project.at(c.file).model, at);
+    if (written == null) {
+        try c.undecidedAt(rule, site, value.unknown);
+        return false;
+    }
+    return switch (Written.primitive(tree, written.?) orelse return false) {
         .sized => |sized| !sized.signed,
         .integer => |integer| !integer.signed,
         .float, .boolean => false,

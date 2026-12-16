@@ -1795,6 +1795,9 @@ pub const calls = struct {
         callee_expr: Ast.Node.Index,
         receiver: Receiver = .none,
         args: Args,
+        /// The arguments as the call writes them, a bound receiver none of them: known whatever
+        /// the callee is. Null for an `@call` whose tuple is no literal.
+        written: ?[]const Ast.Node.Index,
         /// `@call`'s modifier.
         modifier: ?Ast.Node.Index = null,
         callee: Callee,
@@ -1809,12 +1812,13 @@ pub const calls = struct {
         if (tree.fullCall(&call_buffer, node)) |call| {
             const fn_expr = call.ast.fn_expr;
             const found = try bind(typed, file, fn_expr);
+            const written = try typed.gpa.dupe(Ast.Node.Index, call.ast.params);
             const args: Args = switch (found.receiver) {
-                .none => .{ .known = try typed.gpa.dupe(Ast.Node.Index, call.ast.params) },
+                .none => .{ .known = written },
                 .bound => |holder| .{ .known = try std.mem.concat(typed.gpa, Ast.Node.Index, &.{ &.{holder}, call.ast.params }) },
                 .unknown => |why| .{ .unknown = why },
             };
-            return .{ .file = file, .node = node, .callee_expr = fn_expr, .receiver = found.receiver, .args = args, .callee = found.callee };
+            return .{ .file = file, .node = node, .callee_expr = fn_expr, .receiver = found.receiver, .args = args, .written = written, .callee = found.callee };
         }
         if (!syntax.isBuiltin(tree, node, "@call")) return null;
         var buffer: [2]Ast.Node.Index = undefined;
@@ -1823,7 +1827,8 @@ pub const calls = struct {
         // `@call` binds no receiver: a method is named through its type, the value in the tuple.
         const found = try bind(typed, file, operands[1]);
         const callee: Callee = if (found.receiver == .none) found.callee else .{ .any = .unsupported };
-        return .{ .file = file, .node = node, .callee_expr = operands[1], .args = try tupleArgs(typed, tree, operands[2]), .modifier = operands[0], .callee = callee };
+        const args = try tupleArgs(typed, tree, operands[2]);
+        return .{ .file = file, .node = node, .callee_expr = operands[1], .args = args, .written = if (args == .known) args.known else null, .modifier = operands[0], .callee = callee };
     }
 
     /// What a tuple handed as a call's arguments passes: a literal's elements, in order.

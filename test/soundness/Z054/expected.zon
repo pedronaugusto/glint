@@ -1,0 +1,6 @@
+.{
+    // The rule reads a module's options literal, and the call that fixes its target; other rows
+    // carry no case of it.
+    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .memory, .branch },
+}

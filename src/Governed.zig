@@ -148,7 +148,7 @@ pub const Unread = struct { node: Ast.Node.Index, why: binding.Unknown };
 /// Every reference in the checked file that reaches a governed declaration, into `out`; a
 /// reference spelling a governed name that does not resolve (a member access, a decl literal, a
 /// literal's field, a builtin's field name) into `unread`, with why, for the caller to judge:
-/// under a ban no pass (`Context.unknownAt`), under hygiene nothing.
+/// under a ban no pass (`Context.unknownAt`), under hygiene undecided (`Context.undecidedAt`).
 pub fn sitesLeaving(self: *Context, governed: []const Governed, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
     if (governed.len == 0) return;
     // What each target is also called, by an alias whose own site this run does not report.
@@ -1114,6 +1114,24 @@ pub fn mayCallStd(c: *Context, node: Ast.Node.Index, path: []const u8) Context.E
         .every, .some => .yes,
         .unknown => |why| .{ .unknown = why },
     };
+}
+
+/// `stdCall` for a hygiene rule whose site the call at `node` is: no where it is unknown, the site
+/// left undecided (`Context.undecidedAt`).
+pub fn callsStd(c: *Context, rule: Rule, node: Ast.Node.Index, path: []const u8) Context.Error!bool {
+    return decided(c, rule, node, try stdCall(c, node, path));
+}
+/// `mayCallStd`, as `callsStd` reads `stdCall`.
+pub fn mayBeStd(c: *Context, rule: Rule, node: Ast.Node.Index, path: []const u8) Context.Error!bool {
+    return decided(c, rule, node, try mayCallStd(c, node, path));
+}
+fn decided(c: *Context, rule: Rule, node: Ast.Node.Index, is: Is) Context.Error!bool {
+    switch (is) {
+        .yes => return true,
+        .no => {},
+        .unknown => |why| try c.undecidedAt(rule, c.project.at(c.file).file.tree.nodeMainToken(node), why),
+    }
+    return false;
 }
 
 /// Why a callee that does not resolve may still be a declaration of std where the run holds no

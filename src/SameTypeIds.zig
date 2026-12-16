@@ -54,7 +54,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             try names.append(c.allocator, decl.token);
             try kinds.append(c.allocator, kind);
         }
-        const pair = meet(names.items, kinds.items) orelse continue;
+        const pair = meet(names.items, kinds.items) orelse {
+            try undecided(c, rule, names.items, kinds.items);
+            continue;
+        };
         try c.at(rule, pair.second, try c.allocator.print("fields '{s}' and '{s}' are both {s} that identify: one may be stored for the other; a distinct type for each (an enum, or a package's id type) keeps them apart", .{ tree.tokenSlice(pair.first), tree.tokenSlice(pair.second), pair.kind }));
     }
 }
@@ -84,7 +87,7 @@ fn signature(c: *Context, rule: Rule, tree: *const Ast, proto: Ast.full.FnProto,
         try names.append(c.allocator, name);
         try kinds.append(c.allocator, kind);
     }
-    const pair = meet(names.items, kinds.items) orelse return;
+    const pair = meet(names.items, kinds.items) orelse return undecided(c, rule, names.items, kinds.items);
     try c.at(rule, at, try c.allocator.print("'{s}' and '{s}' are both {s} that identify: one may be passed for the other; a distinct type for each (an enum, or a package's id type) keeps them apart", .{ tree.tokenSlice(pair.first), tree.tokenSlice(pair.second), pair.kind }));
 }
 
@@ -96,6 +99,8 @@ const Kind = struct {
     integers: []const []const u8 = &.{},
     all: bool = false,
     unknown: bool = false,
+    /// Why the type does not resolve, where it does not.
+    why: ?binding.Unknown = null,
 };
 
 /// The parameter of this file `name` declares.
@@ -135,7 +140,7 @@ fn kindOfValue(c: *Context, spelled: []const u8, resolved: Typed.Value) Context.
     var value = resolved;
     while (value == .optional) value = value.optional.*;
     switch (value) {
-        .unknown => return .{ .spelled = spelled, .unknown = true },
+        .unknown => |why| return .{ .spelled = spelled, .unknown = true, .why = why },
         // `@Int` of a width computed as the program compiles: an integer, which one unread.
         .primitive => |name| return if (std.mem.eql(u8, name, "@Int")) .{ .spelled = spelled, .all = true, .unknown = true } else .{ .spelled = spelled, .integers = try c.allocator.dupe([]const u8, &.{integer(value) orelse return null}), .all = true },
         .alternatives => |each| {
@@ -158,6 +163,13 @@ fn meet(names: []const Ast.TokenIndex, kinds: []const Kind) ?struct { first: Ast
         if (oneInteger(earlier, kind)) return .{ .first = names[j], .second = names[i], .kind = if (kind.integers.len == 1) kind.integers[0] else if (earlier.integers.len == 1) earlier.integers[0] else kind.spelled };
     };
     return null;
+}
+
+/// Two or more identifying names no two of which are known to be one integer, where a type of
+/// theirs does not resolve: undecided at the first such name.
+fn undecided(c: *Context, rule: Rule, names: []const Ast.TokenIndex, kinds: []const Kind) Context.Error!void {
+    if (names.len < 2) return;
+    for (names, kinds) |name, kind| if (kind.why) |why| return c.undecidedAt(rule, name, why);
 }
 
 /// Whether two types are one integer in some build, certainly: spelled alike and an integer

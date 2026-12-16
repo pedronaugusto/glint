@@ -579,22 +579,22 @@ test "a suppression over a site its ban counts is met; where the compiled run de
 }
 const undecided_tests = struct {
     const id: rules.Rule = @fromBackingInt(1003); // safe: a test's own extension identity.
-    /// Each `n` read, as hygiene: a finding where the compilation types it no number, silent
-    /// where its type is unknown, a site it cannot decide.
+    /// Each `n` read, as hygiene: a finding where the compilation types it no number, and a site
+    /// it cannot decide where its type is unknown.
     fn check(c: *Context) Context.Error!void {
         const tree = &c.project.at(c.file).file.tree;
         for (0..tree.nodes.len) |i| {
             const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i)); // safe: a test's few nodes
             if (tree.nodeTag(node) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "n")) continue;
             switch (try c.resolveIn(c.file, node)) {
-                .unknown => try c.undecidedAt(id, tree.nodeMainToken(node)),
+                .unknown => |why| try c.undecidedAt(id, tree.nodeMainToken(node), why),
                 .primitive => {},
                 else => try c.at(id, tree.nodeMainToken(node), "n is no number"),
             }
         }
     }
 };
-test "a suppression over a site its hygiene rule cannot decide is met, with no finding and no count; where the compiled run decides the site clean, it is stale" {
+test "a suppression over a site its hygiene rule cannot decide is met, with no finding and the site counted not reached; where the compiled run decides the site clean, it is stale" {
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
     defer gpa.free(bytes);
@@ -606,14 +606,14 @@ test "a suppression over a site its hygiene rule cannot decide is met, with no f
     defer project.deinit();
     const project_rules = [_]Context.Rule{.{ .definition = .{ .id = undecided_tests.id, .name = "WIDTH", .group = .zig_style, .purpose = "hygiene that needs the site's type", .version = 1 }, .check = undecided_tests.check }};
     const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = undecided_tests.id, .level = .gate }}, .strict_suppressions = true };
-    // Without roots the rule cannot decide the site: silent and uncounted, and the suppression
-    // met a site of its rule, and stands.
+    // Without roots the rule cannot decide the site: no finding, counted not reached, and the
+    // suppression met a site of its rule, and stands.
     var plain = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules });
     defer plain.deinit();
     try std.testing.expect(plain.complete);
     try std.testing.expectEqual(@as(usize, 0), plain.stale_suppressions);
     try std.testing.expectEqual(@as(usize, 0), plain.diagnostics.len);
-    try std.testing.expectEqual(@as(usize, 0), plain.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
     try std.testing.expectEqual(@as(usize, 0), plain.outside.len);
     // The compiled run decides it: a number, clean, and the suppression suppresses nothing.
     var decided = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &.{&compiled} });

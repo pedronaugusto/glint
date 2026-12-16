@@ -745,13 +745,9 @@ fn contextRules(self: *Context) RunError!void {
     if (!self.config.has(.Z016)) return;
     const tree = &self.project.at(self.file).file.tree;
     for (try self.callsIn(self.file)) |call| {
-        const args = switch (call.args) {
-            .known => |args| args,
-            .unknown => continue,
-        };
-        const written = if (call.receiver == .bound) args[@min(args.len, 1)..] else args;
+        const written = call.written orelse continue;
         if (written.len == 0 or Model.conditionOf(tree, written[0]) != .both) continue;
-        if (try Governed.mayCallStd(self, call.node, "debug.assert") == .yes) try self.at(.Z016, tree.nodeMainToken(call.node), "the assertion's argument is written `a and b`: consider separate assertions only when evaluation and short circuit effects are preserved");
+        if (try Governed.mayBeStd(self, .Z016, call.node, "debug.assert")) try self.at(.Z016, tree.nodeMainToken(call.node), "the assertion's argument is written `a and b`: consider separate assertions only when evaluation and short circuit effects are preserved");
     }
 }
 

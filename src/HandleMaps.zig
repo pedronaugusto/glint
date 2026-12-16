@@ -52,13 +52,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         .none, .unknown => {},
     };
     for (try c.callsIn(c.file)) |call| {
-        if (!try isMap(c, call.node)) continue;
-        const args = switch (call.args) {
-            .known => |args| args,
-            .unknown => continue,
-        };
+        if (!try isMap(c, rule, call.node)) continue;
+        const args = call.written orelse continue;
         if (args.len == 0) continue;
-        if (try isSlotKey(c, args[0], keys.items)) {
+        if (try isSlotKey(c, rule, args[0], keys.items)) {
             try c.at(rule, tree.nodeMainToken(call.node), "a map keyed by another container's keys: each key carries its slot, so aegis handle.SecondaryMap holds the value there and finds it by the whole key, with no hashing");
             continue;
         }
@@ -67,19 +64,20 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 }
 
 /// Whether the call at `node` makes one of std's hash map types.
-fn isMap(c: *Context, node: Ast.Node.Index) Context.Error!bool {
-    for (maps) |path| switch (try Governed.stdCall(c, node, path)) {
-        .yes => return true,
-        .no, .unknown => {},
-    };
+fn isMap(c: *Context, rule: Rule, node: Ast.Node.Index) Context.Error!bool {
+    for (maps) |path| if (try Governed.callsStd(c, rule, node, path)) return true;
     return false;
 }
 
 /// Whether the type at `node` is, through its aliases, one of aegis's slot keys.
-fn isSlotKey(c: *Context, node: Ast.Node.Index, keys: []const binding.Decl) Context.Error!bool {
+fn isSlotKey(c: *Context, rule: Rule, node: Ast.Node.Index, keys: []const binding.Decl) Context.Error!bool {
     const named = switch (try c.definition(c.file, node)) {
         .decl => |decl| decl,
-        .none, .unknown => return false,
+        .none => return false,
+        .unknown => |why| {
+            try c.undecidedAt(rule, c.project.at(c.file).file.tree.nodeMainToken(node), why);
+            return false;
+        },
     };
     const origin = switch (try c.origin(named)) {
         .decl => |decl| decl,
@@ -109,7 +107,11 @@ fn issuedKeys(c: *Context, rule: Rule, made: Ast.Node.Index) Context.Error!void 
         if (call.ast.params.len < from_last) continue;
         const held = switch (try c.definition(c.file, receiver)) {
             .decl => |decl| decl,
-            .none, .unknown => continue,
+            .none => continue,
+            .unknown => |why| {
+                try c.undecidedAt(rule, tree.nodeMainToken(node), why);
+                continue;
+            },
         };
         for (holders) |holder| if (std.meta.eql(holder, held)) {
             if (try issued(c, node, call.ast.params[call.ast.params.len - from_last])) try c.at(rule, tree.nodeMainToken(node), "a map keyed by ids its owner issues: aegis handle.DenseSlotMap issues the key itself and keeps the values dense, with no hashing");

@@ -19,17 +19,13 @@ const Written = @import("Written.zig");
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     for (try c.callsIn(c.file)) |call| {
-        const args = switch (call.args) {
-            .known => |args| args,
-            .unknown => continue,
-        };
-        const written = if (call.receiver == .bound) args[@min(args.len, 1)..] else args;
+        const written = call.written orelse continue;
         if (written.len != 1) continue;
         const operator = tree.nodeTag(Written.ungrouped(tree, written[0]));
         if (operator != .equal_equal) continue;
         const lhs, const rhs = tree.nodeData(Written.ungrouped(tree, written[0])).node_and_node;
         if (!literal(tree, lhs) and !literal(tree, rhs)) continue;
-        if (try Governed.stdCall(c, call.node, "testing.expect") != .yes) continue;
+        if (!try Governed.callsStd(c, rule, call.node, "testing.expect")) continue;
         const message = "std.testing.expect of `a == b`: expectEqual(expected, actual) says the same and prints both values when it fails";
         var edits: std.ArrayList(Report.Edit) = .empty;
         if (try rewrite(c, tree, call.callee_expr, Written.ungrouped(tree, written[0]), &edits))

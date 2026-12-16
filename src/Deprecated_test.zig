@@ -22,6 +22,26 @@ fn migrated(a: std.mem.Allocator, program: Program) !struct { findings: usize, f
     return .{ .findings = report.diagnostics.len, .fixed = if (changed.len == 0) program.root else try a.dupe(u8, changed[0].bytes) };
 }
 
+test "Z011 counts a deprecated method called through a value as not reached in a run without compiled roots, and a name no declaration deprecates not at all" {
+    const dep = "pub const L = struct { x: u8,\n /// Deprecated: use last.\n pub const getLastOrNull = last;\n pub fn last(self: L) u8 { return self.x; } };";
+    for ([_]struct { []const u8, usize }{ .{ "getLastOrNull", 2 }, .{ "last", 0 } }) |case| {
+        const root = try std.testing.allocator.print("const d = @import(\"dep\");\npub fn run(l: d.L, p: *const d.L) u8 {{ return l.{s}() + p.{s}(); }}", .{ case[0], case[0] });
+        defer std.testing.allocator.free(root);
+        var project = try glint.Project.init(std.testing.allocator, &.{ .{ .name = "root", .bytes = root }, .{ .name = "dep", .selected = false, .bytes = dep } }, &.{.{ .from = 0, .spelling = "dep", .target = 1 }}, .{});
+        defer project.deinit();
+        var config = glint.Config.none();
+        config.set(.Z011, true);
+        var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+        defer report.deinit();
+        try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
+        var sites: usize = 0;
+        for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "Z011")) {
+            sites += rule.sites;
+        };
+        try std.testing.expectEqual(case[1], sites);
+    }
+}
+
 // A method read through a value is typed by the compiler: the soundness suite's cases
 // (call/mx-z11-method_alias).
 test "Z011 reports each reference to a deprecated declaration by meaning: a method on its container, a namespace on a path, a value, a type and a call, each once" {

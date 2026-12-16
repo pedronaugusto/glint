@@ -8,8 +8,9 @@
 //! through the checked file's aliases and the holder's type (`list.getLastOrNull()`,
 //! `std.fs.path.join`); a call the names do not show (a method through a value, `@call`, a callee
 //! `@field` names, a choice of callees) counts by its callee. A literal's field (`.{ .old = x }`,
-//! `.old`) resolves by the type it is written as or its place gives it. A reference that does not resolve is
-//! silent: a miss is allowed, a wrong report is not.
+//! `.old`) resolves by the type it is written as or its place gives it. A reference by a
+//! deprecated name that does not resolve is undecided (`Context.undecidedAt`), never a finding: in
+//! code no compiled root holds, it is counted not reached.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const binding = @import("binding.zig");
@@ -60,7 +61,11 @@ pub fn check(c: *Context) Context.Error!void {
         if (!names.contains(name)) continue;
         const decl = switch (try c.definition(c.file, node)) {
             .decl => |decl| decl,
-            .none, .unknown => continue,
+            .none => continue,
+            .unknown => |why| {
+                try c.undecidedAt(.Z011, token, why);
+                continue;
+            },
         };
         if (!try followable(c, decl)) continue;
         try reported.put(c.allocator, token, {});
@@ -113,7 +118,7 @@ fn literalField(c: *Context, names: *const std.StringHashMapUnmanaged(void), rep
     if (!names.contains(name) or reported.contains(token)) return;
     const decls = switch (try c.literalDeclarations(c.file, literal, name)) {
         .decls => |decls| decls,
-        .unknown => return,
+        .unknown => |why| return c.undecidedAt(.Z011, token, why),
     };
     if (decls.len == 0) return;
     for (decls) |decl| if (!try followable(c, decl)) return;

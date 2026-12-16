@@ -51,15 +51,26 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const call = tree.fullCall(&buffer, node) orelse continue;
         if (call.ast.params.len == 0) continue;
         // Cheap first: a literal that opens write-only, then whether the callee is std's.
-        const opened = (try writeOnly(c, call.ast.params[call.ast.params.len - 1])) orelse continue;
+        const opened = switch (try writeOnly(c, call.ast.params[call.ast.params.len - 1])) {
+            .no => continue,
+            .opened => |opened| opened,
+            // Which options these are is the callee's to say: undecided where it may be an opener.
+            .unknown => |why| {
+                for (openers) |opener| if (try Governed.callsStd(c, rule, node, opener[0])) {
+                    try c.undecidedAt(rule, tree.nodeMainToken(node), why);
+                    break;
+                };
+                continue;
+            },
+        };
         const kind = for (openers) |opener| {
-            if (opened.kind != opener[1]) continue;
-            if (try Governed.stdCall(c, node, opener[0]) == .yes) break opener[1];
+            if (opened != opener[1]) continue;
+            if (try Governed.callsStd(c, rule, node, opener[0])) break opener[1];
         } else continue;
         const local = LocalHandle.of(tree, model, node) orelse continue;
         for (model.references) |reference| {
             if (reference.declaration != local) continue;
-            const method = (try readThrough(c, model, reference.node)) orelse continue;
+            const method = (try readThrough(c, rule, model, reference.node)) orelse continue;
             const name = model.declarations[@backingInt(local)].name;
             const how, const fix = switch (kind) {
                 .created => .{ "created without `.read = true`", "create it with `.read = true`" },
@@ -74,14 +85,14 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-/// The options literal's verdict: write-only (and how), or null where it opens for reading or is
-/// not read. Each field is the options type's declaration it names, std's or not.
-fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!?struct { kind: Opened } {
+/// The options literal's verdict: write-only (and how), no where it opens for reading or is none
+/// of these, or unknown where a field does not resolve. Each field is the options type's declaration it names, std's or not.
+fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!union(enum) { no, opened: Opened, unknown: binding.Unknown } {
     const tree = &c.project.at(c.file).file.tree;
     var buffer: [2]Ast.Node.Index = undefined;
     const literal_node = Written.ungrouped(tree, options);
-    const literal = tree.fullStructInit(&buffer, literal_node) orelse return null;
-    if (literal.ast.type_expr != .none) return null;
+    const literal = tree.fullStructInit(&buffer, literal_node) orelse return .no;
+    if (literal.ast.type_expr != .none) return .no;
     var read: ?bool = false;
     // Whether `.mode` is set, and to write-only (null where not fixed at compile time).
     var mode: ?bool = false;
@@ -89,7 +100,7 @@ fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!?struct { kind:
     for (literal.ast.fields) |field| {
         const decls = switch (try c.literalDeclarations(c.file, literal_node, tree.tokenSlice(tree.firstToken(field) - 2))) {
             .decls => |decls| decls,
-            .unknown => return null,
+            .unknown => |why| return .{ .unknown = why },
         };
         if (try isAny(c, decls, create_read)) {
             const value = try c.comptimeValue(c.file, field);
@@ -100,8 +111,8 @@ fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!?struct { kind:
         }
     }
     // `.mode` belongs to openFile's options, `.read` to createFile's: the literal says which.
-    if (has_mode) return if (mode == true) .{ .kind = .opened } else null;
-    return if (read == false) .{ .kind = .created } else null;
+    if (has_mode) return if (mode == true) .{ .opened = .opened } else .no;
+    return if (read == false) .{ .opened = .created } else .no;
 }
 
 /// Whether the `mode` a field sets is std's `write_only`, fixed at compile time; null where it is
@@ -121,7 +132,7 @@ fn isAny(c: *Context, decls: []const binding.Decl, path: []const u8) Context.Err
 /// The method needing read access a reference of the handle calls (`f.stat(io)`), by what the
 /// call resolves to: whether it is `stat`, and the token its name is written at; null for any
 /// other use.
-fn readThrough(c: *Context, model: *const Model, reference: Ast.Node.Index) Context.Error!?struct { stat: bool, token: Ast.TokenIndex } {
+fn readThrough(c: *Context, rule: Rule, model: *const Model, reference: Ast.Node.Index) Context.Error!?struct { stat: bool, token: Ast.TokenIndex } {
     const tree = &c.project.at(c.file).file.tree;
     const access = model.parentOf(reference) orelse return null;
     if (tree.nodeTag(access) != .field_access) return null;
@@ -132,7 +143,7 @@ fn readThrough(c: *Context, model: *const Model, reference: Ast.Node.Index) Cont
     const call = tree.fullCall(&buffer, call_node) orelse return null;
     if (call.ast.fn_expr != access) return null;
     for (reads, 0..) |path, index| {
-        if (try Governed.stdCall(c, call_node, path) == .yes) return .{ .stat = index == 0, .token = name_token };
+        if (try Governed.callsStd(c, rule, call_node, path)) return .{ .stat = index == 0, .token = name_token };
     }
     return null;
 }

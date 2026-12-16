@@ -102,7 +102,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
         switch (try answerArgument(c, entry, site.node)) {
             .yes => continue,
             .unknown => |why| {
-                if (declared.kind == .ban) try c.unknownAt(definition.id, site.token, why);
+                if (declared.kind == .ban) try c.unknownAt(definition.id, site.token, why) else try c.undecidedAt(definition.id, site.token, why);
                 continue;
             },
             .no => {},
@@ -121,11 +121,11 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     }
     for (found.items) |each| try c.atDefinitionFixed(definition.id, each.site.token, try message(c, each.entry), each.site.decl, each.fix);
     // Under a ban, a reference spelling a target's name that does not resolve is no pass
-    // (`Context.unknownAt`). A hygiene rule reports only what it resolves.
-    if (declared.kind == .ban) for (unread.items) |missed| {
-        const tree = &c.project.at(c.file).file.tree;
-        try c.unknownAt(definition.id, tree.firstToken(missed.node), missed.why);
-    };
+    // (`Context.unknownAt`), and under hygiene undecided.
+    for (unread.items) |missed| {
+        const token = c.project.at(c.file).file.tree.firstToken(missed.node);
+        if (declared.kind == .ban) try c.unknownAt(definition.id, token, missed.why) else try c.undecidedAt(definition.id, token, missed.why);
+    }
     try builtinSites(c, definition, all, builtins.items);
     try heldSites(c, definition, declared.kind == .ban, all, held.items);
     try borrowerReleases(c, definition, all, held.items);
@@ -390,7 +390,7 @@ fn heldSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const E
                 if (held == .no or c.inTest(token) or !try applies(c, entry, node)) continue;
                 // Under a ban, a field whose type is unknown is no pass (`Context.unknownAt`).
                 if (held == .unknown) {
-                    if (ban) try c.unknownAt(definition.id, token, held.unknown);
+                    if (ban) try c.unknownAt(definition.id, token, held.unknown) else try c.undecidedAt(definition.id, token, held.unknown);
                     continue;
                 }
                 try c.at(definition.id, token, try message(c, entry));
@@ -443,7 +443,7 @@ fn builtSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const 
             const members = if (decl) |record| try c.builtHolds(c.file, record.scope, record.name, want, answers) else null;
             // A type no compiled root emits as a declaration's is the compilation's to decide.
             const held = members orelse {
-                if (ban) try c.unknownAt(definition.id, builtin_token, .comptime_dependent);
+                if (ban) try c.unknownAt(definition.id, builtin_token, .comptime_dependent) else try c.undecidedAt(definition.id, builtin_token, .comptime_dependent);
                 continue;
             };
             for (held, 0..) |is, member| {
@@ -454,7 +454,7 @@ fn builtSites(c: *Context, definition: Rule.Definition, ban: bool, all: []const 
                     .none => builtin_token,
                 };
                 if (is == .unknown) {
-                    if (ban) try c.unknownAt(definition.id, token, is.unknown);
+                    if (ban) try c.unknownAt(definition.id, token, is.unknown) else try c.undecidedAt(definition.id, token, is.unknown);
                     continue;
                 }
                 try c.at(definition.id, token, try message(c, entry));
@@ -723,7 +723,7 @@ fn declName(project: *const Project, decl: binding.Decl) []const u8 {
 }
 
 /// P005, glint's own replaced declaration: a reference outside test code that resolves to std's
-/// `debug.print`, a hygiene rule, so one that does not resolve is silent. The program's output
+/// `debug.print`, a hygiene rule, so one that does not resolve is undecided. The program's output
 /// or logging is the answer; a project names the file that is its output in a seam.
 pub fn debugPrints(c: *Context) Context.Error!void {
     if (!c.config.has(.P005)) return;
@@ -732,6 +732,7 @@ pub fn debugPrints(c: *Context) Context.Error!void {
     var unread: std.ArrayList(Governed.Unread) = .empty;
     try Governed.sitesLeaving(c, found, &sites, &unread);
     for (sites.items) |site| try c.atDefinition(.P005, site.token, "production debug print; use the program's output or logging", site.decl);
+    for (unread.items) |missed| try c.undecidedAt(.P005, c.project.at(c.file).file.tree.firstToken(missed.node), missed.why);
 }
 
 /// Each declaration a package names in place of std's `debug.assert`: every `.with` of an entry,

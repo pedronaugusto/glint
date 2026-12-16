@@ -46,16 +46,16 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // Cheap first: a literal, then whether the callee is std's, then what its fields are.
         const options = Written.ungrouped(tree, call.ast.params[call.ast.params.len - 1]);
         if (!isLiteral(tree, options)) continue;
-        const nested = try Governed.stdCall(c, made.node, path_opener) == .yes;
+        const nested = try Governed.callsStd(c, rule, made.node, path_opener);
         if (!nested and !for (openers) |opener| {
-            if (try Governed.stdCall(c, made.node, opener) == .yes) break true;
+            if (try Governed.callsStd(c, rule, made.node, opener)) break true;
         } else false) continue;
-        if (!try opensUniterable(c, options, nested)) continue;
+        if (!try opensUniterable(c, rule, options, nested)) continue;
         const local = LocalHandle.of(tree, model, made.node) orelse continue;
         const name = model.declarations[@backingInt(local)].name;
         const fix = if (nested) "`.open_options = .{ .iterate = true }`" else "`.iterate = true`";
         for (calls) |used| {
-            const at, const how = (try usedBy(c, used, local)) orelse continue;
+            const at, const how = (try usedBy(c, rule, used, local)) orelse continue;
             try c.at(rule, at, try c.allocator.print("`{s}` was opened without {s}, and {s}: its handle cannot be read as a directory on Linux (O_PATH), FreeBSD or Windows, though macOS allows it", .{ name, fix, how }));
         }
     }
@@ -63,7 +63,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 
 /// Where the call `used` iterates `local`'s directory, and how the finding says so: through a
 /// method of std's, or by the one function it hands the directory to.
-fn usedBy(c: *Context, used: Typed.calls.Call, local: Model.Declaration.Id) Context.Error!?struct { Ast.TokenIndex, []const u8 } {
+fn usedBy(c: *Context, rule: Rule, used: Typed.calls.Call, local: Model.Declaration.Id) Context.Error!?struct { Ast.TokenIndex, []const u8 } {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     const args = switch (used.args) {
@@ -75,7 +75,12 @@ fn usedBy(c: *Context, used: Typed.calls.Call, local: Model.Declaration.Id) Cont
     } else return null;
     const callee = switch (used.callee) {
         .function => |function| function,
-        .choice, .any => return null,
+        .choice => return null,
+        // Only a method spelled as one of std's that needs it: another function's is its own.
+        .any => {
+            if (index == 0) for (reads) |path| if (try Governed.callsStd(c, rule, used.node, path)) break;
+            return null;
+        },
     };
     const token = tree.lastToken(used.callee_expr);
     const spelled = tree.tokenSlice(token);
@@ -164,8 +169,8 @@ fn isLiteral(tree: *const Ast, node: Ast.Node.Index) bool {
 
 /// Whether the options literal opens a directory that cannot be iterated: its `iterate` unset or
 /// fixed as false, in its `open_options` for a path's open (`nested`). A field that does not
-/// resolve, or a value not fixed, is no.
-fn opensUniterable(c: *Context, options: Ast.Node.Index, nested: bool) Context.Error!bool {
+/// resolve is undecided, and a value not fixed is no.
+fn opensUniterable(c: *Context, rule: Rule, options: Ast.Node.Index, nested: bool) Context.Error!bool {
     const tree = &c.project.at(c.file).file.tree;
     var buffer: [2]Ast.Node.Index = undefined;
     const literal = tree.fullStructInit(&buffer, options) orelse return false;
@@ -173,11 +178,14 @@ fn opensUniterable(c: *Context, options: Ast.Node.Index, nested: bool) Context.E
     for (literal.ast.fields) |field| {
         const decls = switch (try c.literalDeclarations(c.file, options, tree.tokenSlice(tree.firstToken(field) - 2))) {
             .decls => |decls| decls,
-            .unknown => return false,
+            .unknown => |why| {
+                try c.undecidedAt(rule, tree.firstToken(field), why);
+                return false;
+            },
         };
         for (decls) |decl| {
             if (nested) {
-                if (try Governed.isStd(c, decl, open_options) == .yes) return opensUniterable(c, Written.ungrouped(tree, field), false);
+                if (try Governed.isStd(c, decl, open_options) == .yes) return opensUniterable(c, rule, Written.ungrouped(tree, field), false);
             } else if (try Governed.isStd(c, decl, iterate) == .yes) {
                 const value = (try c.comptimeValue(c.file, field)) orelse return false;
                 return value == .boolean and !value.boolean;

@@ -32,7 +32,7 @@ test_inputs: []const TestInputCount = &.{},
 /// `binding.Unknown.meaning`). Never a finding and never a
 /// pass: the scope its table row states, counted.
 outside: []const RuleSites = &.{},
-/// Per ban, the sites in code no compiled root holds (`binding.Unknown.not_reached`): a function
+/// Per rule, the sites in code no compiled root holds (`binding.Unknown.not_reached`): a function
 /// no root's build reaches, so the compiler established nothing there. Never a finding and never
 /// a pass, counted apart from `outside`.
 not_reached: []const RuleSites = &.{},

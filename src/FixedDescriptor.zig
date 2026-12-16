@@ -33,7 +33,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (call.ast.params.len < 2) continue;
         // Cheap first: the number, then whose function it is.
         const number = (try fixedNumber(c, call.ast.params[1])) orelse continue;
-        if (number <= last_stream or !try duplicates(c, made)) continue;
+        if (number <= last_stream or !try duplicates(c, rule, made)) continue;
         if (try becomesAnother(c, made.node)) continue;
         const token = tree.lastToken(made.callee_expr);
         try c.at(rule, token, try c.allocator.print("`{s}` onto descriptor {d} closes whatever the process holds there: take the lowest free number from {d} with `fcntl` and `F.DUPFD_CLOEXEC`", .{ tree.tokenSlice(token), number, number }));
@@ -58,8 +58,8 @@ fn fixedNumber(c: *Context, node: Ast.Node.Index) Context.Error!?i128 {
 
 /// Whether the call is one of `duplicators`, in some build at least, or the program's own
 /// `extern` of one.
-fn duplicates(c: *Context, made: Typed.calls.Call) Context.Error!bool {
-    for (duplicators) |path| if (try Governed.mayCallStd(c, made.node, path) == .yes) return true;
+fn duplicates(c: *Context, rule: Rule, made: Typed.calls.Call) Context.Error!bool {
+    for (duplicators) |path| if (try Governed.mayBeStd(c, rule, made.node, path)) return true;
     const function = switch (made.callee) {
         .function => |function| function,
         .choice, .any => return false,

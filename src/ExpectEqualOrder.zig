@@ -13,14 +13,10 @@ const Written = @import("Written.zig");
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     for (try c.callsIn(c.file)) |call| {
-        const args = switch (call.args) {
-            .known => |args| args,
-            .unknown => continue,
-        };
-        const written = if (call.receiver == .bound) args[@min(args.len, 1)..] else args;
+        const written = call.written orelse continue;
         if (written.len != 2) continue;
         if (literal(tree, written[0]) or !literal(tree, written[1])) continue;
-        if (try Governed.stdCall(c, call.node, "testing.expectEqual") != .yes) continue;
+        if (!try Governed.callsStd(c, rule, call.node, "testing.expectEqual")) continue;
         try c.at(rule, tree.nodeMainToken(call.node), "expectEqual takes (expected, actual): the literal is second, so a failure names the computed value as the expected one; swap the arguments");
     }
 }

@@ -40,7 +40,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (tree.nodeTag(call) == .@"try") call = Written.ungrouped(tree, tree.nodeData(call).node);
         if (!syntax.written(tree, call)) continue;
         for (counted) |path| {
-            if (try Governed.stdCall(c, call, path) != .yes) continue;
+            if (!try Governed.callsStd(c, rule, call, path)) continue;
             try c.at(rule, tree.nodeMainToken(node), try c.allocator.print("the count std.{s} returns is discarded: it may have moved fewer bytes than asked; use the count, or the function's *All form", .{path}));
             break;
         }

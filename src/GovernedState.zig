@@ -90,13 +90,12 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
         try c.atDefinition(definition.id, site.token, try c.allocator.print("internal field '{s}' of {s}: {s}'s alone; use the type's own API", .{ declName(c.project, site.decl), typeName(c, entry), entry.package.name }), site.decl);
     }
     // Under a ban, a reference spelling an internal field that does not resolve is no pass
-    // (`Context.unknownAt`). A hygiene rule reports only what it resolves.
+    // (`Context.unknownAt`), and under hygiene undecided.
     const ban = declared.kind == .ban;
-    if (ban) for (unread.items) |missed| {
+    for (unread.items) |missed| {
         const token = tree.firstToken(missed.node);
-        if ((try reported.getOrPut(c.allocator, token)).found_existing) continue;
-        try c.unknownAt(definition.id, token, missed.why);
-    };
+        try leaveUnread(c, definition, ban, &reported, token, missed.why);
+    }
 
     // Casts and reflection over a governed type.
     for (tree.nodes.items(.tag), 0..) |_, raw| {
@@ -116,7 +115,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
             .found => |found| found,
             .none => continue,
             .unknown => |why| {
-                if (ban and !(try reported.getOrPut(c.allocator, token)).found_existing) try c.unknownAt(definition.id, token, why);
+                try leaveUnread(c, definition, ban, &reported, token, why);
                 continue;
             },
         };
@@ -136,7 +135,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
             .yes => |callee| callee,
             .no => continue,
             .unknown => |why| {
-                if (ban and !(try reported.getOrPut(c.allocator, at)).found_existing) try c.unknownAt(definition.id, at, why);
+                try leaveUnread(c, definition, ban, &reported, at, why);
                 continue;
             },
         };
@@ -259,6 +258,14 @@ fn madeType(value: Typed.Value, types: []const Typed.Container) ?Typed.Container
     return null;
 }
 
+/// A site at `token` that does not resolve: under a ban counted once and claimed, so no later
+/// reading of it reports it again; under hygiene undecided, a later reading free to find it.
+fn leaveUnread(c: *Context, definition: Rule.Definition, ban: bool, reported: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void), token: Ast.TokenIndex, why: binding.Unknown) Context.Error!void {
+    if (!ban) return if (reported.contains(token)) {} else c.undecidedAt(definition.id, token, why);
+    if ((try reported.getOrPut(c.allocator, token)).found_existing) return;
+    try c.unknownAt(definition.id, token, why);
+}
+
 /// A rule that reads `.exits`: an exit's result given to arithmetic, a comparison or a narrowing
 /// cast, straight or through a const local it initializes (and the const locals that alias it), at
 /// each use of the local that is one. A var takes the value out of this reading, as a call's
@@ -276,6 +283,7 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     if (!any) return;
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
+    const names = try exitNames(c, all);
     for (try c.callsIn(c.file)) |made| {
         const node = made.node;
         const token = tree.nodeMainToken(node);
@@ -294,10 +302,12 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
                 const found = exit orelse continue;
                 break :undecided if (other) null else found;
             },
-            .any => null,
+            // A member spelled as no exit is none, whatever its holder is.
+            .any => if (spelledAmong(tree, made.callee_expr, names)) null else continue,
         };
+        const why: binding.Unknown = if (call.callee == .any) call.callee.any else .unsupported;
         if (try bareUse(c, tree, model, node)) |use| {
-            try bare(c, definition, entry, token, use);
+            try bare(c, definition, entry, why, token, use);
             continue;
         }
         // The const local the result initializes, then each const local that aliases one.
@@ -313,7 +323,7 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
                 const declaration = reference.declaration orelse continue;
                 if (declaration != held[next]) continue;
                 if (try bareUse(c, tree, model, reference.node)) |use| {
-                    try bare(c, definition, entry, reference.token, use);
+                    try bare(c, definition, entry, why, reference.token, use);
                 } else if (constLocal(tree, model, reference.node)) |alias| {
                     if (count < held.len and std.mem.findScalar(Model.Declaration.Id, held[0..count], alias) == null) {
                         held[count] = alias;
@@ -325,19 +335,40 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     }
 }
 
+/// The name of each exit of `all`, and of each alias of one in the program.
+fn exitNames(c: *Context, all: []const Entry) Context.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (all) |entry| {
+        for (entry.governance.exits) |exit| try names.append(c.allocator, declName(c.project, exit));
+        try Governed.aliasNames(c, .program, entry.governance.exits, null, &names);
+    }
+    return names.items;
+}
+
+/// Whether a call's callee may be a member named one of `names`: a member access spelling
+/// another is none of them, and a plain name may hold any.
+fn spelledAmong(tree: *const Ast, callee: Ast.Node.Index, names: []const []const u8) bool {
+    const at = syntax.ungrouped(tree, callee);
+    if (tree.nodeTag(at) != .field_access) return true;
+    const spelled = tree.tokenSlice(tree.nodeData(at).node_and_token[1]);
+    for (names) |name| if (std.mem.eql(u8, name, spelled)) return true;
+    return false;
+}
+
 /// An exit's bare value given to `use` at `token`: a finding where the call is `entry`'s exit
-/// and the use loses its checks, a site the rule cannot decide where either is unknown.
-fn bare(c: *Context, definition: Rule.Definition, entry: ?Entry, token: Ast.TokenIndex, use: Use) Context.Error!void {
-    const exit = entry orelse return c.undecidedAt(definition.id, token);
+/// and the use loses its checks, a site the rule cannot decide where either is unknown (the
+/// callee for `why`).
+fn bare(c: *Context, definition: Rule.Definition, entry: ?Entry, why: binding.Unknown, token: Ast.TokenIndex, use: Use) Context.Error!void {
+    const exit = entry orelse return c.undecidedAt(definition.id, token, why);
     switch (use) {
         .loses => |shape| try reportBare(c, definition, exit, token, shape),
-        .undecided => try c.undecidedAt(definition.id, token),
+        .undecided => |unread| try c.undecidedAt(definition.id, token, unread),
     }
 }
 
 /// What a bare value is given to: a use that loses its checks (`loses`, its shape), or a cast
-/// whose widths the run does not read (`undecided`).
-const Use = union(enum) { loses: []const u8, undecided };
+/// whose widths the run does not read (`undecided`, and why).
+const Use = union(enum) { loses: []const u8, undecided: binding.Unknown };
 
 fn reportBare(c: *Context, definition: Rule.Definition, entry: Entry, token: Ast.TokenIndex, shape: []const u8) Context.Error!void {
     try c.at(definition.id, token, try c.allocator.print("{s}'s bare value given to {s} loses its checks: use the type's own operation", .{ typeName(c, entry), shape }));
@@ -360,8 +391,10 @@ fn bareUse(c: *Context, tree: *const Ast, model: *const Model, value: Ast.Node.I
             if (!std.mem.eql(u8, builtin, "@intCast") and !std.mem.eql(u8, builtin, "@truncate")) return null;
             // Only a cast into a type that cannot hold every value of the exit's: a widening
             // loses nothing, and a width either side's build decides is not read (hygiene).
-            const from = intType(try c.resolveIn(c.file, value)) orelse return .undecided;
-            const into = intType(try c.castType(c.file, parent)) orelse return .undecided;
+            const given = try c.resolveIn(c.file, value);
+            const from = intType(given) orelse return .{ .undecided = if (given == .unknown) given.unknown else .unsupported };
+            const made = try c.castType(c.file, parent);
+            const into = intType(made) orelse return .{ .undecided = if (made == .unknown) made.unknown else .unsupported };
             if (holdsAll(into, from)) return null;
             return .{ .loses = "a narrowing cast" };
         },

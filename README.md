@@ -47,8 +47,9 @@ map it. `glint --help` lists every option.
 
 Types come from compiled roots, `--compiled BINARY` (repeated): an object the package's build compiled for
 x86_64 Linux with Zig's self-hosted backend (`-fno-llvm -fno-lld`), whose DWARF gives each local's and
-parameter's type and says which functions were compiled. A ban that needs a site's type reports it as not
-reached where no root holds the function, and a run without roots decides no typed site. preflight's lint
+parameter's type and says which functions were compiled. A rule that needs a site's type, a ban or
+hygiene, counts it as not reached where no root holds the function. A run without roots decides no typed
+site, and its report says how many each rule left. preflight's lint
 builds the roots through the package's own build (`preflight-compiled-roots`): every test, every module the
 package exports and every artifact it builds for x86_64 Linux, each public container reached, and its build
 scripts. Code for another system or architecture, and a generic function nothing instantiates, no root

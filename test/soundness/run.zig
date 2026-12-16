@@ -10,7 +10,8 @@
 //! alone, since the case's rule is the one that runs. A case's `before.zig` is a file the run
 //! selects ahead of the case's, as a program's other file: what the case's file reads after it
 //! (a run-wide answer, the budget left) is the case. What glint says of `before.zig` itself is
-//! not read. A case's `fixed.zig` is the file `--fix` must make of its hole, with the hole's
+//! not read. A case of a rule that reads build scripts names its files as one,
+//! `hole.build.zig` and `twin.build.zig`. A case's `fixed.zig` is the file `--fix` must make of its hole, with the hole's
 //! compiled facts: a hole whose fixes make anything else fails, as a missed one does.
 //!
 //! Each rule's directory is a column of the matrix, and its `expected.zon` the rule's own: the
@@ -173,11 +174,7 @@ pub fn main(init: std.process.Init) !void {
                 const fixed = try caseFile(a, io, rule_dir, suite_path, rule, case_path, "fixed.zig");
                 var any = false;
                 for ([_]Role{ .hole, .twin }) |role| {
-                    const path = try std.fmt.allocPrint(a, "{s}/{t}.zig", .{ case_path, role });
-                    rule_dir.access(io, path, .{}) catch |err| switch (err) {
-                        error.FileNotFound => continue,
-                        else => return err,
-                    };
+                    const path = (try roleFile(a, io, rule_dir, case_path, role)) orelse continue;
                     any = true;
                     switch (role) {
                         .hole => column.cells.getPtr(row).holes += 1,
@@ -752,6 +749,20 @@ fn scratchDir(a: std.mem.Allocator, io: std.Io, tools: Tools, what: []const u8) 
     const scratch = try std.Io.Dir.path.join(a, &.{ tools.cache, "tmp", try std.fmt.allocPrint(a, "soundness-{s}-{s}", .{ what, &std.fmt.bytesToHex(&random, .lower) }) });
     try std.Io.Dir.cwd().createDirPath(io, scratch);
     return scratch;
+}
+
+/// The path under its rule of a case's hole or twin, a build script's (`hole.build.zig`) where it
+/// has one; null where it has neither.
+fn roleFile(a: std.mem.Allocator, io: std.Io, rule_dir: std.Io.Dir, case_path: []const u8, role: Role) !?[]const u8 {
+    for ([_][]const u8{ ".zig", ".build.zig" }) |extension| {
+        const path = try a.print("{s}/{t}{s}", .{ case_path, role, extension });
+        rule_dir.access(io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        return path;
+    }
+    return null;
 }
 
 /// A case's file (`hole.zig`, `twin.zig`, or its `before.zig`, each compiled apart as the

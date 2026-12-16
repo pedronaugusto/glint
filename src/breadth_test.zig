@@ -127,6 +127,9 @@ pub const Found = struct {
     refused: usize = 0,
     /// Sites the rule found outside its language (`Context.unknownAt`).
     outside: usize = 0,
+    /// Sites the rule read in code no compiled root holds, every site that needs a type in a run
+    /// without roots.
+    not_reached: usize = 0,
     fixes: std.ArrayList([]const u8) = .empty,
 
     pub fn deinit(self: *Found, gpa: std.mem.Allocator) void {
@@ -150,7 +153,7 @@ pub fn runWith(gpa: std.mem.Allocator, project: *const Project, file: Project.Fi
     const a = arena.allocator();
     var typed: Typed = .{ .project = project, .gpa = a };
     defer typed.deinit();
-    var sink: Context.Sink = .{ .diagnostic = Collect.diagnostic, .refuse = Collect.refuse, .config = Collect.configOf, .outside = Collect.outside };
+    var sink: Context.Sink = .{ .diagnostic = Collect.diagnostic, .refuse = Collect.refuse, .config = Collect.configOf, .outside = Collect.outside, .not_reached = Collect.notReached };
     var collector: Collect = .{ .gpa = gpa, .config = selected(base) };
     const before = collecting;
     collecting = &collector;
@@ -182,6 +185,10 @@ const Collect = struct {
     fn outside(_: *Context.Sink, _: Rule, _: u32) Context.Error!void {
         const self = collecting orelse return;
         self.found.outside += 1;
+    }
+    fn notReached(_: *Context.Sink, _: Rule, _: u32) Context.Error!void {
+        const self = collecting orelse return;
+        self.found.not_reached += 1;
     }
     fn configOf(_: *Context.Sink, _: Project.FileId) rules.Config {
         const self = collecting orelse return selected(.none());
@@ -229,6 +236,34 @@ pub fn expectUnknowns(comptime check: Check, source: []const u8, findings: usize
     try std.testing.expectEqual(findings, found.messages.items.len);
     try std.testing.expectEqual(refused, found.refused);
     try std.testing.expectEqual(outside, found.outside);
+}
+
+/// Runs `check` over `source` with no compiled root and expects no finding and `expected` sites
+/// counted not reached.
+pub fn expectNotReached(comptime check: Check, source: []const u8, expected: usize) !void {
+    const gpa = std.testing.allocator;
+    var project = try Project.init(gpa, &.{
+        .{ .name = "fixture", .stem = "Fixture", .bytes = source },
+        .{ .name = "standard", .bytes = fixture_std, .selected = false },
+    }, &.{.{ .from = 0, .target = 1, .spelling = "std" }}, .{});
+    defer project.deinit();
+    var found = try run(gpa, &project, project.sources[0].id, check);
+    defer found.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), found.messages.items.len);
+    try std.testing.expectEqual(expected, found.not_reached);
+}
+
+test "breadth: a site that needs a type, in a run without compiled roots, is counted not reached by the rule that cannot read it; one the source decides is not" {
+    const prelude = "const std = @import(\"std\"); ";
+    try expectNotReached(DiscardedCount.check, prelude ++ "pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.write(b); }", 1);
+    try expectNotReached(DiscardedCount.check, prelude ++ "pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.other(b); try w.writeAll(b); }", 0);
+    try expectNotReached(ExpectComparison.check, prelude ++ "const T = struct { a: u8 }; pub fn f(t: T) !void { const a: u32 = 1; try t.expect(a == 1); }", 1);
+    try expectNotReached(ExpectComparison.check, prelude ++ "const T = struct { a: u8 }; pub fn f(t: T) !void { const a: u32 = 1; try t.expect(a < 1); try t.check(a == 1); }", 0);
+    try expectNotReached(ExpectEqualOrder.check, prelude ++ "const T = struct { a: u8 }; pub fn f(t: T) !void { const a: u32 = 1; try t.expectEqual(a, 1); try t.expectEqual(1, a); }", 1);
+    try expectNotReached(FixedComparison.check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 1);
+    try expectNotReached(FixedComparison.check, "pub fn f(s: []const u8, x: i32) bool { return s.len > 0 or x < 0; }", 0);
+    try expectNotReached(PositionalStream.check, prelude ++ "pub fn f(io: std.Io, file: std.Io.File, b: []u8) void { _ = file.writer(io, b); _ = file.writerStreaming(io, b); }", 1);
+    try expectNotReached(WriteOnlyHandle.check, prelude ++ "pub fn f(io: std.Io, dir: std.Io.Dir) !void { const file = try dir.createFile(io, \"x\", .{}); _ = try file.stat(io); }", 1);
 }
 
 /// As `expectFindings`, under `base`'s options (its limits).

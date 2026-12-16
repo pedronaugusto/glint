@@ -21,18 +21,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     var reads_optimize = false;
     var reads_target = false;
     for (calls) |call| {
-        if (try Governed.stdCall(c, call.node, "Build.standardOptimizeOption") == .yes) reads_optimize = true;
-        if (try Governed.stdCall(c, call.node, "Build.standardTargetOptions") == .yes) reads_target = true;
+        if (try Governed.callsStd(c, rule, call.node, "Build.standardOptimizeOption")) reads_optimize = true;
+        if (try Governed.callsStd(c, rule, call.node, "Build.standardTargetOptions")) reads_target = true;
     }
     if (!reads_optimize and !reads_target) return;
     for (calls) |call| {
-        const position: usize = if (try Governed.stdCall(c, call.node, "Build.createModule") == .yes) 0 else if (try Governed.stdCall(c, call.node, "Build.addModule") == .yes) 1 else continue;
-        const args = switch (call.args) {
-            .known => |args| args,
-            .unknown => continue,
-        };
-        // The receiver `b` is the first argument a bound call passes.
-        const written = if (call.receiver == .bound) args[@min(args.len, 1)..] else args;
+        const position: usize = if (try Governed.callsStd(c, rule, call.node, "Build.createModule")) 0 else if (try Governed.callsStd(c, rule, call.node, "Build.addModule")) 1 else continue;
+        const written = call.written orelse continue;
         if (written.len <= position) continue;
         var buffer: [2]Ast.Node.Index = undefined;
         const options = tree.fullStructInit(&buffer, Written.ungrouped(tree, written[position])) orelse continue;
@@ -41,7 +36,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             // Each field by the declaration of std's module options it names.
             const decls = switch (try c.literalDeclarations(c.file, literal, tree.tokenSlice(tree.firstToken(field) - 2))) {
                 .decls => |decls| decls,
-                .unknown => continue,
+                .unknown => |why| {
+                    try c.undecidedAt(rule, tree.firstToken(field), why);
+                    continue;
+                },
             };
             // A mode fixed at compile time (`.ReleaseFast`, or a `const` holding one) is hard-coded.
             if (reads_optimize and try isAny(c, decls, "Build.Module.CreateOptions.optimize") and try c.comptimeValue(c.file, field) != null) {

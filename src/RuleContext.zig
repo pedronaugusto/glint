@@ -73,7 +73,7 @@ pub const Sink = struct {
     /// A sink that counts nothing drops it.
     not_reached: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
     /// A site of a hygiene rule at the offset that the rule cannot decide (what it reads there
-    /// does not resolve): no finding and no count, but a suppression of the rule on its line
+    /// does not resolve in code the run reached): no finding and no count, but a suppression of the rule on its line
     /// met a site and is not stale, its staleness judged only where a run decides the site. A
     /// sink that judges no suppression drops it.
     undecided: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
@@ -426,8 +426,8 @@ pub fn refuse(self: *RuleContext, why: []const u8) Error!void {
 /// the unknown is glint's own failure the run is incomplete: a run error names the rule, the
 /// place and the reason, so the gate fails by name. Where it is outside the ban's language (a
 /// generic position, `binding.Unknown.meaning`) the site is counted for the rule in the report, and
-/// a site in code no compiled root holds is counted apart, as not reached. Hygiene stays silent
-/// on an unknown and never calls this.
+/// a site in code no compiled root holds is counted apart, as not reached. A hygiene
+/// rule's is `undecidedAt`.
 pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, why: binding.Unknown) Error!void {
     const tree = try self.project.syntax(try self.source());
     if (token >= tree.tokens.len) return error.InvalidHandle;
@@ -443,12 +443,16 @@ pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, wh
         },
     }
 }
-/// A site of a hygiene rule at `token` that the rule cannot decide: silent, as hygiene is where
-/// it does not know, but a suppression of the rule on its line met it (`Sink.undecided`).
-pub fn undecidedAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex) Error!void {
+/// A site of a hygiene rule at `token` that the rule cannot decide, and why: never a finding, as
+/// hygiene reports only what it knows. One in code no compiled root holds (every site that needs a
+/// type, in a run without roots) is counted not reached, as a ban's is, so a run that could not
+/// look never reads as one that found nothing; any other is silent, but a suppression of the rule
+/// on its line met it (`Sink.undecided`).
+pub fn undecidedAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, why: binding.Unknown) Error!void {
     const tree = try self.project.syntax(try self.source());
     if (token >= tree.tokens.len) return error.InvalidHandle;
     if (self.declarationData(tree.tokenStart(token))) return;
+    if (why == .not_reached) return self.sink.not_reached(self.sink, rule, tree.tokenStart(token));
     return self.sink.undecided(self.sink, rule, tree.tokenStart(token));
 }
 /// Whether byte `start` of the checked file lies in the initializer of its `lint_rules`: the
