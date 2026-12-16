@@ -27,6 +27,10 @@ pub const Source = struct {
     model: Model,
     input: Input,
     id: Id,
+    /// The imports the file makes, and those that reach it, each in the caller's order
+    /// (`importsOf`, `importersOf`): a question of one file reads its own edges, not the project's.
+    imports: []const Edge,
+    importers: []const Edge,
 
     /// A source within one project, made only by `init` counting the sources: an id names
     /// one of them. A caller turns its input's position into one with `fileAt`.
@@ -285,19 +289,47 @@ pub fn init(gpa: std.mem.Allocator, inputs: []const Input, imports: []const Impo
         each.input.absent = names;
     }
     const mappings = try a.alloc(Edge, imports.len);
-    for (mappings, imports, 0..) |*mapping, import, index| {
+    for (mappings, imports) |*mapping, import| {
         if (import.from >= sources.len or import.target >= sources.len) return error.InvalidMapping;
         // An import is made in each compilation it holds in, all that compile its file unless it
         // names one of them; each compiles its target.
         const in = import.compilation orelse inputs[import.from].compilations;
         if (!in.within(inputs[import.from].compilations) or !in.within(inputs[import.target].compilations)) return error.InvalidMapping;
         mapping.* = .{ .from = sources[import.from].id, .spelling = try a.dupe(u8, import.spelling), .target = sources[import.target].id, .in = in };
-        // A name bound to several files in one compilation (each module that compiles the file
-        // binds it to its own) reaches each, a choice; the same edge twice is no binding.
-        for (mappings[0..index]) |earlier| if (mapping.from == earlier.from and mapping.target == earlier.target and std.mem.eql(u8, mapping.spelling, earlier.spelling) and !mapping.in.apart(earlier.in)) return error.DuplicateMapping;
+    }
+    try group(a, sources, mappings, .from);
+    try group(a, sources, mappings, .target);
+    // A name bound to several files in one compilation (each module that compiles the file
+    // binds it to its own) reaches each, a choice; the same edge twice is no binding.
+    for (sources) |*each| {
+        for (each.imports, 0..) |edge, i| for (each.imports[0..i]) |earlier| {
+            if (edge.target == earlier.target and std.mem.eql(u8, edge.spelling, earlier.spelling) and !edge.in.apart(earlier.in)) return error.DuplicateMapping;
+        };
     }
     const identity = try nextIdentity();
     return .{ .arena = arena, .sources = sources, .imports = mappings, .identity = identity, .own = own, .store = store };
+}
+
+/// Gives each source the edges that have it at their `end`.
+fn group(a: std.mem.Allocator, sources: []Source, edges: []const Edge, comptime end: enum { from, target }) error{OutOfMemory}!void {
+    const By = struct {
+        fn less(_: void, one: Edge, other: Edge) bool {
+            return @backingInt(@field(one, @tagName(end))) < @backingInt(@field(other, @tagName(end)));
+        }
+        fn order(file: FileId, edge: Edge) std.math.Order {
+            return std.math.order(@backingInt(file), @backingInt(@field(edge, @tagName(end))));
+        }
+    };
+    // A stable sort: each file's stay in the caller's order.
+    const sorted = try a.dupe(Edge, edges);
+    std.mem.sort(Edge, sorted, {}, By.less);
+    for (sources) |*each| {
+        const first, const last = std.sort.equalRange(Edge, sorted, each.id, By.order);
+        switch (end) {
+            .from => each.imports = sorted[first..last],
+            .target => each.importers = sorted[first..last],
+        }
+    }
 }
 
 /// Releases all owned source/front-end/model storage; a store the caller gave stays.
@@ -348,12 +380,22 @@ pub fn source(self: *const Project, source_handle: Handle) QueryError![]const u8
     return (try self.checked(source_handle)).input.bytes;
 }
 
+/// The imports `file` makes, in the caller's order.
+pub fn importsOf(self: *const Project, file: FileId) []const Edge {
+    return self.at(file).imports;
+}
+
+/// The imports that reach `file`, in the caller's order.
+pub fn importersOf(self: *const Project, file: FileId) []const Edge {
+    return self.at(file).importers;
+}
+
 /// The first file an import of `spelling` in `from` reaches in the program's compilation, or in
 /// the only one that compiles `from`; null when no mapping was supplied. `importedAll` gives
 /// each.
 pub fn imported(self: *const Project, from: FileId, spelling: []const u8) ?FileId {
     var first: ?FileId = null;
-    for (self.imports) |mapping| if (mapping.from == from and std.mem.eql(u8, mapping.spelling, spelling)) {
+    for (self.importsOf(from)) |mapping| if (std.mem.eql(u8, mapping.spelling, spelling)) {
         if (mapping.in.inProgram()) return mapping.target;
         if (first == null) first = mapping.target;
     };
@@ -365,7 +407,7 @@ pub fn imported(self: *const Project, from: FileId, spelling: []const u8) ?FileI
 /// compiles it binds the name to; none when no mapping was supplied.
 pub fn importedAll(self: *const Project, a: std.mem.Allocator, from: FileId, spelling: []const u8) std.mem.Allocator.Error![]const FileId {
     var found: std.ArrayList(FileId) = .empty;
-    for (self.imports) |mapping| if (mapping.from == from and std.mem.eql(u8, mapping.spelling, spelling)) {
+    for (self.importsOf(from)) |mapping| if (std.mem.eql(u8, mapping.spelling, spelling)) {
         if (std.mem.findScalar(FileId, found.items, mapping.target) == null) try found.append(a, mapping.target);
     };
     return found.toOwnedSlice(a);
@@ -493,6 +535,48 @@ test "a name a file both compilations compile binds apart reaches each compilati
     try std.testing.expectEqualSlices(FileId, &.{ try chosen.fileAt(3), try chosen.fileAt(2) }, both);
     try std.testing.expectError(error.InvalidMapping, init(std.testing.allocator, &inputs, &.{.{ .from = 1, .spelling = "dep", .target = 2, .compilation = .build }}, .{}));
     try std.testing.expectError(error.InvalidMapping, init(std.testing.allocator, &inputs, &.{.{ .from = 0, .spelling = "dep", .target = 1, .compilation = .build }}, .{}));
+}
+
+test "each file's imports and importers are the project's edges at that end, in the caller's order" {
+    const inputs = [_]Input{
+        .{ .name = "a", .bytes = "" },
+        .{ .name = "alone", .bytes = "" },
+        .{ .name = "b", .bytes = "" },
+        .{ .name = "c", .bytes = "" },
+    };
+    // The files' edges interleaved, the last file's among them.
+    var project = try init(std.testing.allocator, &inputs, &.{
+        .{ .from = 3, .spelling = "b", .target = 2 },
+        .{ .from = 0, .spelling = "c", .target = 3 },
+        .{ .from = 3, .spelling = "a", .target = 0 },
+        .{ .from = 0, .spelling = "b", .target = 2 },
+        .{ .from = 2, .spelling = "b", .target = 2 },
+    }, .{});
+    defer project.deinit();
+    for (project.sources) |*each| {
+        var made: usize = 0;
+        var reached: usize = 0;
+        for (project.imports) |edge| {
+            if (edge.from == each.id) {
+                try std.testing.expectEqual(edge, project.importsOf(each.id)[made]);
+                made += 1;
+            }
+            if (edge.target == each.id) {
+                try std.testing.expectEqual(edge, project.importersOf(each.id)[reached]);
+                reached += 1;
+            }
+        }
+        try std.testing.expectEqual(made, project.importsOf(each.id).len);
+        try std.testing.expectEqual(reached, project.importersOf(each.id).len);
+    }
+    try std.testing.expectEqual(0, project.importsOf(try project.fileAt(1)).len);
+    // The same edge twice is refused where others of its file's stand between.
+    try std.testing.expectError(error.DuplicateMapping, init(std.testing.allocator, &inputs, &.{
+        .{ .from = 0, .spelling = "b", .target = 2 },
+        .{ .from = 3, .spelling = "b", .target = 2 },
+        .{ .from = 0, .spelling = "c", .target = 3 },
+        .{ .from = 0, .spelling = "b", .target = 2 },
+    }, .{}));
 }
 
 test "an import reaches only a file each compilation of its own compiles" {

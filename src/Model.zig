@@ -17,6 +17,8 @@ node_operations: []const ?Operation.Id,
 unknown_references: usize,
 /// Import expressions indexed once for repeated coverage queries.
 import_nodes: []const Ast.Node.Index,
+/// Private: every `return` by the function whose own body holds it (`returnsOf`).
+returns: []const Return,
 /// The std-ZIR reference index is partial; lexical references remain a separate query.
 lowered_coverage: enum { partial, not_requested, invalid_front_end, budget_exhausted },
 
@@ -33,6 +35,19 @@ pub const Scope = struct {
 
     /// A scope of one model, made only by counting its scopes.
     pub const Id = enum(u32) { _ };
+};
+/// A `return` and the function whose own body holds it.
+pub const Return = struct {
+    function: Ast.Node.Index,
+    node: Ast.Node.Index,
+
+    fn less(_: void, a: Return, b: Return) bool {
+        return @backingInt(a.function) < @backingInt(b.function);
+    }
+
+    fn order(function: Ast.Node.Index, item: Return) std.math.Order {
+        return std.math.order(@backingInt(function), @backingInt(item.function));
+    }
 };
 pub const Declaration = struct {
     name: []const u8,
@@ -115,13 +130,15 @@ pub fn init(file: *File) InitError!Model {
     const node_operations = try a.alloc(?Operation.Id, tree.nodes.len);
     @memset(node_operations, null);
     var operations: std.ArrayList(Operation) = .empty;
-    var model: Model = .{ .scopes = scopes.items, .declarations = declarations.items, .references = &.{}, .token_scopes = token_scopes, .node_references = node_references, .node_parents = node_parents, .zir_declarations = lowered.items, .zir_references = &.{}, .operations = &.{}, .node_operations = node_operations, .unknown_references = 0, .import_nodes = &.{}, .lowered_coverage = if (file.status != .parsed) .invalid_front_end else if (file.zir == null) .not_requested else .partial };
+    var model: Model = .{ .scopes = scopes.items, .declarations = declarations.items, .references = &.{}, .token_scopes = token_scopes, .node_references = node_references, .node_parents = node_parents, .zir_declarations = lowered.items, .zir_references = &.{}, .operations = &.{}, .node_operations = node_operations, .unknown_references = 0, .import_nodes = &.{}, .returns = &.{}, .lowered_coverage = if (file.status != .parsed) .invalid_front_end else if (file.zir == null) .not_requested else .partial };
     var references: std.ArrayList(Reference) = .empty;
     var import_nodes: std.ArrayList(Ast.Node.Index) = .empty;
+    var returns: std.ArrayList(Return) = .empty;
     if (code) for (tree.nodes.items(.tag), 0..) |tag, index| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(index));
         switch (tag) {
             .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) try import_nodes.append(a, node),
+            .@"return" => if (model.functionOf(tree.firstToken(node))) |function| try returns.append(a, .{ .function = function, .node = node }),
             else => {},
         }
         if (tag != .identifier and tag != .enum_literal and tag != .test_decl) continue; // safe: std node/token/instruction indexes and bounded table lengths fit u32.
@@ -145,6 +162,9 @@ pub fn init(file: *File) InitError!Model {
     };
     model.references = try references.toOwnedSlice(a);
     model.import_nodes = try import_nodes.toOwnedSlice(a);
+    // A stable sort: each function's stay in the order the tree holds them.
+    std.mem.sort(Return, returns.items, {}, Return.less);
+    model.returns = try returns.toOwnedSlice(a);
     if (file.status == .parsed and file.zir != null) {
         var zir_refs: std.ArrayList(LoweredReference) = .empty;
         const visited = try a.alloc(bool, file.zir.?.instructions.len);
@@ -440,6 +460,27 @@ pub fn scopeOf(self: *const Model, token: Ast.TokenIndex) Scope.Id {
     return if (token < self.token_scopes.len) self.token_scopes[token] else self.root();
 }
 
+/// The node of the function whose own body holds `token`, its `fn_decl`; null outside every
+/// function.
+pub fn functionOf(self: *const Model, token: Ast.TokenIndex) ?Ast.Node.Index {
+    var at: ?Scope.Id = self.scopeOf(token);
+    while (at) |id| : (at = self.scopes[@backingInt(id)].parent) {
+        switch (self.scopes[@backingInt(id)].kind) {
+            .function => return self.scopes[@backingInt(id)].node,
+            .file, .container => return null,
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// Each `return` of the own body of `function` (its `fn_decl`), in the tree's order: none of a
+/// function declared inside it.
+pub fn returnsOf(self: *const Model, function: Ast.Node.Index) []const Return {
+    const first, const end = std.sort.equalRange(Return, self.returns, function, Return.order);
+    return self.returns[first..end];
+}
+
 /// The container field `node` declares, as its container reads it; null for any other node.
 /// std's parser reads an enum's or a union's tag written with no type (`a,`, `a = 0`) as a
 /// tuple's field whose type is the identifier, since only the container's keyword tells the two
@@ -731,6 +772,41 @@ pub fn primitive(name: []const u8) bool {
         .{ "c_char", {} },    .{ "c_short", {} },      .{ "c_ushort", {} },       .{ "c_int", {} },       .{ "c_uint", {} },
         .{ "c_long", {} },    .{ "c_ulong", {} },      .{ "c_longlong", {} },     .{ "c_ulonglong", {} }, .{ "c_longdouble", {} },
     }).has(name);
+}
+
+test "a function's returns are those of its own body, in the tree's order" {
+    const source =
+        \\fn outer(x: u32) u32 {
+        \\    if (x == 1) return 1;
+        \\    const Inner = struct {
+        \\        fn inner() u32 {
+        \\            return 2;
+        \\        }
+        \\    };
+        \\    return Inner.inner();
+        \\}
+        \\fn none() void {}
+        \\test { return; }
+    ;
+    var file = try File.init(std.testing.allocator, source, .{});
+    defer file.deinit();
+    const model = try init(&file);
+    const tree = &file.tree;
+    const wanted = [_]struct { []const u8, []const []const u8 }{
+        .{ "outer", &.{ "return 1", "return Inner.inner()" } },
+        .{ "inner", &.{"return 2"} },
+        .{ "none", &.{} },
+    };
+    for (wanted) |want| {
+        const whole = for (model.declarations) |decl| {
+            if (decl.kind == .function and std.mem.eql(u8, decl.name, want[0])) break model.parentOf(decl.node).?;
+        } else return error.TestUnexpectedResult;
+        const returns = model.returnsOf(whole);
+        try std.testing.expectEqual(want[1].len, returns.len);
+        for (returns, want[1]) |each, text| try std.testing.expectEqualStrings(text, tree.getNodeSource(each.node));
+    }
+    // A test's own `return` is no function's.
+    try std.testing.expectEqual(3, model.returns.len);
 }
 
 test "an enum's and a union's tags written with no type are fields, whose names refer to nothing" {

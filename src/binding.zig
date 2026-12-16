@@ -399,14 +399,10 @@ fn returnedAt(gpa: std.mem.Allocator, project: *const Project, function: Decl, d
     if (record.kind != .function) return &.{};
     const tree = &source.file.tree;
     var found: std.ArrayList(Holder) = .empty;
-    for (tree.nodes.items(.tag), 0..) |tag, i| {
-        if (tag != .@"return") continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const scope_node = functionScopeNode(&source.model, tree.firstToken(node)) orelse continue;
-        // A declared function's scope is its fn_decl; its declaration names the prototype.
-        const proto = if (tree.nodeTag(scope_node) == .fn_decl) tree.nodeData(scope_node).node_and_node[0] else scope_node;
-        if (proto != record.node) continue;
-        const operand = tree.nodeData(node).opt_node.unwrap() orelse continue;
+    // A function's declaration names its prototype; one with a body is the `fn_decl` around it.
+    const whole = source.model.parentOf(record.node) orelse return &.{};
+    for (source.model.returnsOf(whole)) |each| {
+        const operand = tree.nodeData(each.node).opt_node.unwrap() orelse continue;
         if (try callsItself(gpa, project, function, operand)) continue;
         try found.append(gpa, try holderAt(gpa, project, function.file, operand, depth + 1));
     }
@@ -433,34 +429,19 @@ fn ungrouped(tree: *const Ast, node: Ast.Node.Index) Ast.Node.Index {
     return at;
 }
 
-/// The node of the function whose own body holds `token`; null outside every function.
-fn functionScopeNode(model: *const Model, token: Ast.TokenIndex) ?Ast.Node.Index {
-    var at: ?Model.Scope.Id = model.scopeOf(token);
-    while (at) |id| : (at = model.scopes[@backingInt(id)].parent) {
-        switch (model.scopes[@backingInt(id)].kind) {
-            .function => return model.scopes[@backingInt(id)].node,
-            .file, .container => return null,
-            else => {},
-        }
-    }
-    return null;
-}
-
 /// Files by their ids' numbers.
 pub const FileSet = std.AutoHashMapUnmanaged(u32, void);
 
 /// The files std's import reaches: the std module's roots and every file their imports reach.
 pub fn stdFiles(gpa: std.mem.Allocator, project: *const Project) Error!FileSet {
     var files: FileSet = .empty;
-    for (project.imports) |mapping| if (std.mem.eql(u8, mapping.spelling, Project.std_module)) try files.put(gpa, @backingInt(mapping.target), {});
-    var growing = true;
-    while (growing) {
-        growing = false;
-        for (project.imports) |mapping| {
-            if (!files.contains(@backingInt(mapping.from)) or files.contains(@backingInt(mapping.target))) continue;
-            try files.put(gpa, @backingInt(mapping.target), {});
-            growing = true;
-        }
+    errdefer files.deinit(gpa);
+    var pending: std.ArrayList(Project.FileId) = .empty;
+    defer pending.deinit(gpa);
+    for (project.imports) |mapping| if (std.mem.eql(u8, mapping.spelling, Project.std_module)) try pending.append(gpa, mapping.target);
+    while (pending.pop()) |file| {
+        if ((try files.getOrPut(gpa, @backingInt(file))).found_existing) continue;
+        for (project.importsOf(file)) |mapping| try pending.append(gpa, mapping.target);
     }
     return files;
 }

@@ -20,6 +20,9 @@ backing: std.mem.Allocator = std.heap.page_allocator,
 project: *const Project,
 file: Project.FileId,
 config: rules.Config,
+/// Whether `config`'s `test_inputs` name the file (`Config.testInput`), asked once for the file:
+/// `inTest` is asked of every site a rule judges.
+test_input: bool,
 /// The run's types, behind this context: a rule asks through its methods, the one door, and none
 /// of them hands the run's reader out, so a rule that reaches it itself does not compile (`hold`).
 held: *Typed.Door,
@@ -469,7 +472,7 @@ fn declarationData(self: *const RuleContext, start: u32) bool {
 /// are production code. The one answer for every rule that exempts test code.
 pub fn inTest(self: *const RuleContext, token: std.zig.Ast.TokenIndex) bool {
     const held = self.project.at(self.file);
-    if (self.config.testInput(held.input.name) != null) return true;
+    if (self.test_input) return true;
     return inTestScope(held, token);
 }
 /// Whether a token of `held` is test code: a test input, or inside a `test` block.

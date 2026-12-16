@@ -23,6 +23,9 @@ entries: std.MultiArrayList(Entry),
 /// Each entry's offset in `.debug_info`, ascending, in order with `entries`: a reference's target
 /// is found by it (`at`).
 offsets: []const u32,
+/// Private: for each `stride` bytes of `.debug_info`, the first entry at or past their start, and
+/// after the last, the count: `at` searches the few entries between two of them, not every one.
+starts: []const u32,
 /// Each compilation unit, in order.
 units: []const Unit,
 /// Each scope a local may be declared in, by index (`Entry.block`): a function's code, an inlined
@@ -180,9 +183,11 @@ pub const Sections = struct {
 pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Dwarf {
     var sections = try readSections(gpa, bytes);
     errdefer freeSections(gpa, &sections);
-    var dwarf: Dwarf = .{ .sections = sections, .entries = .empty, .offsets = &.{}, .units = &.{}, .blocks = .empty, .relative_lines = 0 };
+    var dwarf: Dwarf = .{ .sections = sections, .entries = .empty, .offsets = &.{}, .starts = &.{}, .units = &.{}, .blocks = .empty, .relative_lines = 0 };
     errdefer dwarf.entries.deinit(gpa);
     errdefer dwarf.blocks.deinit(gpa);
+    errdefer gpa.free(dwarf.offsets);
+    errdefer gpa.free(dwarf.starts);
     try dwarf.decode(gpa);
     return dwarf;
 }
@@ -194,6 +199,7 @@ pub fn deinit(dwarf: *Dwarf, gpa: std.mem.Allocator) void {
     }
     gpa.free(dwarf.units);
     gpa.free(dwarf.offsets);
+    gpa.free(dwarf.starts);
     dwarf.entries.deinit(gpa);
     dwarf.blocks.deinit(gpa);
     freeSections(gpa, &dwarf.sections);
@@ -201,14 +207,40 @@ pub fn deinit(dwarf: *Dwarf, gpa: std.mem.Allocator) void {
 
 /// The index of the entry at `offset` in `.debug_info`, or null where none kept is there.
 pub fn at(dwarf: *const Dwarf, offset: u32) ?u32 {
-    if (offset == none) return null;
-    const index = std.sort.lowerBound(u32, dwarf.offsets, offset, orderU32);
-    if (index >= dwarf.offsets.len or dwarf.offsets[index] != offset) return null;
-    return @intCast(index); // safe: offsets has one per entry, and entries are counted in u32
+    const span = offset / stride;
+    if (offset == none or span + 1 >= dwarf.starts.len) return null;
+    for (dwarf.starts[span]..dwarf.starts[span + 1]) |index| {
+        if (dwarf.offsets[index] == offset) return @intCast(index); // safe: offsets has one per entry, and entries are counted in u32
+    }
+    return null;
 }
 
-fn orderU32(a: u32, b: u32) std.math.Order {
-    return std.math.order(a, b);
+/// The bytes of `.debug_info` one of `starts` covers: a handful of entries.
+const stride = 64;
+
+/// `starts` for `offsets`, ascending, in a `.debug_info` of `length` bytes.
+fn startsOf(gpa: std.mem.Allocator, offsets: []const u32, length: usize) error{OutOfMemory}![]const u32 {
+    const starts = try gpa.alloc(u32, length / stride + 2);
+    var index: u32 = 0;
+    for (starts, 0..) |*start, span| {
+        while (index < offsets.len and offsets[index] < span * stride) index += 1;
+        start.* = index;
+    }
+    return starts;
+}
+
+test "an entry is found by its offset alone, wherever its bytes fall" {
+    const offsets = [_]u32{ 0, 11, 63, 64, 65, 300, 383 };
+    const starts = try startsOf(std.testing.allocator, &offsets, 384);
+    defer std.testing.allocator.free(starts);
+    var dwarf: Dwarf = undefined;
+    dwarf.offsets = &offsets;
+    dwarf.starts = starts;
+    for (0..1024) |offset| {
+        const want: ?u32 = if (std.mem.findScalar(u32, &offsets, @intCast(offset))) |index| @intCast(index) else null;
+        try std.testing.expectEqual(want, dwarf.at(@intCast(offset)));
+    }
+    try std.testing.expectEqual(null, dwarf.at(none));
 }
 
 /// The path of the file an entry of `unit` names by `index`, or null where its table has none.
@@ -763,6 +795,7 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
         };
     }
     d.offsets = try offsets.toOwnedSlice(gpa);
+    d.starts = try startsOf(gpa, d.offsets, info.len);
     d.units = try units.toOwnedSlice(gpa);
     const lines = d.entries.items(.line);
     const call_lines = d.entries.items(.call_line);

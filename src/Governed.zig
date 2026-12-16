@@ -728,7 +728,7 @@ pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const bin
     for (decls) |decl| {
         if (!try self.standard(decl.file)) continue;
         try stdAliasesIn(self, among, found, decl.file);
-        for (self.project.imports) |edge| if (edge.target == decl.file and try self.standard(edge.from)) try stdAliasesIn(self, among, found, edge.from);
+        for (self.project.importersOf(decl.file)) |edge| if (try self.standard(edge.from)) try stdAliasesIn(self, among, found, edge.from);
     }
     const start = out.items.len;
     for (decls) |decl| if (found.by_origin.get(decl)) |names| try out.appendSlice(self.allocator, names.items);

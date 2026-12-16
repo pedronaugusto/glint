@@ -39,10 +39,10 @@ fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
         if (!source.input.selected or source.input.kind != .zig) continue;
         var imported = false;
         var by_module = false;
-        for (project.imports) |edge| if (edge.target == source.id) {
+        for (project.importersOf(source.id)) |edge| {
             imported = true;
             if (!std.mem.endsWith(u8, edge.spelling, ".zig")) by_module = true;
-        };
+        }
         if (imported and !by_module) continue;
         try reached.put(c.allocator, source.id, {});
         try next.append(c.allocator, source.id);

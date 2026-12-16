@@ -434,7 +434,7 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
         try named.append(gpa, @fromBackingInt(@intCast(j))); // safe: declarations are counted in u32
     }
     var regions: std.ArrayList(Region) = .empty;
-    if (named.items.len > 1) for (named.items) |each| try regions.append(gpa, regionOf(model, tree, model.declarations[@backingInt(each)]));
+    if (named.items.len > 1) for (named.items) |each| try regions.append(gpa, regionOf(model, source.file, model.declarations[@backingInt(each)]));
     var types: std.ArrayList(Type) = .empty;
     var held = false;
     for (compiled) |c| {
@@ -464,14 +464,18 @@ pub fn local(gpa: std.mem.Allocator, project: *const Project, compiled: []const 
 const Region = struct { first: Pos, last: Pos };
 const Pos = struct { line: u32, column: u32 };
 
-fn regionOf(model: *const Model, tree: *const Ast, record: Model.Declaration) Region {
-    const start = tree.tokenLocation(0, record.token);
+fn regionOf(model: *const Model, file: *const File, record: Model.Declaration) Region {
     const last_token = model.scopes[@backingInt(record.scope)].last;
-    const end = tree.tokenLocation(0, last_token);
-    return .{
-        .first = .{ .line = @intCast(start.line + 1), .column = @intCast(start.column + 1) }, // safe: a file's lines and columns fit u32
-        .last = .{ .line = @intCast(end.line + 1), .column = @intCast(end.column + tree.tokenSlice(last_token).len) }, // safe: as above
-    };
+    var last = posOf(file, last_token);
+    // The scope's end is its last token's last byte.
+    last.column = last.column - 1 + @as(u32, @intCast(file.tree.tokenSlice(last_token).len)); // safe: a token of a file, whose bytes are counted in u32
+    return .{ .first = posOf(file, record.token), .last = last };
+}
+
+/// Where `token` starts, by the file's index of line starts, not by a read from its first byte.
+fn posOf(file: *const File, token: Ast.TokenIndex) Pos {
+    const start = file.tree.tokenStart(token);
+    return .{ .line = file.line(start) + 1, .column = file.column(start) };
 }
 
 fn holdsPosition(region: Region, p: Compiled.Position) bool {
@@ -748,6 +752,16 @@ fn pointerTo(gpa: std.mem.Allocator, child: Type, size: std.lang.Type.Pointer.Si
     return .{ .pointer = .{ .size = size, .child = held } };
 }
 
+/// An offset of a file, as the scopes that start from it on are found.
+const StartsBefore = struct {
+    tree: *const Ast,
+    offset: u32,
+
+    fn holds(self: StartsBefore, scope: Model.Scope) bool {
+        return self.tree.tokenStart(scope.first) < self.offset;
+    }
+};
+
 /// The program's container the compilation's type `ty` is: the one declared on its line, or a
 /// file's own. A type function's instance is named with its arguments, at the line its every
 /// instance shares, the line of the container the function returns: it is that container with
@@ -761,9 +775,14 @@ fn containerOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compil
     const tree = &source.file.tree;
     if (c.placeOf(ty)) |place| {
         if (c.files[c.origin(ty)] == Compiled.none or c.dwarf.entries.items(.line)[c.origin(ty)] != 0) {
-            for (model.scopes, 0..) |s, i| {
+            // The scopes are in the order of their first tokens, so those of a line are together.
+            const lines = source.file.lines;
+            const on: StartsBefore = .{ .tree = tree, .offset = if (place.line <= lines.len) lines[place.line - 1] else source.file.end };
+            const after = if (place.line < lines.len) lines[place.line] else std.math.maxInt(u32);
+            const from = std.sort.partitionPoint(Model.Scope, model.scopes, on, StartsBefore.holds);
+            for (model.scopes[from..], from..) |s, i| {
+                if (tree.tokenStart(s.first) >= after) break;
                 if (s.kind != .container) continue;
-                if (lineOf(source.file, s.first) != place.line) continue;
                 const scope: Model.Scope.Id = @fromBackingInt(@intCast(i)); // safe: scopes are counted in u32
                 if (c.instance(ty)) return .{ .instance = .{ .file = project_file, .scope = scope, .compiled = c, .entry = ty } };
                 return .{ .container = .{ .file = project_file, .scope = scope } };

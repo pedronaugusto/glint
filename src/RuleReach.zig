@@ -50,8 +50,8 @@ fn walk(self: *RuleReach, file: Project.FileId) error{OutOfMemory}!void {
     module.set(@backingInt(file));
     try self.pending.append(self.gpa, file);
     while (self.pending.pop()) |at| {
-        for (project.imports) |edge| {
-            if (edge.target != at or !path(edge.spelling) or module.isSet(@backingInt(edge.from))) continue;
+        for (project.importersOf(at)) |edge| {
+            if (!path(edge.spelling) or module.isSet(@backingInt(edge.from))) continue;
             if (!follows(project, input, program_code, edge, edge.from)) continue;
             module.set(@backingInt(edge.from));
             try self.pending.append(self.gpa, edge.from);
@@ -64,8 +64,8 @@ fn walk(self: *RuleReach, file: Project.FileId) error{OutOfMemory}!void {
         try self.pending.append(self.gpa, @fromBackingInt(@intCast(index))); // safe: a file's index, counted in u32
     }
     while (self.pending.pop()) |at| {
-        for (project.imports) |edge| {
-            if (edge.from != at or self.reached.isSet(@backingInt(edge.target))) continue;
+        for (project.importsOf(at)) |edge| {
+            if (self.reached.isSet(@backingInt(edge.target))) continue;
             if (!follows(project, input, program_code, edge, edge.target)) continue;
             self.reached.set(@backingInt(edge.target));
             try self.pending.append(self.gpa, edge.target);

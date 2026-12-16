@@ -1514,30 +1514,15 @@ fn scopeNode(self: *const Typed, function: Decl) Ast.Node.Index {
     return proto;
 }
 
-/// Whether `node` is in `body` of the function `whole`, not of one declared inside it.
-fn ownStatement(self: *const Typed, file: Project.FileId, whole: Ast.Node.Index, body: Ast.Node.Index, node: Ast.Node.Index) bool {
-    const tree = &self.project.at(file).file.tree;
-    const model = &self.project.at(file).model;
-    const token = tree.nodeMainToken(node);
-    if (token < tree.firstToken(body) or token > tree.lastToken(body)) return false;
-    var parent = model.parentOf(node);
-    while (parent) |p| : (parent = model.parentOf(p)) if (tree.nodeTag(p) == .fn_decl) break;
-    return parent == whole;
-}
-
 /// What each `return` of `function`'s own body gives (not a function's declared inside it);
 /// null where it has no body glint reads (an `extern`, a prototype).
 pub fn returnedValues(self: *Typed, function: Decl) Error!?[]const Ast.Node.Index {
     const tree = &self.project.at(function.file).file.tree;
     const whole = self.scopeNode(function);
     if (tree.nodeTag(whole) != .fn_decl) return null;
-    const body = tree.nodeData(whole).node_and_node[1];
     var found: std.ArrayList(Ast.Node.Index) = .empty;
-    for (tree.nodes.items(.tag), 0..) |tag, i| {
-        if (tag != .@"return") continue;
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        if (!self.ownStatement(function.file, whole, body, node)) continue;
-        try found.append(self.gpa, tree.nodeData(node).opt_node.unwrap() orelse continue);
+    for (self.project.at(function.file).model.returnsOf(whole)) |each| {
+        try found.append(self.gpa, tree.nodeData(each.node).opt_node.unwrap() orelse continue);
     }
     return found.items;
 }
