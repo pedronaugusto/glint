@@ -647,6 +647,45 @@ test "P009 follows nothing: aliases, pointer locals, constants, comptime frames 
     try expect(.P009, "const W = struct { next: ?*W = null }; const L = struct { first: ?*W = null }; pub fn f(l: *L) void { var w: W = .{ .next = l.first }; l.first = &w; defer { var link = &l.first; while (link.* != &w) link = &link.*.?.next; link.* = w.next; } }", 0);
 }
 
+test "P009 finds a literal of run-time values, or a const of one, whose address the statement carries out of the call" {
+    // probe's anyText (packages-4): its `or` a slice of two terms the frame holds, wrapped in the
+    // union the function returns. It passed in Debug and read garbage in ReleaseFast.
+    try expect(.P009,
+        \\const Node = union(enum) { leaf: u32, @"or": []const Node };
+        \\fn term(k: u32, n: u32) Node { return .{ .leaf = k + n }; }
+        \\pub fn anyText(n: u32) Node { return .{ .@"or" = &.{ term(1, n), term(2, n) } }; }
+    , 1);
+    // A call outside `comptime` runs at run time, its arguments known or not.
+    try expect(.P009,
+        \\const Node = union(enum) { leaf: u32, @"or": []const Node };
+        \\fn term(k: u32, n: u32) Node { return .{ .leaf = k + n }; }
+        \\pub fn anyText() Node { return .{ .@"or" = &.{ term(1, 7), term(2, 7) } }; }
+    , 1);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { return &.{ n, n + 1 }; }", 1);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { return &[_]u32{ n, n + 1 }; }", 1);
+    try expect(.P009, "const S = struct { v: u32 }; pub fn f(n: u32) *const S { return &S{ .v = n }; }", 1);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { const pair = [_]u32{ n, n + 1 }; return &pair; }", 1);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { var m = n; m += 1; const k = m * 2; return &.{k}; }", 1);
+    try expect(.P009, "pub fn f(c: bool, n: u32) []const u32 { return if (c) &.{n} else &.{}; }", 1);
+    try expect(.P009, "const P = struct { a: []const u32, b: u32 }; pub fn f(n: u32) P { return .{ .a = &.{n}, .b = n }; }", 1);
+    try expect(.P009, "var g: []const u32 = &.{}; pub fn f(n: u32) void { g = &.{n}; }", 1);
+}
+
+test "P009 leaves a literal of values known at compile time, one under comptime or in an inline fn, and one handed to a call" {
+    try expect(.P009, "pub fn f() []const u32 { return &.{ 1, 2 }; }", 0);
+    try expect(.P009, "pub fn f() []const u32 { return &.{}; }", 0);
+    try expect(.P009, "const K = 3; pub fn f(comptime n: u32) []const u32 { return &.{ n, K, @sizeOf(u32) }; }", 0);
+    try expect(.P009, "pub fn f(T: type) []const usize { return &.{@sizeOf(T)}; }", 0);
+    try expect(.P009, "pub fn f(a: [4]u8) []const usize { return &.{a.len}; }", 0);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { const pair = [_]u32{ 1, 2 }; _ = n; return &pair; }", 0);
+    try expect(.P009, "pub inline fn f(n: u32) []const u32 { return &.{n}; }", 0);
+    try expect(.P009, "fn twice(comptime n: u32) []const u32 { return comptime &.{ n, n }; } pub fn f() []const u32 { return twice(2); }", 0);
+    try expect(.P009, "inline fn one(n: u32) u32 { return n; } pub fn f() []const u32 { return &.{one(1)}; }", 0);
+    try expect(.P009, "fn sum(xs: []const u32) u32 { var t: u32 = 0; for (xs) |x| t += x; return t; } pub fn f(n: u32) u32 { return sum(&.{ n, n }); }", 0);
+    try expect(.P009, "pub fn f(n: u32) [2]u32 { return .{ n, n }; }", 0);
+    try expect(.P009, "const T = struct { cur: ?[]const u32 = null }; pub fn f(t: *T, n: u32) void { t.cur = &.{n}; defer t.cur = null; }", 0);
+}
+
 test "P008 finds identifying integers of one type meeting, not other integers" {
     try expect(.P008,
         \\const NodeIndex = u32;

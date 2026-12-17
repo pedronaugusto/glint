@@ -11,6 +11,16 @@
 //! - a store of one, in the same statement, into a container's variable (`registered = &x`), into
 //!   memory a parameter points at (`p.next = &x`, `p.* = &x`), or by `@atomicStore` there.
 //!
+//! A `const` of the body whose value is known only at run time lives in the frame as a `var` does
+//! (`const pair = [_]u32{ n, n + 1 }; return &pair;`), and so does a literal of such values whose
+//! address is taken (`&.{ term(a, n), term(b, n) }`, `&[_]u32{n}`, `&S{ .v = n }`): Zig accepts
+//! each, and the pointer reads the next call's frame. A value is known only at run time where it
+//! names a parameter that is not `comptime`, a `var` of the body, or such a `const`, outside a
+//! type, a size and an array's `len`. A literal of known values is a constant the binary holds,
+//! and a literal in an `inline fn` lives in its caller's frame: neither is reported. What the
+//! statement carries is its value and each part of it a literal puts in an aggregate or an `if`
+//! chooses (`return .{ .@"or" = &.{ ... } }`).
+//!
 //! A store the function undoes is none: a `defer` that runs after it and assigns the same place,
 //! or one that names the local (it may unlink the address). Nothing inside `comptime` or in a
 //! function returning `type` counts, where frames are comptime memory. A clean run never
@@ -27,6 +37,8 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     const self: Walk = .{ .c = c, .rule = rule, .tree = tree, .model = model };
+    var parts: std.ArrayList(Ast.Node.Index) = .empty;
+    defer parts.deinit(c.allocator);
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         // What leaves the statement, and the place it is stored into (none for a return).
@@ -46,19 +58,39 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         };
         if (c.inTest(tree.nodeMainToken(node))) continue;
         const function = self.enclosing(node) orelse continue;
-        const local = (try self.frameAddress(operand, function)) orelse continue;
-        if (place) |target| {
-            if (!self.outlives(target)) continue;
-            if (try self.restored(function, target, node) or self.unlinked(function, node, local)) continue;
+        if (place) |target| if (!self.outlives(target)) continue;
+        parts.clearRetainingCapacity();
+        try self.carried(operand, &parts);
+        for (parts.items) |part| {
+            const frame = (try self.frameAddress(part, function)) orelse continue;
+            if (place) |target| {
+                if (try self.restored(function, target, node)) continue;
+                switch (frame) {
+                    .local => |local| if (self.unlinked(function, node, local)) continue,
+                    .literal => {},
+                }
+            }
+            const message = switch (frame) {
+                .local => |local| blk: {
+                    const name = model.declarations[@backingInt(local)].name;
+                    break :blk if (place == null)
+                        try c.allocator.print("returns a pointer into local '{s}', which the return frees", .{name})
+                    else
+                        try c.allocator.print("stores a pointer into local '{s}' where it outlives the call that frees it", .{name});
+                },
+                .literal => if (place == null)
+                    try c.allocator.dupe(u8, "returns a pointer to a literal of run-time values, which the call's frame holds and the return frees")
+                else
+                    try c.allocator.dupe(u8, "stores a pointer to a literal of run-time values, which the call's frame holds, where it outlives the call"),
+            };
+            try c.at(rule, tree.nodeMainToken(part), message);
         }
-        const name = model.declarations[@backingInt(local)].name;
-        const message = if (place == null)
-            try c.allocator.print("returns a pointer into local '{s}', which the return frees", .{name})
-        else
-            try c.allocator.print("stores a pointer into local '{s}' where it outlives the call that frees it", .{name});
-        try c.at(rule, tree.nodeMainToken(operand), message);
     }
 }
+
+/// What a statement carries out of the call that may point into its frame: a local of the body,
+/// or a literal of run-time values whose address is taken.
+const Frame = union(enum) { local: Model.Declaration.Id, literal };
 
 const Walk = struct {
     c: *Context,
@@ -86,14 +118,39 @@ const Walk = struct {
         return null;
     }
 
-    /// The `var` of `function`'s own (not `comptime`) that the written value is a pointer into:
-    /// `&x`, `&x.f`, `&x[i]` of a value `x` that is no pointer, or a slice of an array `x`.
-    fn frameAddress(self: Walk, written: Ast.Node.Index, function: Ast.Node.Index) Context.Error!?Model.Declaration.Id {
+    /// `written` and each part of it a literal puts in an aggregate or an `if` with an `else`
+    /// chooses, through parentheses: what the statement carries out whole.
+    fn carried(self: Walk, written: Ast.Node.Index, out: *std.ArrayList(Ast.Node.Index)) Context.Error!void {
+        const tree = self.tree;
+        const node = syntax.ungrouped(tree, written);
+        try out.append(self.c.allocator, node);
+        var buffer: [2]Ast.Node.Index = undefined;
+        if (tree.fullStructInit(&buffer, node)) |init| {
+            for (init.ast.fields) |field| try self.carried(field, out);
+        } else if (tree.fullArrayInit(&buffer, node)) |init| {
+            for (init.ast.elements) |element| try self.carried(element, out);
+        } else if (tree.fullIf(node)) |choice| {
+            const otherwise = choice.ast.else_expr.unwrap() orelse return;
+            try self.carried(choice.ast.then_expr, out);
+            try self.carried(otherwise, out);
+        }
+    }
+
+    /// What of `function`'s own frame the written value is a pointer into: a local of its body
+    /// (a `var`, or a `const` known only at run time; not `comptime`), by `&x`, `&x.f`, `&x[i]` of
+    /// a value `x` that is no pointer or by a slice of an array `x`; or a literal of run-time
+    /// values whose address is taken, outside an `inline fn`.
+    fn frameAddress(self: Walk, written: Ast.Node.Index, function: Ast.Node.Index) Context.Error!?Frame {
         const tree = self.tree;
         const node = syntax.ungrouped(tree, written);
         switch (tree.nodeTag(node)) {
             .address_of => {
                 var at = syntax.ungrouped(tree, tree.nodeData(node).node);
+                var buffer: [2]Ast.Node.Index = undefined;
+                if (tree.fullStructInit(&buffer, at) != null or tree.fullArrayInit(&buffer, at) != null) {
+                    if (self.inlined(function) or !self.runTime(at, function, 0)) return null;
+                    return .literal;
+                }
                 var steps: usize = 0;
                 while (true) : (steps += 1) switch (tree.nodeTag(at)) {
                     .field_access => at = syntax.ungrouped(tree, tree.nodeData(at).node_and_token[0]),
@@ -103,18 +160,19 @@ const Walk = struct {
                 const d = self.variable(at, function) orelse return null;
                 // A path through a pointer the local holds reaches the pointed memory.
                 if (steps != 0 and !try self.held(at, false)) return null;
-                return d;
+                return .{ .local = d };
             },
             .slice_open, .slice, .slice_sentinel => {
                 const sliced = syntax.ungrouped(tree, (tree.fullSlice(node) orelse return null).ast.sliced);
                 const d = self.variable(sliced, function) orelse return null;
-                return if (try self.held(sliced, true)) d else null;
+                return if (try self.held(sliced, true)) .{ .local = d } else null;
             },
             else => return null,
         }
     }
 
-    /// The `var` an identifier names, declared in `function`'s body, not `comptime`.
+    /// The local an identifier names, declared in `function`'s body, not `comptime`: a `var`, or a
+    /// `const` whose value is known only at run time.
     fn variable(self: Walk, identifier: Ast.Node.Index, function: Ast.Node.Index) ?Model.Declaration.Id {
         if (self.tree.nodeTag(identifier) != .identifier) return null;
         const reference = self.model.reference(identifier) orelse return null;
@@ -122,8 +180,113 @@ const Walk = struct {
         const record = self.model.declarations[@backingInt(d)];
         if (record.kind != .variable or self.enclosing(record.node) != function) return null;
         const decl = self.tree.fullVarDecl(record.node) orelse return null;
-        if (decl.comptime_token != null or self.tree.tokenTag(decl.ast.mut_token) != .keyword_var) return null;
-        return d;
+        if (decl.comptime_token != null) return null;
+        if (self.tree.tokenTag(decl.ast.mut_token) == .keyword_var) return d;
+        const value = decl.ast.init_node.unwrap() orelse return null;
+        return if (self.runTime(value, function, 0)) d else null;
+    }
+
+    /// Whether `function` is an `inline fn`, whose locals and literals live in its caller's frame.
+    fn inlined(self: Walk, function: Ast.Node.Index) bool {
+        var buffer: [1]Ast.Node.Index = undefined;
+        const proto = self.tree.fullFnProto(&buffer, self.tree.nodeData(function).node_and_node[0]) orelse return false;
+        const token = proto.extern_export_inline_token orelse return false;
+        return self.tree.tokenTag(token) == .keyword_inline;
+    }
+
+    /// Whether the value of `node`, in `function`'s body, is known only at run time: it names, as
+    /// a value, a parameter that is not `comptime` nor a type, a `var` of the body, or a `const` of
+    /// the body whose own value is (four `const`s deep); or it calls a function of the file that
+    /// is not `inline` and returns no type nor comptime number, a call outside `comptime` running
+    /// at run time whatever its arguments. A name read only for its type, its size or an array's
+    /// `len` is known at compile time whatever it names, as one under `comptime` is.
+    fn runTime(self: Walk, node: Ast.Node.Index, function: Ast.Node.Index, depth: u8) bool {
+        const tree = self.tree;
+        const opens = tree.firstToken(node);
+        const closes = tree.lastToken(node);
+        for (tree.nodes.items(.tag), 0..) |tag, k| {
+            const call = switch (tag) {
+                .identifier => false,
+                .call_one, .call_one_comma, .call, .call_comma => true,
+                else => continue,
+            };
+            const found: Ast.Node.Index = @fromBackingInt(@intCast(k));
+            const at = tree.nodeMainToken(found);
+            if (at < opens or at > closes) continue;
+            if (self.compileTime(found, node)) continue;
+            if (call) {
+                if (self.callsRunTime(found)) return true;
+                continue;
+            }
+            const identifier = found;
+            const reference = self.model.reference(identifier) orelse continue;
+            const d = reference.declaration orelse continue;
+            const record = self.model.declarations[@backingInt(d)];
+            if (self.enclosing(record.node) != function) continue;
+            switch (record.kind) {
+                .parameter => {
+                    if (record.token > 0 and tree.tokenTag(record.token - 1) == .keyword_comptime) continue;
+                    if (tree.nodeTag(record.node) == .identifier) {
+                        const named = tree.tokenSlice(tree.nodeMainToken(record.node));
+                        if (std.mem.eql(u8, named, "type") or std.mem.eql(u8, named, "comptime_int") or std.mem.eql(u8, named, "comptime_float")) continue;
+                    }
+                    return true;
+                },
+                .variable => {
+                    const decl = tree.fullVarDecl(record.node) orelse continue;
+                    if (decl.comptime_token != null) continue;
+                    if (tree.tokenTag(decl.ast.mut_token) == .keyword_var) return true;
+                    if (depth >= 4) continue;
+                    const value = decl.ast.init_node.unwrap() orelse continue;
+                    if (self.runTime(value, function, depth + 1)) return true;
+                },
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    /// Whether `call` names a function of the file that runs at run time where it is called outside
+    /// `comptime`: not `inline`, and returning neither a type nor a comptime number.
+    fn callsRunTime(self: Walk, call: Ast.Node.Index) bool {
+        const tree = self.tree;
+        var buffer: [1]Ast.Node.Index = undefined;
+        const callee = syntax.ungrouped(tree, (tree.fullCall(&buffer, call) orelse return false).ast.fn_expr);
+        if (tree.nodeTag(callee) != .identifier) return false;
+        const reference = self.model.reference(callee) orelse return false;
+        const d = reference.declaration orelse return false;
+        const record = self.model.declarations[@backingInt(d)];
+        if (record.kind != .function) return false;
+        var proto_buffer: [1]Ast.Node.Index = undefined;
+        const proto = tree.fullFnProto(&proto_buffer, record.node) orelse return false;
+        if (proto.extern_export_inline_token) |token| if (tree.tokenTag(token) == .keyword_inline) return false;
+        const result = proto.ast.return_type.unwrap() orelse return false;
+        if (tree.nodeTag(result) != .identifier) return true;
+        const named = tree.tokenSlice(tree.nodeMainToken(result));
+        return !(std.mem.eql(u8, named, "type") or std.mem.eql(u8, named, "comptime_int") or std.mem.eql(u8, named, "comptime_float") or std.mem.eql(u8, named, "noreturn"));
+    }
+
+    /// Whether `identifier`, inside `root`, is read at compile time whatever it names: under
+    /// `comptime`, a type, a builtin that reads a type or a size, or as an array's `len`.
+    fn compileTime(self: Walk, identifier: Ast.Node.Index, root: Ast.Node.Index) bool {
+        const tree = self.tree;
+        var at = identifier;
+        while (at != root) {
+            const parent = self.model.parentOf(at) orelse return false;
+            switch (tree.nodeTag(parent)) {
+                .@"comptime", .array_type, .array_type_sentinel, .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range, .optional_type, .error_union => return true,
+                .field_access => if (std.mem.eql(u8, tree.tokenSlice(tree.nodeData(parent).node_and_token[1]), "len")) return true,
+                .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
+                    const name = syntax.builtinName(tree, parent) orelse "";
+                    for ([_][]const u8{ "@TypeOf", "@sizeOf", "@alignOf", "@bitSizeOf", "@typeInfo", "@typeName", "@offsetOf", "@bitOffsetOf", "@hasField", "@hasDecl", "@FieldType" }) |reads| {
+                        if (std.mem.eql(u8, name, reads)) return true;
+                    }
+                },
+                else => {},
+            }
+            at = parent;
+        }
+        return false;
     }
 
     /// Whether the local's value is held in its own memory in every build: its type is known
