@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- P009 reports the address of a literal of run-time values carried out of the call, and a `const` of the body whose value is known only at run time: `return .{ .@"or" = &.{ term(body, bytes), term(title, bytes) } }` returned a slice of two terms the frame holds, which Zig accepts. probe's parse tests passed in Debug and read garbage in ReleaseFast and on other hosts, glint silent (packages-4). A run-time value names a parameter not `comptime`, a `var` or such a `const`, or calls a function of the file that is not `inline`, since a call outside `comptime` runs at run time whatever its arguments. The statement carries each part of its value an aggregate literal holds or an `if` chooses. A literal of compile-time values, one under `comptime` and one in an `inline fn` stay silent. Soundness: P009's aggregate and branch rows gain a hole and a twin.
+
 ## [0.9.1] - 2026-12-19
 
 ### Fixed
