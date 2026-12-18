@@ -17,18 +17,23 @@ const configure = @import("cli.zig").configure;
 const Compiled = @import("Compiled.zig");
 const Dwarf = Compiled.Dwarf;
 
-/// `run` over each example, then over shakedown's cases: an example with a few bytes changed,
-/// cut or added, or any bytes, up to `size`. `run` says whether it accepted the input, and some
-/// case must be accepted.
-fn property(comptime size: usize, comptime run: fn ([]const u8) anyerror!bool, examples: []const []const u8) !void {
-    const Any = struct {
+/// `run` over shakedown's cases (`body`, which each test hands `shakedown.check` with its examples
+/// in its own body, where a fuzzing build's first pass finds it): an example with a few bytes
+/// changed, cut or added, or any bytes, up to `size`; and over each example (`examples`). `run`
+/// says whether it accepted the input, and some case must be accepted (`reach`).
+fn Mutated(comptime size: usize, comptime run: fn ([]const u8) anyerror!bool) type {
+    return struct {
+        const reach: shakedown.CheckOptions = .{ .reach = &.{"accepted"} };
+
         fn body(given: []const []const u8, c: *shakedown.Case) anyerror!void {
             var buffer: [size]u8 = undefined;
             if (try run(shakedown.gen.mutated(c.source, &buffer, given))) c.reached("accepted");
         }
+
+        fn examples(list: []const []const u8) !void {
+            for (list) |text| _ = try run(text);
+        }
     };
-    for (examples) |text| _ = try run(text);
-    try shakedown.check(std.testing.allocator, examples, Any.body, .{ .reach = &.{"accepted"} });
 }
 
 fn suppressions(bytes: []const u8) anyerror!bool {
@@ -47,11 +52,13 @@ fn suppressions(bytes: []const u8) anyerror!bool {
 }
 
 test "fuzz: suppression and escape comments" {
-    try property(2048, suppressions, &.{
+    const examples: []const []const u8 = &.{
         Suppression.opening ++ "Z026 -- the reason\nfn f() void {}\n",
         "pub fn f() void {} " ++ Suppression.opening ++ "Z026, P006 -- two rules\n",
         "// " ++ Suppression.keyword ++ "\n" ++ Suppression.opening ++ "-- \n",
-    });
+    };
+    try Mutated(2048, suppressions).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(2048, suppressions).body, Mutated(2048, suppressions).reach);
 }
 
 fn lintRules(bytes: []const u8) anyerror!bool {
@@ -70,12 +77,14 @@ fn lintRules(bytes: []const u8) anyerror!bool {
 }
 
 test "fuzz: a package's lint_rules table" {
-    try property(4096, lintRules, &.{
+    const examples: []const []const u8 = &.{
         "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = \"X001\", .name = \"x\", .kind = .ban, .reads = .syntax, .default = .off, .purpose = \"p\" }} };",
         "pub const lint_rules = .{ .version = 1 };",
         "pub const lint_rules = .{ .version = 2, .replaces = .{.{ .decl = @This(), .why = \"w\" }} };",
         "pub const lint_rules = 3;",
-    });
+    };
+    try Mutated(4096, lintRules).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(4096, lintRules).body, Mutated(4096, lintRules).reach);
 }
 
 fn linted(bytes: []const u8) anyerror!bool {
@@ -97,12 +106,14 @@ fn linted(bytes: []const u8) anyerror!bool {
 }
 
 test "fuzz: a file linted by the built-in rules" {
-    try property(2048, linted, &.{
+    const examples: []const []const u8 = &.{
         "const std = @import(\"std\");\npub fn main() void { std.debug.print(\"x\", .{}); }\n",
         "pub fn f(a: ?u8) u8 { return a orelse 0; }\n",
         "fn g() !void {} pub fn f() void { g() catch {}; }\n",
         "pub fn f( { ",
-    });
+    };
+    try Mutated(2048, linted).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(2048, linted).body, Mutated(2048, linted).reach);
 }
 
 fn configured(bytes: []const u8) anyerror!bool {
@@ -118,13 +129,15 @@ fn configured(bytes: []const u8) anyerror!bool {
 }
 
 test "fuzz: the configuration JSON" {
-    try property(4096, configured, &.{
+    const examples: []const []const u8 = &.{
         "{\"profile\": \"reviewed\", \"rules\": [{\"id\": \"Z026\", \"level\": \"gate\"}]}",
         "{\"profile\": \"reviewed\", \"max_line_length\": 120, \"disallowed\": [{\"source\": \"std\", \"declaration\": \"debug.print\", \"reason\": \"r\", \"replacement\": \"x\"}]}",
         "{\"function_exceptions\": [{\"function\": \"f\", \"lines\": 200, \"reason\": \"r\"}]}",
         "{\"profile\": \"reviewed\", \"max_parameters\": 4, \"max_nesting\": 3, \"max_stack_array\": 4096, \"rules\": [{\"id\": \"P013\", \"level\": \"report\"}]}",
         "{",
-    });
+    };
+    try Mutated(4096, configured).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(4096, configured).body, Mutated(4096, configured).reach);
 }
 
 fn indexed(bytes: []const u8) anyerror!bool {
@@ -145,5 +158,7 @@ test "fuzz: a binary's DWARF, parsed and indexed" {
     const example = try Dwarf.sampleForTests(gpa);
     defer gpa.free(example);
     try std.testing.expect(try indexed(example));
-    try property(16384, indexed, &.{example});
+    const examples: []const []const u8 = &.{example};
+    try Mutated(16384, indexed).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(16384, indexed).body, Mutated(16384, indexed).reach);
 }
