@@ -1559,7 +1559,8 @@ pub fn program(self: *Typed, file: Project.FileId) Error!bool {
 
 /// Whether a caller outside the file can name what is declared in `scope`, as Z012 reads the
 /// package's surface: `Model.surfaceReachable`, or a container a private declaration holds that
-/// a public constant the surface reaches names (`pub const Api = Impl;`).
+/// a public constant the surface reaches names (`pub const Api = Impl;`). Nothing a test block
+/// declares is.
 pub fn onSurface(self: *Typed, file: Project.FileId, scope: Model.Scope.Id) Error!bool {
     const model = &self.project.at(file).model;
     const tree = &self.project.at(file).file.tree;
@@ -1580,6 +1581,9 @@ pub fn onSurface(self: *Typed, file: Project.FileId, scope: Model.Scope.Id) Erro
             if (decl.public or decl.exported) continue;
             return if (inner) |container| self.aliasedOnSurface(file, container) else false;
         },
+        // What a test block declares no caller names: a test is no signature, whatever its
+        // file exports (shakedown 5987f8b's Clock.zig, a case table's struct written in a test).
+        .@"test" => return false,
         else => {},
     };
     return true;
