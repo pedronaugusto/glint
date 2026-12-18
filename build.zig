@@ -240,10 +240,9 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // The packages a consumer's build reaches through glint's manifest.
-    const ensign_dependency = p.dependency("ensign", .{ .target = target, .optimize = optimize });
-    const packages = [_]*std.Build.Dependency{ aegis_dependency, ensign_dependency, ensign_dependency.builder.dependency("xenoglyph", .{ .target = target, .optimize = optimize }), ensign_dependency.builder.dependency("aegis", .{ .target = target, .optimize = optimize }) };
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "glint", .program = p.path("ci/consumer.zig"), .modules = &.{"glint"}, .packages = &packages });
+    // A project that depends on glint by path, with the packages its manifest names: the build a
+    // consumer gets.
+    tools.preflight.addConsumerCheck(b, p, .{ .package = "glint", .program = p.path("ci/consumer.zig"), .modules = &.{"glint"} });
 }
 
 /// glint's version, as its manifest names it, for what glint reports about itself (SARIF's
