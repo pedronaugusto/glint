@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- A run that reaches aegis no longer crashes reading its exits (A004) over a file whose local takes a field by a computed name (`const v = @field(f, name);` in an `inline for`): the exits' names grew in the rule's memory, and an alias's in the run's, so the next name was appended through an arena that had made nothing (a null-unwrap panic in Debug, exit 139 in ReleaseFast: almanac's `Span.zig`, gantry, trials). `Governed.aliasNames` grows its caller's list in the caller's memory.
+
 ## [0.9.0] - 2026-12-18
 
 ### Breaking

@@ -711,7 +711,10 @@ pub const AliasScope = enum { unreported, program };
 /// it is also called so where that name is a declaration's or its aliases' (a use of it is
 /// then unknown, `paired`); a name `@field` computes may be any.
 pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const binding.Decl, symbol: ?[]const u8, out: *std.ArrayList([]const u8)) Context.Error!void {
-    // What it keeps in its memo stays for the run.
+    // What it keeps in its memo stays for the run; `out` and its own list grow in the caller's
+    // memory (`rule_memory`), which owns `out`: grown in the run's, `out` was a buffer the
+    // caller's next append handed an allocator that never made it (an arena that had made
+    // nothing yet read its first node as null: almanac's run over aegis, exit 139).
     const rule_memory = self.keep();
     defer self.allocator = rule_memory;
     const found = try self.memo(Aliases(among));
@@ -731,18 +734,18 @@ pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const bin
         for (self.project.imports) |edge| if (edge.target == decl.file and try self.standard(edge.from)) try stdAliasesIn(self, among, found, edge.from);
     }
     const start = out.items.len;
-    for (decls) |decl| if (found.by_origin.get(decl)) |names| try out.appendSlice(self.allocator, names.items);
+    for (decls) |decl| if (found.by_origin.get(decl)) |names| try out.appendSlice(rule_memory, names.items);
     if (symbol) |wanted| {
         var each = found.by_origin.iterator();
         while (each.next()) |entry| if (externSymbol(self.project, entry.key_ptr.*)) |own| if (std.mem.eql(u8, own, wanted)) {
-            try out.appendSlice(self.allocator, entry.value_ptr.items);
+            try out.appendSlice(rule_memory, entry.value_ptr.items);
         };
     }
     // The aliases whose value does not resolve that spell one of these names, or of theirs.
     var spelled: std.ArrayList([]const u8) = .empty;
-    for (decls) |decl| try spelled.append(self.allocator, self.project.at(decl.file).model.declarations[@backingInt(decl.index)].name);
-    if (symbol) |wanted| try spelled.append(self.allocator, wanted);
-    try spelled.appendSlice(self.allocator, out.items[start..]);
+    for (decls) |decl| try spelled.append(rule_memory, self.project.at(decl.file).model.declarations[@backingInt(decl.index)].name);
+    if (symbol) |wanted| try spelled.append(rule_memory, wanted);
+    try spelled.appendSlice(rule_memory, out.items[start..]);
     var grew = true;
     while (grew) {
         grew = false;
@@ -755,8 +758,8 @@ pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const bin
                 if (std.mem.eql(u8, name, last)) break true;
             } else false else true;
             if (!reaches) continue;
-            try spelled.append(self.allocator, alias.name);
-            try out.append(self.allocator, alias.name);
+            try spelled.append(rule_memory, alias.name);
+            try out.append(rule_memory, alias.name);
             grew = true;
         }
     }
