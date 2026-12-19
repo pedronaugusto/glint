@@ -525,3 +525,48 @@ test "publishing aegis's API turns the pack on and nothing more: a program file 
     try std.testing.expectEqual(null, std.mem.find(u8, second, "A004: "));
     try std.testing.expect(std.mem.find(u8, second, "not reached: sites in code no compiled root holds: A004 1") != null);
 }
+
+test "a run reaching aegis reads its exits' names over a file whose local takes a field by a computed name, and ends" {
+    // A004's names of aegis's exits grew in the rule's memory, and the aliases aegis's first
+    // governed type adds, which has none, in the run's: a local `@field(f, name)` in an `inline
+    // for` is such an alias, whose name no exit spells. The next exit's name was then appended
+    // through an arena that had made nothing, which read its first node as null: exit 139 on
+    // almanac's Span.zig, gantry and trials.
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const manifest = try a.print(".{{ .name = .aegis, .version = \"0.2.1\", .fingerprint = 0x{x}, .paths = .{{\"\"}} }}\n", .{aegis_sources.package.fingerprint});
+    defer a.free(manifest);
+    try tmp.dir.createDirPath(std.testing.io, "aegis");
+    var tree = try tmp.dir.openDir(std.testing.io, "aegis", .{});
+    defer tree.close(std.testing.io);
+    try aegis_sources.writeTree(a, std.testing.io, tree);
+    try tree.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = manifest });
+    try tmp.dir.createDirPath(std.testing.io, "lib/std");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "lib/std/std.zig", .data = "" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "span.zig", .data =
+        \\const aegis = @import("aegis");
+        \\
+        \\pub const Small = aegis.int.Ranged(u32, 0, 9);
+        \\
+        \\pub const Signed = struct { a: i64 = 0, b: i64 = 0 };
+        \\
+        \\pub fn positive(f: Signed) bool {
+        \\    var any = false;
+        \\    inline for (@typeInfo(Signed).@"struct".field_names) |name| {
+        \\        const v = @field(f, name);
+        \\        any = any or v > 0;
+        \\    }
+        \\    return any;
+        \\}
+        \\
+    });
+    var status: u8 = undefined;
+    const output = try runOnFiles(a, &tmp, &.{ "--zig-lib-path=lib", "--module", "aegis=aegis/src/root.zig" }, &.{"span.zig"}, &status);
+    defer a.free(output);
+    // The run ends with its report. With no std beside it, aegis's bans of std's declarations
+    // are unread (exit 2); A004 read every exit's name, and the run counted what it could not
+    // reach.
+    try std.testing.expectEqual(@as(u8, 2), status);
+    try std.testing.expect(std.mem.find(u8, output, "not reached: sites in code no compiled root holds:") != null);
+}
