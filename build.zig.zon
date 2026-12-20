@@ -1,18 +1,18 @@
 .{
     .name = .glint,
-    .version = "0.9.2",
+    .version = "0.10.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x77d01758a12937de,
     .paths = .{ "build.zig", "build.zig.zon", "ci/layer_files.zig", "src", "examples", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",
-            .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
+            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.1#45d8faea58d7a5c1b94367dd075007ec50bc02f1",
-            .hash = "ensign-0.4.1-6eMTDzO-BQCAFlVHXFEpPg2KC6_871srsftzdW34kbQc",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.2#ab4bff331e9de7793e88ffb994357110c1526376",
+            .hash = "ensign-0.4.2-6eMTDybABQDqcoxem_cOyWsedvvCv9bh2jbskj6ItdyF",
         },
     },
     .dev_dependencies = .{
@@ -22,8 +22,8 @@
         },
 
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown#f0a774c863ea766fc160e6084a9b580a8c0eb93b",
-            .hash = "shakedown-0.7.0-BR8U42nOHACeWEaVduefdoCZ7pmy2kI55wo4oZwMGg5Q",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.0#b92eb37a348af71e193068369c13ad9ff45f7d5f",
+            .hash = "shakedown-0.8.0-BR8U402uHQCxCM_tR_VVDF3Ub8vARHbSZtM_MGNyRZG4",
         },
     },
 }

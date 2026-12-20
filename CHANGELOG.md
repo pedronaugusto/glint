@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
 ### Breaking
 
 - `Project.Source` holds the imports its file makes and those that reach it (`imports`, `importers`), and `Context` whether the configuration's `test_inputs` name its file (`test_input`): a caller that writes either by literal fills them; `Project.init` and the runner do.
@@ -20,6 +22,9 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A project's lint takes less time: a file's imports and importers (`Project.importsOf`, `Project.importersOf`, both new), a function's `return`s, the container on a compiled type's line and a local's place in its file are read by an index, where each was a search of the whole project or file at every question.
 - P015 names aegis's `handle.SlotPool` alone as the one pool that holds the elements: the `RunPool` in aegis 0.5.0 can stop on a run's free.
 - Development on preflight 0.23.1, the workflow generated for it; `site` in ci/preflight.json says what the package is in a release's `site.json`. The consumer check no longer lists its packages by hand (`.packages`, gone in preflight 0.21): its build reads what a fetch of the package brings from its manifest.
+- Development on shakedown 0.8.0, a release, where it pinned shakedown at f0a774c: preflight 0.23.1's
+  release run refuses a pin that is not a tag.
+- Pins aegis 0.5.1 and ensign 0.4.2.
 
 ### Fixed
 
