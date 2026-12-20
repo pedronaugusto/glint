@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-20
+
 ### Fixed
 
 - P009 missed a literal of run-time values a `switch` prong or a labeled block gives to the return, and missed every site in test code: cloak's `records` (`return switch (size) { ..., else => &.{size} }`, a helper of `src/tls/offload/freebsd_test.zig`) returned its frame, which its FreeBSD nightly read once the stack moved (run 50560350712), glint silent. The statement now carries what any choice gives, as `syntax.valuesOf` reads it: an `if`'s or a `switch`'s results, the `break`s out of a labeled block or loop, both sides of `orelse` and `catch`; a part under `comptime` is a constant. Test code is read as any other: a test's helper reads the next call's frame as production code does, and both sites found so far (cloak's, probe's `anyText`) were in test files.
