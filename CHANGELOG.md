@@ -19,6 +19,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - A project's lint takes less time: a file's imports and importers (`Project.importsOf`, `Project.importersOf`, both new), a function's `return`s, the container on a compiled type's line and a local's place in its file are read by an index, where each was a search of the whole project or file at every question.
 - P015 names aegis's `handle.SlotPool` alone as the one pool that holds the elements: the `RunPool` in aegis 0.5.0 can stop on a run's free.
+- Development on preflight 0.23.1, the workflow generated for it; `site` in ci/preflight.json says what the package is in a release's `site.json`. The consumer check no longer lists its packages by hand (`.packages`, gone in preflight 0.21): its build reads what a fetch of the package brings from its manifest.
 
 ### Fixed
 
