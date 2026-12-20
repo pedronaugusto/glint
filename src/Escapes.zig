@@ -18,13 +18,16 @@
 //! names a parameter that is not `comptime`, a `var` of the body, or such a `const`, outside a
 //! type, a size and an array's `len`. A literal of known values is a constant the binary holds,
 //! and a literal in an `inline fn` lives in its caller's frame: neither is reported. What the
-//! statement carries is its value and each part of it a literal puts in an aggregate or an `if`
-//! chooses (`return .{ .@"or" = &.{ ... } }`).
+//! statement carries is its value and each part of it a literal puts in an aggregate, or a choice
+//! gives (`syntax.valuesOf`: an `if`'s or a `switch`'s results, the `break`s out of a labeled block,
+//! both sides of `orelse` and `catch`): `return .{ .@"or" = &.{ ... } }`, `return switch (n) { ...,
+//! else => &.{n} }`. A part under `comptime` is a constant, as the statement's own value is.
 //!
 //! A store the function undoes is none: a `defer` that runs after it and assigns the same place,
 //! or one that names the local (it may unlink the address). Nothing inside `comptime` or in a
-//! function returning `type` counts, where frames are comptime memory. A clean run never
-//! certifies lifetimes.
+//! function returning `type` counts, where frames are comptime memory. Test code is read as any
+//! other: a test's helper that returns its frame reads the next call's as production code does
+//! (cloak's `records`, probe's `anyText`). A clean run never certifies lifetimes.
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
@@ -56,12 +59,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             },
             else => continue,
         };
-        if (c.inTest(tree.nodeMainToken(node))) continue;
         const function = self.enclosing(node) orelse continue;
         if (place) |target| if (!self.outlives(target)) continue;
         parts.clearRetainingCapacity();
         try self.carried(operand, &parts);
         for (parts.items) |part| {
+            // A part under `comptime` (`return comptime &.{f(2)}`) is a constant the binary holds.
+            if (self.enclosing(part) != function) continue;
             const frame = (try self.frameAddress(part, function)) orelse continue;
             if (place) |target| {
                 if (try self.restored(function, target, node)) continue;
@@ -118,8 +122,11 @@ const Walk = struct {
         return null;
     }
 
-    /// `written` and each part of it a literal puts in an aggregate or an `if` with an `else`
-    /// chooses, through parentheses: what the statement carries out whole.
+    /// `written` and each part of it a literal puts in an aggregate or a choice gives, through
+    /// parentheses: what the statement carries out whole. A choice's parts are its values as
+    /// `syntax.valuesOf` reads them from the syntax alone (an `if`'s or a `switch`'s results, the
+    /// `break`s out of a labeled block or loop, both sides of `orelse` and `catch`, through `try`
+    /// and `comptime`); where it cannot, the choice is carried as itself.
     fn carried(self: Walk, written: Ast.Node.Index, out: *std.ArrayList(Ast.Node.Index)) Context.Error!void {
         const tree = self.tree;
         const node = syntax.ungrouped(tree, written);
@@ -129,10 +136,10 @@ const Walk = struct {
             for (init.ast.fields) |field| try self.carried(field, out);
         } else if (tree.fullArrayInit(&buffer, node)) |init| {
             for (init.ast.elements) |element| try self.carried(element, out);
-        } else if (tree.fullIf(node)) |choice| {
-            const otherwise = choice.ast.else_expr.unwrap() orelse return;
-            try self.carried(choice.ast.then_expr, out);
-            try self.carried(otherwise, out);
+        } else switch (try syntax.valuesOf(self.c.allocator, tree, self.model, node)) {
+            // A value of no choosing form is its own one leaf, already carried.
+            .leaves => |leaves| for (leaves) |leaf| if (leaf != node) try self.carried(leaf, out),
+            .unknown => {},
         }
     }
 

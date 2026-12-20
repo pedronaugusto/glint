@@ -1,6 +1,6 @@
 .{
     // P009 reads what its statement shows (src/Escapes.zig): the rows a statement alone cannot
     // show have no case.
-    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .operator, .conversion, .unwrap },
-    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .jump, .inline_loop, .operator, .conversion, .unwrap },
+    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .deferred, .inline_loop, .operator, .conversion, .unwrap },
+    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .inline_loop, .operator, .conversion, .unwrap },
 }
