@@ -686,6 +686,40 @@ test "P009 leaves a literal of values known at compile time, one under comptime 
     try expect(.P009, "const T = struct { cur: ?[]const u32 = null }; pub fn f(t: *T, n: u32) void { t.cur = &.{n}; defer t.cur = null; }", 0);
 }
 
+test "P009 follows what a switch, a labeled block, a loop, orelse and catch give to the statement" {
+    // cloak's records (src/tls/offload/freebsd_test.zig): one prong a literal of the parameter, which
+    // the return frees; its FreeBSD nightly read the next call's frame once the stack moved.
+    try expect(.P009,
+        \\fn records(size: usize) []const usize {
+        \\    return switch (size) {
+        \\        1 << 14 => &.{1 << 14},
+        \\        (1 << 14) + 1 => &.{ 1 << 14, 1 },
+        \\        else => &.{size},
+        \\    };
+        \\}
+    , 1);
+    try expect(.P009, "pub fn f(n: u32) []const u32 { return blk: { if (n == 0) break :blk &.{}; break :blk &.{n}; }; }", 1);
+    try expect(.P009, "pub fn f(xs: []const u32, n: u32) []const u32 { return for (xs) |x| { if (x == n) break &.{n}; } else &.{}; }", 1);
+    try expect(.P009, "pub fn f(o: ?[]const u32, n: u32) []const u32 { return o orelse &.{n}; }", 1);
+    try expect(.P009, "fn g() ![]const u32 { return error.Gone; } pub fn f(n: u32) []const u32 { return g() catch &.{n}; }", 1);
+    try expect(.P009, "var g: *u32 = undefined; pub fn f(k: u8) void { var a: u32 = 1; var b: u32 = 2; a += k; b += k; g = switch (k) { 0 => &a, else => &b }; }", 2);
+    try expect(.P009, "const P = struct { a: []const u32 }; pub fn f(n: u32, c: bool) P { return .{ .a = switch (c) { true => &.{n}, false => &.{} } }; }", 1);
+    try expect(.P009, "var g: []const u32 = &.{}; pub fn f(n: u32, k: u8) void { g = switch (k) { 0 => &.{}, else => &.{n} }; }", 1);
+    // Test code is read too: a test's helper reads the next call's frame as production code does.
+    try expect(.P009, "test { const S = struct { fn f(n: u32) []const u32 { return switch (n) { 0 => &.{}, else => &.{n} }; } }; _ = S.f(1); }", 1);
+}
+
+test "P009 leaves what a switch or labeled block gives where every value is known at compile time, under comptime, in an inline fn or handed to a call" {
+    try expect(.P009, "fn records(size: usize) []const usize { return switch (size) { 1 => &.{1}, else => &.{ 1, 2 } }; }", 0);
+    try expect(.P009, "pub fn f() []const u32 { return blk: { break :blk &.{ 1, 2 }; }; }", 0);
+    try expect(.P009, "pub fn f(comptime k: u8) []const u8 { return switch (k) { 0 => &.{}, else => &.{k} }; }", 0);
+    try expect(.P009, "pub inline fn f(n: u32) []const u32 { return switch (n) { 0 => &.{}, else => &.{n} }; }", 0);
+    try expect(.P009, "fn three() u32 { return 3; } pub fn f() []const u32 { return comptime &.{three()}; }", 0);
+    try expect(.P009, "fn three() u32 { return 3; } pub fn f() []const u32 { return comptime if (@sizeOf(usize) == 8) &.{three()} else &.{}; }", 0);
+    try expect(.P009, "fn sum(xs: []const u32) u32 { var t: u32 = 0; for (xs) |x| t += x; return t; } pub fn f(n: u32, k: u8) u32 { return sum(switch (k) { 0 => &.{}, else => &.{n} }); }", 0);
+    try expect(.P009, "pub fn f(n: u32, one: *[1]u32) []const u32 { return switch (n) { 0 => &.{}, else => blk: { one[0] = n; break :blk one; } }; }", 0);
+}
+
 test "P008 finds identifying integers of one type meeting, not other integers" {
     try expect(.P008,
         \\const NodeIndex = u32;
