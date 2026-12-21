@@ -1,13 +1,5 @@
 {
   "compile_step": "check",
-  "shards": {
-    "linux": {
-      "Debug": 2
-    }
-  },
-  "links_in_one_job": [
-    "macos"
-  ],
   "hardened": true,
   "targets": [
     "x86_64-linux-gnu",
@@ -30,5 +22,28 @@
       ],
       "shards": 3
     }
-  ]
+  ],
+  "toolchain": {
+    "tag": "v0.23.1",
+    "hashes": {
+      "linux-zig-0.17.0": "N-V-__8AAJB7MAV3P1F0qfkf4dnsjeZ5LuLUV_CsguwUboWw",
+      "linux-zig-0.17.1": "N-V-__8AAAjfLQUMKekmUeZyJd1g5AyrehqXes6qYTBklypl",
+      "linux-arm-zig-0.17.0": "N-V-__8AACBDEgUhRi9A2wr9cfbK1ZbBW5wYYo6NQFVV48z_",
+      "macos-zig-0.17.0": "N-V-__8AAGheyABERIvjPsuDfjFw9MwRMv0JX8EdIoTOqRy9",
+      "windows-zig-0.17.0": "N-V-__8AAAD21QC1UCjXXe2TYsFHZwgZ7p2Df9aEfBUwl9AJ",
+      "windows-arm-zig-0.17.0": "N-V-__8AAADkuAAn1IcDSeKmISiFATWEg1TPoXo84dcAm8QS"
+    }
+  },
+  "options_seconds": {
+    "soundness-optimize=debug": 300,
+    "soundness-optimize=fast": 290,
+    "soundness-optimize=safe": 285,
+    "soundness-optimize=small": 285,
+    "unit-safe=false": 19,
+    "unit-shared=false": 16,
+    "unit-proof=true": 13,
+    "unit-safe=true": 1,
+    "unit-shared=true": 1,
+    "unit-proof=false": 1
+  }
 }

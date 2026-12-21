@@ -4,6 +4,11 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Pins aegis 0.5.1 and ensign 0.4.2, and through ensign xenoglyph 0.6.3, the family's release wave: a package on glint 0.9 that pins the wave's aegis builds one aegis and one xenoglyph (gantry 0.5.1, whose consumers built aegis 0.5.0 through glint 0.9.1 beside its own 0.5.1).
+- Development on preflight 0.23.1 and shakedown 0.8.0, released tags in place of the commits 0a1f5b9 and f0a774c the line was developed on, the workflow generated for it, as glint 0.10.0 plans it: its option values are listed (`options_seconds`), the Linux Debug suite runs in one job and each macOS link in its own, since the two shards and the one link job of 0.9.2 were sized to 0a1f5b9 and take the release tier past its 14 jobs on 0.23.1; `site` in ci/preflight.json says what the package is in a release's `site.json`.
+
 ## [0.9.2] - 2026-12-20
 
 ### Fixed

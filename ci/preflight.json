@@ -1,4 +1,5 @@
 {
+  "site": {"description": "A linter for Zig built on Zig's own parser and semantic form", "category": "development", "license": "MIT"},
   "policy": "family",
   "glint": {
     "rules": [
