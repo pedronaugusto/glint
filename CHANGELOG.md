@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-21
+
 ### Changed
 
 - Pins aegis 0.5.1 and ensign 0.4.2, and through ensign xenoglyph 0.6.3, the family's release wave: a package on glint 0.9 that pins the wave's aegis builds one aegis and one xenoglyph (gantry 0.5.1, whose consumers built aegis 0.5.0 through glint 0.9.1 beside its own 0.5.1).
