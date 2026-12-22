@@ -124,6 +124,35 @@ test "compatibility strict stale suppressions are incomplete" {
     try std.testing.expectEqual(@as(usize, 0), unjudged.stale_suppressions); // safe: explicit compile-time type selection; the value is representable in that type.
 }
 
+test "a file the rules did not read keeps its suppressions, under --fix too, and its seam is not stale" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = "fn g() !void {}\npub fn f() void {\n    " ++ ignore ++ "Z026 -- the cache is advisory\n    g() catch {};\n}\n";
+    var config = glint.Config.none();
+    config.set(.Z026, true);
+    config.set(.P007, true);
+    config.seams = &.{.{ .module = "src", .rules = &.{"P007"}, .reason = "the runtime's seam" }};
+    // An unused local, which Zig's lowering refuses, and a statement its parser does.
+    for ([_][]const u8{ program ++ "fn h() void {\n    const unused = 1;\n}\n", program ++ "fn h() void {\n    const = 1;\n}\n" }) |text| {
+        var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "src/a.zig", .bytes = text }}, &.{}, .{});
+        defer project.deinit();
+        var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+        defer report.deinit();
+        try std.testing.expect(!report.complete);
+        try std.testing.expectEqual(@as(usize, 0), report.stale_suppressions); // safe: a file no rule read judges nothing.
+        try std.testing.expect(!report.seams[0].stale);
+        try std.testing.expectEqual(@as(usize, 0), (try glint.Fix.apply(arena.allocator(), &project, &report)).len);
+    }
+    // Read whole, its suppression hides its site, and its seam holds none.
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "src/a.zig", .bytes = program }}, &.{}, .{});
+    defer project.deinit();
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expect(report.complete);
+    try std.testing.expectEqual(@as(usize, 1), report.suppressed); // safe: the one empty handler.
+    try std.testing.expect(report.seams[0].stale);
+}
+
 test "a suppression that meets a second site of its rule on its line is malformed there, and hides neither site" {
     var project = try glint.Project.init(std.testing.allocator, &.{ .{ .name = "root", .bytes = "const a = @import(\"a\"); const b = @import(\"b\"); " ++ ignore ++ "Z013 -- one site only\n" }, .{ .name = "a", .bytes = "", .selected = false }, .{ .name = "b", .bytes = "", .selected = false } }, &.{ .{ .from = 0, .spelling = "a", .target = 1 }, .{ .from = 0, .spelling = "b", .target = 2 } }, .{});
     defer project.deinit();

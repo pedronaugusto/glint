@@ -181,7 +181,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
             _ = scratch.reset(.free_all);
         };
         if (file.status != .parsed) runner.complete = false;
-        try runner.judgeSuppressions(file, known);
+        if (wasRead(source)) try runner.judgeSuppressions(file, known);
     }
     if (config.strict_suppressions and runner.stale.items.len != 0) runner.complete = false;
     std.mem.sort(Report.Diagnostic, runner.diagnostics.items, project, diagnosticLess);
@@ -194,8 +194,14 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     return .{ .arena = arena, .snapshot = project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (config.metrics) .{ .files = metrics.items, .total = total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
 }
 
+/// Whether the rules read all of `source`: where they did not, a site none of them met may still
+/// be there.
+fn wasRead(source: *const Project.Source) bool {
+    return source.file.status == .parsed and source.file.zir != null and source.model.lowered_coverage != .budget_exhausted;
+}
+
 /// Each seam of `config` with the sites it held per rule; stale where every rule it names ran
-/// and it held none.
+/// over all of its files and it held none.
 fn seamCounts(runner: *const Runner, config: rules.Config) error{OutOfMemory}![]const Report.SeamCount {
     const counts = try runner.a.alloc(Report.SeamCount, config.seams.len);
     for (config.seams, counts, 0..) |seam, *count, i| {
@@ -208,6 +214,10 @@ fn seamCounts(runner: *const Runner, config: rules.Config) error{OutOfMemory}![]
             sites.* = .{ .name = name, .sites = held };
             total += held;
             all_ran = all_ran and id != null and config.has(id.?);
+            for (runner.project.sources) |*source| {
+                if (!source.input.selected or source.input.kind == .zon or wasRead(source)) continue;
+                if (config.seamOf(source.input.name, name) == i) all_ran = false;
+            }
         }
         count.* = .{ .where = seam.file orelse seam.module.?, .reason = seam.reason, .rules = per_rule, .stale = all_ran and total == 0 };
     }
@@ -290,7 +300,7 @@ fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
 
 /// Only a rule that ran shows that a suppression of it suppresses nothing: each rule it names that
 /// ran and met no site of its on the line, reported or counted, is stale. One for a rule this run does not enable is not
-/// judged, and is counted as such.
+/// judged, and is counted as such; nor is one in a file the rules did not read (`wasRead`).
 fn judgeSuppressions(runner: *Runner, file: *const File, known: []const rules.Definition) RunError!void {
     for (runner.suppressions) |suppression| {
         const start = suppression.comment.start;
