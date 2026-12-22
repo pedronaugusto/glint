@@ -830,27 +830,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     record.output_bytes = bytes.len;
     record.output_sha256 = try result_a.dupe(u8, &std.fmt.bytesToHex(&digest, .lower));
-    // Files whose fixes were not made: each held other bytes by then than this run read.
-    var moved: usize = 0;
-    if (configured.fix) {
-        var made: usize = 0;
-        const changed = try Fix.apply(a, &project, &report);
-        for (changed) |file| {
-            const name = project.at(file.file).input.name;
-            if (setup.fixed) |fixed| {
-                const kept = try fixed.files.addOne(fixed.gpa);
-                kept.* = .{ .name = try fixed.gpa.dupe(u8, name), .bytes = &.{} };
-                kept.bytes = try fixed.gpa.dupe(u8, file.bytes);
-            } else if (!try replaceFile(a, io, name, project.at(file.file).file.source, file.bytes)) {
-                try problems.print("glint: {s}: changed since this run read it, and left as it is; run glint again\n", .{name});
-                moved += 1;
-                continue;
-            }
-            made += file.sites;
-        }
-        try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, changed.len - moved });
-        try problems.flush();
-    }
+    const moved = if (configured.fix) try fixFiles(a, io, &project, &report, setup.fixed, problems) else 0;
     for (loader.inputs.items) |input| if (input.selected) {
         record.sources += 1;
     };
@@ -859,6 +839,30 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     record.completed = report.complete and moved == 0;
     record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (report.diagnostics.len != 0) .findings else .clean;
     return if (!record.completed) 2 else if (report.diagnostics.len != 0) 1 else 0;
+}
+
+/// Makes the fixes `report` carries: each file they change replaced, or kept in `fixed` where a caller
+/// asks for it. How many files were left as they are: each held other bytes by then than the run read.
+fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *const Report, fixed: ?*Fixed, problems: *std.Io.Writer) !usize {
+    var made: usize = 0;
+    var moved: usize = 0;
+    const changed = try Fix.apply(a, project, report);
+    for (changed) |file| {
+        const name = project.at(file.file).input.name;
+        if (fixed) |keep| {
+            const kept = try keep.files.addOne(keep.gpa);
+            kept.* = .{ .name = try keep.gpa.dupe(u8, name), .bytes = &.{} };
+            kept.bytes = try keep.gpa.dupe(u8, file.bytes);
+        } else if (!try replaceFile(a, io, name, project.at(file.file).file.source, file.bytes)) {
+            try problems.print("glint: {s}: changed since this run read it, and left as it is; run glint again\n", .{name});
+            moved += 1;
+            continue;
+        }
+        made += file.sites;
+    }
+    try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, changed.len - moved });
+    try problems.flush();
+    return moved;
 }
 
 /// Puts `fixed` in place of the file at `name`, whole: a write that fails leaves the file as it

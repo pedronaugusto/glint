@@ -1476,24 +1476,7 @@ fn sampleWith(gpa: std.mem.Allocator, far: Far) ![]u8 {
     }
     try info.u(0); // end of the variant part
     try info.u(0); // end of Shape
-    const cell_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
-    for ([_]struct { []const u8, u64, []const u8 }{ .{ "s.Cell(anyerror!u32)", 14, "value" }, .{ "s.Queue(*const fn () anyerror!void)", 15, "items" } }) |each| {
-        try info.u(4);
-        try info.str(each[0]);
-        try info.int(u32, file_at);
-        try info.u(each[1]);
-        try info.u(5);
-        try info.str(each[2]);
-        try info.int(u32, usize_at);
-        try info.u(0); // end of the instance
-    }
-    // An error union: a union named for what it holds, placed nowhere.
-    try info.u(18);
-    try info.str("anyerror!s.Cell(anyerror!u32)");
-    try info.u(5);
-    try info.str("value");
-    try info.int(u32, cell_at);
-    try info.u(0); // end of the error union
+    try sampleInstances(&info, file_at, usize_at);
     try info.u(6);
     try info.str("first");
     try info.int(u32, list_at);
@@ -1532,6 +1515,29 @@ fn sampleWith(gpa: std.mem.Allocator, far: Far) ![]u8 {
     var line = try sampleLine(gpa, far);
     defer line.deinit();
     return elfOf(gpa, .{ .info = info.bytes.items, .abbrev = abbrev.bytes.items, .line = line.bytes.items });
+}
+
+/// The sample's instances whose arguments hold an error union, and the error union of the first:
+/// their file is the entry at `file_at`, their members' type the one at `usize_at`.
+fn sampleInstances(info: *Builder, file_at: u32, usize_at: u32) !void {
+    const cell_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
+    for ([_]struct { []const u8, u64, []const u8 }{ .{ "s.Cell(anyerror!u32)", 14, "value" }, .{ "s.Queue(*const fn () anyerror!void)", 15, "items" } }) |each| {
+        try info.u(4);
+        try info.str(each[0]);
+        try info.int(u32, file_at);
+        try info.u(each[1]);
+        try info.u(5);
+        try info.str(each[2]);
+        try info.int(u32, usize_at);
+        try info.u(0); // end of the instance
+    }
+    // An error union: a union named for what it holds, placed nowhere.
+    try info.u(18);
+    try info.str("anyerror!s.Cell(anyerror!u32)");
+    try info.u(5);
+    try info.str("value");
+    try info.int(u32, cell_at);
+    try info.u(0); // end of the error union
 }
 
 /// The sample's line program: directories `/pkg` and `src`, files `s.zig` (in `src`) and
