@@ -71,6 +71,9 @@ test "breadth: repeated condition: a chain's repeat reported, distinct condition
     // A status register read again may have changed.
     try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) u32 { if (r.s == 1) return 1 else if (r.s == 1) return 2; return 0; }", 0);
     try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) u32 { if (r.s == 1) return 1 else if (r.s == 1) return 2; return 0; }", 1);
+    // A member of a type and one of the build's constants are no memory.
+    try breadth.expectFindings(check, "const E = enum { a, b }; pub fn f(e: E) u32 { if (e == E.a) return 1 else if (e == E.a) return 2; return 0; }", 1);
+    try breadth.expectFindings(check, "const builtin = @import(\"builtin\"); pub fn f() u32 { if (builtin.os.tag == .linux) return 1 else if (builtin.os.tag == .linux) return 2; return 0; }", 1);
 }
 
 test "breadth: identical bodies: reported where both are alike, not for a capture, an empty pair or an else-if" {

@@ -37,12 +37,12 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `--fix` keeps every suppression of a file the rules did not read (one Zig's parser or lowering rejects, or whose lowering ran out of budget): only a rule that ran shows that a suppression of it suppresses nothing. A seam over such a file is not reported stale either.
 - P007 reports a `@ptrCast` written around another pointer cast (`@ptrCast(@constCast(p))`, `@ptrCast(@alignCast(@volatileCast(p)))`) by its syntax, in a plain run as in a compiled one: the owner recovery it does not read is a cast of the `*anyopaque` itself, with at most an `@alignCast` between.
 - P007 reads the owner recovery in a type function's method in every instance the compilation makes of it: `const self: *Self = @ptrCast(@alignCast(ctx));` compiled for two types, or held by two compiled roots, is the recovery, and no finding.
-- Typing a chain of method calls (`query.from(a).where(b).limit(c)`) reads each receiver once, so its cost grows with the chain's length and no longer doubles at each link.
+- Typing a chain of method calls (`query.from(a).where(b).limit(c)`) reads each receiver once, so its cost grows with the chain's length.
 - Z044 says nothing of a call of itself whose arguments may leave, branch or run code first (`return walk((node orelse return).next);`, `try drain(try r.advance());`): they are evaluated before the call is made.
 - Z052 no longer reports a constant read only as the length of an array it holds (`const probe: sockaddr.un = undefined; ... probe.path.len`) or named only for its address (`p == &tombstone`, `none[0..]`): no byte of it is read. A `.len` is a read where its holder is a slice, or a struct with a field of that name.
 - A call whose receiver does not resolve is weighed as Zig allows it: an enum literal naming a declaration of the struct a parameter takes (`x.configure(.default)`) is a value of it, so the site of a ban or of a `replaces` entry is counted, or a run error, as any other the run cannot read.
 - A fix that spells a declaration through an import (Z011's, a `.drop_in` answer's) quotes each name that is no bare identifier: `@"my-lib".old` becomes `@"my-lib".sub.current`.
-- Z035 and Z036 say nothing of an operand or a condition read through a pointer to volatile memory: `regs.status = regs.status` acknowledges a register's flags, and a register read twice may give two values. One read through a pointer whose type is not known (a field's, in a run without compiled roots) is counted not reached.
+- Z035 and Z036 say nothing of an operand or a condition read through a pointer to volatile memory: `regs.status = regs.status` acknowledges a register's flags, and a register read twice may give two values. One read through a pointer whose type is not known (a field's, in a run without compiled roots) is counted not reached. A member of a type or of `@import("builtin")` is no memory, and is read as before.
 
 ## [0.10.0] - 2026-12-21
 

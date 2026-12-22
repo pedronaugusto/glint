@@ -134,7 +134,8 @@ pub fn steady(c: *Context, rule: Rule, token: Ast.TokenIndex, operand: Ast.Node.
 }
 
 /// Whether `node`, in the checked file, is a pointer to volatile memory, by the type its
-/// declaration writes: no compiled type says it. Unknown for a pointer whose type is not written.
+/// declaration writes: no compiled type says it. Read in every file, reached or not, as the words
+/// are. Unknown for a pointer whose type is not written.
 fn pointsAtVolatile(c: *Context, node: Ast.Node.Index) Context.Error!binding.Is {
     if (try writtenAt(c, node)) |written| {
         const tree = &c.project.at(written.file).file.tree;
@@ -147,11 +148,22 @@ fn pointsAtVolatile(c: *Context, node: Ast.Node.Index) Context.Error!binding.Is 
             else => .{ .unknown = .untyped },
         };
     }
-    return switch (try c.resolveIn(c.file, node)) {
+    if (try namesBuild(c, node)) return .no;
+    return switch (try c.spelled(c.file, node)) {
         .container, .instance, .primitive, .array => .no,
         .unknown => |why| .{ .unknown = why },
         else => .{ .unknown = .untyped },
     };
+}
+
+/// Whether `node` is the compiler's `@import("builtin")`, by the name a file gives it, or a member
+/// of it: constants of the build (`builtin.os.tag`), none of them memory.
+fn namesBuild(c: *Context, node: Ast.Node.Index) Context.Error!bool {
+    const held = c.project.at(c.file);
+    const tree = &held.file.tree;
+    var at = ungrouped(tree, node);
+    while (tree.nodeTag(at) == .field_access) at = ungrouped(tree, tree.nodeData(at).node_and_token[0]);
+    return Model.builtinImport(c.allocator, tree, &held.model, at);
 }
 
 /// A type as `file` writes it at `node`.
@@ -163,7 +175,8 @@ fn writtenAt(c: *Context, node: Ast.Node.Index) Context.Error!?TypeNode {
     const tree = &c.project.at(c.file).file.tree;
     const at = ungrouped(tree, node);
     switch (tree.nodeTag(at)) {
-        .identifier, .field_access => {
+        .identifier => return .{ .file = c.file, .node = typeOf(tree, &c.project.at(c.file).model, at) orelse return null },
+        .field_access => {
             const decl = switch (try c.definition(c.file, at)) {
                 .decl => |decl| decl,
                 .none, .unknown => return null,
