@@ -870,8 +870,7 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
     }
     // A method of an instance: its result with the instance's arguments.
     var container: Container = .{ .file = function.file, .scope = record.scope };
-    if (call.receiver == .bound) {
-        const holder = try self.resolve(file, call.receiver.bound);
+    if (call.receiver_value) |holder| {
         const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
         if (inner == .instance) container = inner.instance;
         // A receiver each compiled root or build gives its own instance (`.alternatives`: a type
@@ -893,11 +892,10 @@ fn callAnswer(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: u
     return self.valueOf(picked);
 }
 
-/// The type of the parameter at `position` of the method `function` a call binds `receiver` to,
-/// where the receiver is an instance the compilation made (each one's, where each root or build
-/// makes its own): null where it is none, or one does not answer.
-fn instanceParameter(self: *Typed, file: Project.FileId, receiver: Ast.Node.Index, function: Decl, position: usize) Error!?Value {
-    const holder = try self.resolve(file, receiver);
+/// The type of the parameter at `position` of the method `function` a call binds a receiver to,
+/// whose value is `holder`, where the receiver is an instance the compilation made (each one's,
+/// where each root or build makes its own): null where it is none, or one does not answer.
+fn instanceParameter(self: *Typed, holder: Value, function: Decl, position: usize) Error!?Value {
     const inner = if (holder == .pointer and holder.pointer.size == .one) holder.pointer.child.* else holder;
     const one = [_]Value{inner};
     const instances = (try instancesOf(self.gpa, if (inner == .alternatives) inner.alternatives else &one)) orelse return null;
@@ -1161,7 +1159,7 @@ fn placeTypeAt(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth: 
         // A method of an instance: its parameter as the receiver's instance declares it, never
         // every instance's (`Atomic(Detection).store` takes a `Detection`, whatever other
         // instances store).
-        if (call.receiver == .bound) if (try self.instanceParameter(file, call.receiver.bound, function, index)) |answer| return answer;
+        if (call.receiver_value) |holder| if (try self.instanceParameter(holder, function, index)) |answer| return answer;
         return self.declaration(parameter);
     };
     if (tree.fullVarDecl(place)) |variable| {
@@ -1798,6 +1796,9 @@ pub const calls = struct {
         /// What it calls, as written: `f(a)`'s `f`, `@call`'s second argument.
         callee_expr: Ast.Node.Index,
         receiver: Receiver = .none,
+        /// What a bound receiver is, as its method was found on it: read once, since a receiver
+        /// may be a call of its own (`x.a().b().c()`). Null where the call binds none.
+        receiver_value: ?Value = null,
         args: Args,
         /// The arguments as the call writes them, a bound receiver none of them: known whatever
         /// the callee is. Null for an `@call` whose tuple is no literal.
@@ -1807,7 +1808,7 @@ pub const calls = struct {
         callee: Callee,
     };
 
-    const Bound = struct { receiver: Receiver, callee: Callee };
+    const Bound = struct { receiver: Receiver, value: ?Value = null, callee: Callee };
 
     /// The call `node` makes, or null where it makes none.
     pub fn at(typed: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!?Call {
@@ -1822,7 +1823,7 @@ pub const calls = struct {
                 .bound => |holder| .{ .known = try std.mem.concat(typed.gpa, Ast.Node.Index, &.{ &.{holder}, call.ast.params }) },
                 .unknown => |why| .{ .unknown = why },
             };
-            return .{ .file = file, .node = node, .callee_expr = fn_expr, .receiver = found.receiver, .args = args, .written = written, .callee = found.callee };
+            return .{ .file = file, .node = node, .callee_expr = fn_expr, .receiver = found.receiver, .receiver_value = found.value, .args = args, .written = written, .callee = found.callee };
         }
         if (!syntax.isBuiltin(tree, node, "@call")) return null;
         var buffer: [2]Ast.Node.Index = undefined;
@@ -1934,8 +1935,8 @@ pub const calls = struct {
         if (fields and methods.items.len > 0) return .{ .receiver = .{ .unknown = .unsupported }, .callee = .{ .any = .unsupported } };
         // A function value a field holds: called with no receiver, its callee erased.
         if (fields) return .{ .receiver = .none, .callee = .{ .any = .erased_callee } };
-        if (methods.items.len == 1) return .{ .receiver = .{ .bound = lhs }, .callee = .{ .function = methods.items[0] } };
-        return .{ .receiver = .{ .bound = lhs }, .callee = .{ .choice = methods.items } };
+        if (methods.items.len == 1) return .{ .receiver = .{ .bound = lhs }, .value = holder, .callee = .{ .function = methods.items[0] } };
+        return .{ .receiver = .{ .bound = lhs }, .value = holder, .callee = .{ .choice = methods.items } };
     }
 
     /// What calling the declaration `decl` calls: the function an alias chain ends at, or the
@@ -2261,6 +2262,43 @@ test "an editor's reader reads a file AstGen refuses from its tree: a member thr
     const n = try editor.definitionSourced(root, accessNode(&project, root, "self.n"));
     try testing.expect(n.written);
     try testing.expectEqualStrings("n", declName(&project, n.named.decl));
+}
+
+test "a method call's receiver is read once, for its result and for a parameter's place, so a chain of calls costs each link once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{.{ .name = "root.zig", .bytes =
+        \\const Mode = enum { slow, fast };
+        \\const Box = struct {
+        \\    fn get(self: *const Box) u32 {
+        \\        _ = self;
+        \\        return 1;
+        \\    }
+        \\    fn put(self: *const Box, mode: Mode) void {
+        \\        _ = self;
+        \\        _ = mode;
+        \\    }
+        \\};
+        \\fn use(box: *const Box) u32 {
+        \\    box.put(.slow);
+        \\    return box.get();
+        \\}
+        \\
+    }}, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    // `box` takes the type its parameter writes, counted each time it is read.
+    var result: Typed = .{ .project = &project, .gpa = a, .types = .compiled_or_written };
+    defer result.deinit();
+    _ = try result.resolve(root, nodeSpelled(&project, root, .call_one, "box.get()"));
+    try testing.expectEqual(@as(usize, 1), result.written_reads);
+    // The place `.slow` is written to: `box`, then `mode`.
+    var place: Typed = .{ .project = &project, .gpa = a, .types = .compiled_or_written };
+    defer place.deinit();
+    const mode = try place.placeType(root, nodeSpelled(&project, root, .enum_literal, ".slow"));
+    try testing.expectEqual(@as(?std.zig.Token.Tag, .keyword_enum), place.kindOf(mode.instance));
+    try testing.expectEqual(@as(usize, 2), place.written_reads);
 }
 
 /// The first node tagged `tag` whose source is `text`.
