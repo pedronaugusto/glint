@@ -603,7 +603,7 @@ fn orWritten(self: *Typed, compiled: Value, decl: Decl, depth: usize) Error!Valu
 
 /// The type a parameter, a field or a variable writes for itself; null where it writes none (an
 /// `anytype` parameter, a variable typed by its value).
-fn writtenType(project: *const Project, decl: Decl) ?Ast.Node.Index {
+pub fn writtenType(project: *const Project, decl: Decl) ?Ast.Node.Index {
     const source = project.at(decl.file);
     const tree = &source.file.tree;
     const record = source.model.declarations[@backingInt(decl.index)];

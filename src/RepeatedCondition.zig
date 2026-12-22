@@ -5,8 +5,9 @@
 //! - An `if` with an `else` whose two bodies are written with the same tokens: both paths do the
 //!   same. An `else if` is a chain, not a body. An `if` that captures a payload or an error is
 //!   left out, since one name may then hold a different value in each body.
-//! A condition that may run code (a call, a dereference: `Written.mayRun`) is not read: it may
-//! differ between evaluations. A `switch` with repeated items is already a compile error.
+//! A condition that may run code (a call, a dereference: `Written.mayRun`) or reads through a
+//! pointer to volatile memory (`Written.steady`) is not read: it may differ between evaluations.
+//! A `switch` with repeated items is already a compile error.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -32,7 +33,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             const condition = at.ast.cond_expr;
             if (!Written.mayRun(tree, condition)) {
                 for (seen.items) |earlier| if (Written.sameTokens(tree, earlier, condition)) {
-                    try c.at(rule, tree.firstToken(condition), "this condition repeats an earlier one in the same if/else chain: its branch runs only where that one is false, which this one then is too");
+                    if (try Written.steady(c, rule, tree.firstToken(condition), condition)) try c.at(rule, tree.firstToken(condition), "this condition repeats an earlier one in the same if/else chain: its branch runs only where that one is false, which this one then is too");
                     break;
                 };
                 try seen.append(c.allocator, condition);
@@ -67,6 +68,9 @@ test "breadth: repeated condition: a chain's repeat reported, distinct condition
     try breadth.expectFindings(check, "fn g() bool { return true; } pub fn f() u32 { if (g()) return 1 else if (g()) return 2; return 0; }", 0);
     // Two separate ifs are no chain.
     try breadth.expectFindings(check, "pub fn f(a: u32) u32 { if (a == 1) return 1; if (a == 1) return 2; return 0; }", 0);
+    // A status register read again may have changed.
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) u32 { if (r.s == 1) return 1 else if (r.s == 1) return 2; return 0; }", 0);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) u32 { if (r.s == 1) return 1 else if (r.s == 1) return 2; return 0; }", 1);
 }
 
 test "breadth: identical bodies: reported where both are alike, not for a capture, an empty pair or an else-if" {

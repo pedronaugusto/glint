@@ -1,11 +1,16 @@
 //! What the breadth hygiene rules read of the syntax: the type a name's declaration writes, the
-//! primitive a type's spelling names, whether two expressions are written alike, and what the
-//! syntax shows Zig computes as it compiles. Nothing here follows a value: a name with no written
-//! type, or a spelling that names no primitive, is null, and a rule reading it reports nothing
-//! there.
+//! primitive a type's spelling names, whether two expressions are written alike, whether one may
+//! read volatile memory, and what the syntax shows Zig computes as it compiles. Nothing here
+//! follows a value: a name with no written type, or a spelling that names no primitive, is null,
+//! and a rule reading it reports nothing there.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Model = @import("Model.zig");
+const Project = @import("Project.zig");
+const Typed = @import("Typed.zig");
+const Context = @import("RuleContext.zig");
+const Rule = @import("Rule.zig").Rule;
+const binding = @import("binding.zig");
 
 /// The type expression the declaration a bare name refers to writes: a parameter's type, or a
 /// variable's `: T`. Null for any other expression, a name that does not resolve, a declaration
@@ -80,7 +85,8 @@ pub fn sameTokens(tree: *const Ast, a: Ast.Node.Index, b: Ast.Node.Index) bool {
 
 /// Whether an expression may run code when it is evaluated: a parenthesis that opens a call
 /// (after a name, a builtin, a closing parenthesis or bracket, or a keyword such as `fn`), or a
-/// dereference, which may read volatile memory. A grouping parenthesis after an operator is none.
+/// dereference, which may read volatile memory (one a member or an element read makes is
+/// `steady`'s to tell). A grouping parenthesis after an operator is none.
 /// Two such expressions written alike may still differ, so a rule reads neither.
 pub fn mayRun(tree: *const Ast, node: Ast.Node.Index) bool {
     const first = tree.firstToken(node);
@@ -97,6 +103,87 @@ pub fn mayRun(tree: *const Ast, node: Ast.Node.Index) bool {
         }
     }
     return false;
+}
+
+/// Whether `operand`, which runs no code (`mayRun`), gives one value each time it is evaluated:
+/// what it reads is not volatile. One the run cannot tell of is a site of `rule` at `token` left
+/// undecided.
+pub fn steady(c: *Context, rule: Rule, token: Ast.TokenIndex, operand: Ast.Node.Index) Context.Error!bool {
+    const tree = &c.project.at(c.file).file.tree;
+    const first = tree.firstToken(operand);
+    const last = tree.lastToken(operand);
+    var undecided: ?binding.Unknown = null;
+    for (tree.nodes.items(.tag), 0..) |tag, i| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        // A member and an element are read through what holds them, a pointer among them.
+        const holder = switch (tag) {
+            .field_access => tree.nodeData(node).node_and_token[0],
+            .array_access => tree.nodeData(node).node_and_node[0],
+            else => continue,
+        };
+        if (tree.firstToken(node) < first or tree.lastToken(node) > last) continue;
+        switch (try pointsAtVolatile(c, holder)) {
+            .yes => return false,
+            .no => {},
+            .unknown => |why| undecided = why,
+        }
+    }
+    const why = undecided orelse return true;
+    try c.undecidedAt(rule, token, why);
+    return false;
+}
+
+/// Whether `node`, in the checked file, is a pointer to volatile memory, by the type its
+/// declaration writes: no compiled type says it. Unknown for a pointer whose type is not written.
+fn pointsAtVolatile(c: *Context, node: Ast.Node.Index) Context.Error!binding.Is {
+    if (try writtenAt(c, node)) |written| {
+        const tree = &c.project.at(written.file).file.tree;
+        const named = ungrouped(tree, written.node);
+        if (tree.fullPtrType(named)) |pointer| return if (pointer.volatile_token != null) .yes else .no;
+        if (tree.fullArrayType(named) != null) return .no;
+        return switch (try c.spelled(written.file, named)) {
+            .container, .primitive => .no,
+            .unknown => |why| .{ .unknown = why },
+            else => .{ .unknown = .untyped },
+        };
+    }
+    return switch (try c.resolveIn(c.file, node)) {
+        .container, .instance, .primitive, .array => .no,
+        .unknown => |why| .{ .unknown = why },
+        else => .{ .unknown = .untyped },
+    };
+}
+
+/// A type as `file` writes it at `node`.
+const TypeNode = struct { file: Project.FileId, node: Ast.Node.Index };
+
+/// The type written for `node`, in the checked file: the one a name's or a member's declaration
+/// writes, or an element's in the one written for what holds it; null where none is.
+fn writtenAt(c: *Context, node: Ast.Node.Index) Context.Error!?TypeNode {
+    const tree = &c.project.at(c.file).file.tree;
+    const at = ungrouped(tree, node);
+    switch (tree.nodeTag(at)) {
+        .identifier, .field_access => {
+            const decl = switch (try c.definition(c.file, at)) {
+                .decl => |decl| decl,
+                .none, .unknown => return null,
+            };
+            return .{ .file = decl.file, .node = Typed.writtenType(c.project, decl) orelse return null };
+        },
+        .array_access => {
+            const held = (try writtenAt(c, tree.nodeData(at).node_and_node[0])) orelse return null;
+            const holding = &c.project.at(held.file).file.tree;
+            var named = ungrouped(holding, held.node);
+            if (holding.fullPtrType(named)) |pointer| {
+                const child = ungrouped(holding, pointer.ast.child_type);
+                if (pointer.size != .one) return .{ .file = held.file, .node = child };
+                named = child;
+            }
+            const array = holding.fullArrayType(named) orelse return null;
+            return .{ .file = held.file, .node = array.ast.elem_type };
+        },
+        else => return null,
+    }
 }
 
 /// `node` with its parentheses taken off.

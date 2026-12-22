@@ -7,8 +7,10 @@
 //! - `x = x`, a place assigned itself.
 //! - `a = b; b = a;` as consecutive statements: the swap written without a temporary, which
 //!   leaves both holding `b`.
-//! An operand that may run code (a call, a dereference: `Written.mayRun`) is not read: two
-//! evaluations of it may differ. Only what is certain is reported; a miss reports nothing.
+//! An operand that may run code (a call, a dereference: `Written.mayRun`) or reads a member or an
+//! element through a pointer to volatile memory (`regs.status = regs.status`, which acknowledges a
+//! register's flags: `Written.steady`) is not read: two evaluations of it may differ. Only what is
+//! certain is reported; a miss reports nothing.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -36,12 +38,14 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                     },
                     else => {},
                 }
+                if (!try Written.steady(c, rule, tree.nodeMainToken(node), lhs)) continue;
                 try c.at(rule, tree.nodeMainToken(node), try c.allocator.print("both operands of `{s}` are written alike: its result does not depend on them", .{tree.tokenSlice(tree.nodeMainToken(node))}));
             },
             .assign => {
                 const target, const value = tree.nodeData(node).node_and_node;
                 if (tree.nodeTag(target) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(target)), "_")) continue;
                 if (Written.mayRun(tree, target) or !Written.sameTokens(tree, target, value)) continue;
+                if (!try Written.steady(c, rule, tree.nodeMainToken(node), target)) continue;
                 try c.at(rule, tree.nodeMainToken(node), "a place assigned itself: the store changes nothing");
             },
             .block, .block_semicolon, .block_two, .block_two_semicolon => {
@@ -55,6 +59,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                     if (Written.mayRun(tree, a) or Written.mayRun(tree, b)) continue;
                     if (Written.sameTokens(tree, a, b)) continue; // `x = x` is reported above.
                     if (!Written.sameTokens(tree, a, a2) or !Written.sameTokens(tree, b, b2)) continue;
+                    if (!try Written.steady(c, rule, tree.nodeMainToken(second), first)) continue;
                     try c.at(rule, tree.nodeMainToken(second), "the second half of a swap written without a temporary: both places now hold the same value");
                 }
             },
@@ -83,4 +88,17 @@ test "breadth: same operands: a self-assignment and a swap written without a tem
     try breadth.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; a = b; b = a; _ = &a; _ = &b; }", 1);
     try breadth.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; const t = a; a = b; b = t; _ = &a; _ = &b; }", 0);
     try breadth.expectFindings(check, "pub fn f(s: *[2]u32) void { s[0] = s[1]; s[1] = s[0]; }", 1);
+}
+
+test "breadth: same operands: a member or an element read through a pointer to volatile memory is not reported, through any other it is" {
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) void { r.s = r.s; }", 0);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) u32 { return r.s | r.s; }", 0);
+    try breadth.expectFindings(check, "pub fn f(p: [*]volatile u32) void { p[0] = p[0]; p[1] = p[2]; p[2] = p[1]; }", 0);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *volatile R) void { p[0].s = p[0].s; }", 0);
+    // A pointer whose type is not written, and a field's, which only a compilation gives.
+    try breadth.expectFindings(check, "pub fn f(r: anytype) void { r.s = r.s; }", 0);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; const B = struct { r: *volatile R }; pub fn f(b: B) void { b.r.s = b.r.s; }", 0);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) void { r.s = r.s; }", 1);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f() void { var r: R = .{ .s = 1 }; r.s = r.s; }", 1);
+    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *R) void { p[0].s = p[0].s; }", 1);
 }
