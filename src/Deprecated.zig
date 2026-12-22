@@ -173,7 +173,9 @@ fn followable(c: *Context, decl: binding.Decl) Context.Error!bool {
 }
 
 /// Whether `definition`'s doc comment deprecates it: a line starting `Deprecated` (then the
-/// line's end or `:;,. `), or std's older `This function is deprecated`.
+/// line's end or `:;,. `), or std's older `This function is deprecated`. The words are in any case
+/// where the line opens the comment or a paragraph of it; a line that goes on with a paragraph
+/// starts a sentence by its capital alone (a wrapped `deprecated spelling of a flag` is prose).
 pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
     const tree = &c.project.at(definition.file).file.tree;
     const decl = c.project.at(definition.file).model.declarations[@backingInt(definition.index)];
@@ -182,11 +184,18 @@ pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
         token -= 1;
         if (tree.tokenTag(token) == .keyword_pub) continue;
         if (tree.tokenTag(token) != .doc_comment) break;
-        const line = std.mem.trim(u8, tree.tokenSlice(token)[3..], " \t\r");
+        const line = docLine(tree, token);
+        const opens = token == 0 or tree.tokenTag(token - 1) != .doc_comment or docLine(tree, token - 1).len == 0;
+        if (!opens and (line.len == 0 or !std.ascii.isUpper(line[0]))) continue;
         if (std.ascii.startsWithIgnoreCase(line, "this function is deprecated")) return true;
         if (std.ascii.startsWithIgnoreCase(line, "deprecated") and (line.len == 10 or std.mem.findScalar(u8, ":;,. ", line[10]) != null)) return true;
     }
     return false;
+}
+
+/// The text of the doc comment line `token`, its spaces trimmed.
+fn docLine(tree: *const Ast, token: Ast.TokenIndex) []const u8 {
+    return std.mem.trim(u8, tree.tokenSlice(token)[3..], " \t\r");
 }
 
 /// The fix of a reference to a deprecated declaration: an alias's target (`aliasFix`), a

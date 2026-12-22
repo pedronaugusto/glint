@@ -60,6 +60,23 @@ test "Z011 reports each reference to a deprecated declaration by meaning: a meth
     try std.testing.expectEqual(0, (try migrated(a, .{ .dep = "/// Deprecated: use fresh.\npub fn old() u8 { return 1; }\npub fn fresh() u8 { return 2; }\npub const S = struct { pub fn old() u8 { return 3; } };", .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.fresh() + d.S.old(); }" })).findings);
 }
 
+test "Z011 reads a deprecation where the doc comment or a paragraph of it opens with one, or a sentence does; a wrapped line's own word is prose" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { doc: []const u8, findings: usize };
+    for ([_]Case{
+        .{ .doc = "/// Parses the options, accepting both the current and the\n/// deprecated spelling of each flag.", .findings = 0 },
+        .{ .doc = "/// Says in the output where\n/// this function is deprecated.", .findings = 0 },
+        .{ .doc = "/// deprecated: use `fresh`.", .findings = 1 },
+        .{ .doc = "/// Parses the options.\n///\n/// deprecated, use `fresh`.", .findings = 1 },
+        .{ .doc = "/// Parses the options.\n/// Deprecated: use `fresh`.", .findings = 1 },
+    }) |case| {
+        const dep = try a.print("{s}\npub fn parse() u8 {{ return 1; }}\npub fn fresh() u8 {{ return 2; }}", .{case.doc});
+        try std.testing.expectEqual(case.findings, (try migrated(a, .{ .dep = dep, .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.parse(); }" })).findings);
+    }
+}
+
 test "Z011 reports a literal that sets a deprecated field, by the type it is written as, as std.Build.LazyPath's `.{ .cwd_relative = path }`" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
