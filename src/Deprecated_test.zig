@@ -194,13 +194,15 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
     }
     // Beside an argument with effects, a variable or a member another call may write keeps its
     // side of it, as what the body reads itself does; a value nothing writes may move.
-    const beside = "/// Deprecated in favor of `fresh`.\npub fn old(x: u8, y: u8) u8 { return fresh(y, x); }\npub fn fresh(x: u8, y: u8) u8 { return x + y; }\npub var count: u8 = 0;\n/// Deprecated in favor of `fresh`.\npub fn counted(x: u8) u8 { return fresh(count, x); }\n/// Deprecated in favor of `fresh`.\npub fn through(p: *u8, x: u8) u8 { return fresh(p.*, x); }\n";
+    const beside = "/// Deprecated in favor of `fresh`.\npub fn old(x: u8, y: u8) u8 { return fresh(y, x); }\npub fn fresh(x: u8, y: u8) u8 { return x + y; }\npub var count: u8 = 0;\n/// Deprecated in favor of `fresh`.\npub fn counted(x: u8) u8 { return fresh(count, x); }\n/// Deprecated in favor of `fresh`.\npub fn through(p: *u8, x: u8) u8 { return fresh(p.*, x); }\npub fn tick() u8 { count += 1; return count; }\n/// Deprecated in favor of `fresh`.\npub fn ticked(x: u8) u8 { return fresh(tick(), x); }\n";
     const bump = "const d = @import(\"dep\");\nfn bump(p: *u8) u8 { p.* += 1; return p.*; }\n";
     for ([_][2][]const u8{
         .{ "pub fn run() u8 { var n: u8 = 1; return d.old(n, bump(&n)); }", "pub fn run() u8 { var n: u8 = 1; return d.old(n, bump(&n)); }" },
         .{ "pub fn run(s: *[1]u8) u8 { return d.old(s.len, bump(&s[0])); }", "pub fn run(s: *[1]u8) u8 { return d.old(s.len, bump(&s[0])); }" },
         .{ "pub fn run() u8 { return d.counted(bump(&d.count)); }", "pub fn run() u8 { return d.counted(bump(&d.count)); }" },
         .{ "pub fn run(p: *u8) u8 { return d.through(p, bump(p)); }", "pub fn run(p: *u8) u8 { return d.through(p, bump(p)); }" },
+        .{ "pub fn run() u8 { _ = bump(&d.count); return d.ticked(d.count); }", "pub fn run() u8 { _ = bump(&d.count); return d.ticked(d.count); }" },
+        .{ "pub fn run(v: u8, p: *u8) u8 { _ = bump(p); return d.ticked(v); }", "pub fn run(v: u8, p: *u8) u8 { _ = bump(p); return d.fresh(d.tick(), v); }" },
         .{ "pub fn run(v: u8, p: *u8) u8 { return d.old(v, bump(p)); }", "pub fn run(v: u8, p: *u8) u8 { return d.fresh(bump(p), v); }" },
     }) |case| {
         const result = try migrated(a, .{ .dep = beside, .root = try std.mem.concat(a, u8, &.{ bump, case[0] }) });

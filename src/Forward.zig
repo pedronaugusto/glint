@@ -41,6 +41,8 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
     var names: std.AutoHashMapUnmanaged(Ast.TokenIndex, Ast.Node.Index) = .empty;
     var chains: std.ArrayList(Ast.Node.Index) = .empty;
     var calls: usize = 0;
+    // Those of them that are of a function, the replacement's own among them.
+    var functions: usize = 0;
     for (tree.nodes.items(.tag), 0..) |tag, n| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
         if (tree.firstToken(node) < first or tree.lastToken(node) > last) continue;
@@ -48,7 +50,10 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
             .identifier => try names.put(c.allocator, tree.nodeMainToken(node), node),
             .field_access => try chains.append(c.allocator, node),
             .@"return", .@"break", .@"continue" => return &.{},
-            .call, .call_comma, .call_one, .call_one_comma => calls += 1,
+            .call, .call_comma, .call_one, .call_one_comma => {
+                calls += 1;
+                functions += 1;
+            },
             .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
                 const name = tree.tokenSlice(tree.nodeMainToken(node));
                 for ([_][]const u8{ "@This", "@src", "@returnAddress", "@frameAddress" }) |reads_its_place| {
@@ -110,6 +115,8 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
     }
     // The body's own calls ran after every argument: none may now run between them.
     if (effects != 0 and calls != 1) return &.{};
+    // Nor may one a call of the body's may change be read after it.
+    if (functions > 1) for (args) |arg| if (!steady(site, site_model, arg)) return &.{};
     for (order.items, 0..) |later, n| {
         const i = later.argument orelse continue;
         const effect = !pure(site, args[i]);
