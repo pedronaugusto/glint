@@ -876,7 +876,8 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
         const base_line: i64 = if (r.call)
             lines[d.callerOf(r.entry) orelse continue]
         else if (d.at(r.base)) |b| lines[b] else 0;
-        const line = base_line + r.delta;
+        // One past every line an integer holds is stated as none, as any other past u32's max is.
+        const line = std.math.add(i64, base_line, r.delta) catch continue;
         if (line <= 0 or line > std.math.maxInt(u32)) continue;
         if (r.call) call_lines[r.entry] = @intCast(line) else lines[r.entry] = @intCast(line); // safe: between 1 and u32's max, checked above
         d.relative_lines += 1;
@@ -1053,7 +1054,7 @@ pub fn rows(d: *const Dwarf, gpa: std.mem.Allocator, unit: u32) Error![]Row {
         if (opcode >= opcode_base) {
             const adjusted = opcode - opcode_base;
             r.address +%= @as(u64, adjusted / line_range) * min_instruction;
-            r.line += @as(i64, line_base) + @as(i64, adjusted % line_range);
+            r.line = std.math.add(i64, r.line, @as(i64, line_base) + @as(i64, adjusted % line_range)) catch return error.InvalidDebugInfo;
             try emit(&out, gpa, if (of) |*inlining| try inlining.placed(gpa, r) orelse continue else r);
             continue;
         }
@@ -1088,7 +1089,7 @@ pub fn rows(d: *const Dwarf, gpa: std.mem.Allocator, unit: u32) Error![]Row {
                 if (try inlining.placed(gpa, r)) |row| try emit(&out, gpa, row);
             } else try emit(&out, gpa, r),
             std.dwarf.LNS.advance_pc => r.address +%= (try c.uleb()) *% min_instruction,
-            std.dwarf.LNS.advance_line => r.line +%= try c.sleb(),
+            std.dwarf.LNS.advance_line => r.line = std.math.add(i64, r.line, try c.sleb()) catch return error.InvalidDebugInfo,
             std.dwarf.LNS.set_file => r.file = try c.uleb(),
             std.dwarf.LNS.set_column => r.column = try c.uleb(),
             std.dwarf.LNS.const_add_pc => r.address +%= @as(u64, (255 - opcode_base) / line_range) * min_instruction,
@@ -1162,7 +1163,7 @@ const Inlining = struct {
         row.unit = decl.unit;
         row.file = decl.file;
         // The program's lines count from 1, its first.
-        row.line = registers.line - 1 + decl.line;
+        row.line = std.math.add(i64, registers.line, @as(i64, decl.line) - 1) catch return error.InvalidDebugInfo;
         return row;
     }
 
@@ -1396,6 +1397,15 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
 /// of `s` whose value is another's. Before `s`, a declaration of a container a test block of `s.zig` declares, which names its file and no
 /// line, as `s` does.
 fn sample(gpa: std.mem.Allocator) ![]u8 {
+    return sampleWith(gpa, .nowhere);
+}
+
+/// Where a sample states a line past every one an integer holds: in the entry of `width`, or in
+/// a sequence after the others', by a line advance or by a special opcode.
+const Far = enum { nowhere, width, advance, special };
+
+/// `sample`, with a line too far to hold where `far` says.
+fn sampleWith(gpa: std.mem.Allocator, far: Far) ![]u8 {
     var abbrev = try sampleAbbrev(gpa);
     defer abbrev.deinit();
 
@@ -1510,7 +1520,7 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
     try info.str("width");
     try info.int(u32, file_at);
     try info.int(u32, list_at);
-    try info.s(7);
+    try info.s(if (far == .width) std.math.maxInt(i64) else 7);
     // An alias: Zig names the declaration and its container, its value another's.
     try info.u(15);
     try info.str("alias");
@@ -1519,15 +1529,16 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
     try info.u(0); // end of unit
     info.patch32(0, @intCast(info.bytes.items.len - 4)); // safe: a test's few bytes
 
-    var line = try sampleLine(gpa);
+    var line = try sampleLine(gpa, far);
     defer line.deinit();
     return elfOf(gpa, .{ .info = info.bytes.items, .abbrev = abbrev.bytes.items, .line = line.bytes.items });
 }
 
 /// The sample's line program: directories `/pkg` and `src`, files `s.zig` (in `src`) and
 /// `other.zig`; rows at 0x1000 (`s.zig` 5:5), 0x1010 and 0x1018 (6:9), and 0x1014 (`other.zig`
-/// 2:1, an inlined call's), its sequence ending at 0x1020.
-fn sampleLine(gpa: std.mem.Allocator) !Builder {
+/// 2:1, an inlined call's), its sequence ending at 0x1020; then a sequence too far to hold where
+/// `far` says so.
+fn sampleLine(gpa: std.mem.Allocator, far: Far) !Builder {
     var line: Builder = .{ .gpa = gpa };
     errdefer line.deinit();
     try line.int(u32, 0); // length, patched
@@ -1563,6 +1574,20 @@ fn sampleLine(gpa: std.mem.Allocator) !Builder {
     try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 4, std.dwarf.LNS.set_file, 1, std.dwarf.LNS.advance_line, 0x7c, std.dwarf.LNS.set_column, 1, std.dwarf.LNS.copy }); // line 6 - 4
     try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 4, std.dwarf.LNS.set_file, 0, std.dwarf.LNS.advance_line, 4, std.dwarf.LNS.set_column, 9, std.dwarf.LNS.copy });
     try line.bytes.appendSlice(gpa, &.{ std.dwarf.LNS.advance_pc, 8, 0, 1, std.dwarf.LNE.end_sequence });
+    switch (far) {
+        .nowhere, .width => {},
+        // From line 1: one past the last an integer holds.
+        .advance => {
+            try line.bytes.append(gpa, std.dwarf.LNS.advance_line);
+            try line.s(std.math.maxInt(i64));
+        },
+        // At the last line an integer holds, the special opcode that advances 8 lines.
+        .special => {
+            try line.bytes.append(gpa, std.dwarf.LNS.advance_line);
+            try line.s(std.math.maxInt(i64) - 1);
+            try line.bytes.append(gpa, 13 + 5 + 8);
+        },
+    }
     line.patch32(0, @intCast(line.bytes.items.len - 4)); // safe: a test's few bytes
 
     return line;
@@ -1636,6 +1661,30 @@ test "an ELF's DWARF: declarations, their container, members, parameters, a bloc
     try std.testing.expectEqualStrings("/pkg/src/s.zig", d.path(e.items(.unit)[file], e.items(.file)[file]).?);
     try std.testing.expectEqualStrings("/pkg/other.zig", d.path(0, 1).?);
     try std.testing.expectEqual(@as(?[]const u8, null), d.path(0, 2));
+}
+
+test "a line past every one an integer holds is none in an entry, and refuses a line program" {
+    const gpa = std.testing.allocator;
+    const entry = try sampleWith(gpa, .width);
+    defer gpa.free(entry);
+    var d = try readBytes(gpa, entry);
+    defer d.deinit(gpa);
+    try std.testing.expectEqual(0, d.entries.items(.line)[find(&d, "width").?]);
+    try std.testing.expectEqual(0, d.relative_lines);
+    try std.testing.expectEqual(3, d.entries.items(.line)[find(&d, "s.List").?]);
+    for ([_]Far{ .advance, .special }) |far| {
+        const bytes = try sampleWith(gpa, far);
+        defer gpa.free(bytes);
+        var program = try readBytes(gpa, bytes);
+        defer program.deinit(gpa);
+        try std.testing.expectError(error.InvalidDebugInfo, program.rows(gpa, 0));
+    }
+    // One an incremental build counts from a function's declaration.
+    const bytes = try incrementalCode(gpa, .far);
+    defer gpa.free(bytes);
+    var incremental = try readBytes(gpa, bytes);
+    defer incremental.deinit(gpa);
+    try std.testing.expectError(error.InvalidDebugInfo, incremental.rows(gpa, 1));
 }
 
 test "a line program's rows, by address, and each local's innermost scope with its addresses" {
@@ -1737,8 +1786,8 @@ test "an incremental build's DWARF: the space between units passed over, names a
 /// generic function `outer`, at line 10 (0x1000 to 0x1100). Neither file's structure is more
 /// than a declaration, and `m.zig` is under `src`, whose path its name leaves out. The instance
 /// `Box(u32)` holds its own `limit`, declared at line 30. The line programs name functions, not
-/// files; with `lost`, they name one the instance inlines nowhere in place of `mid`.
-fn incrementalCode(gpa: std.mem.Allocator, lost: bool) ![]u8 {
+/// files, as `given` says.
+fn incrementalCode(gpa: std.mem.Allocator, given: Rows) ![]u8 {
     var abbrev: Builder = .{ .gpa = gpa };
     defer abbrev.deinit();
     const Attr = struct { u64, u64 };
@@ -1854,7 +1903,7 @@ fn incrementalCode(gpa: std.mem.Allocator, lost: bool) ![]u8 {
     try info.bytes.appendSlice(gpa, &.{ 0, 0, 0 }); // end of helper, the instance and the unit
     info.patch32(m_unit, position(&info) - m_unit - 4);
 
-    try incrementalRows(&line, .{ .instance = instance, .outer = outer, .mid = mid, .helper = helper }, lost);
+    try incrementalRows(&line, .{ .instance = instance, .outer = outer, .mid = mid, .helper = helper }, given);
     line.patch32(m_line, position(&line) - m_line - 4);
     return elfOf(gpa, .{ .info = info.bytes.items, .abbrev = abbrev.bytes.items, .line = line.bytes.items });
 }
@@ -1862,8 +1911,12 @@ fn incrementalCode(gpa: std.mem.Allocator, lost: bool) ![]u8 {
 /// Where `incrementalCode` has the entry of each function its line program names.
 const Named = struct { instance: u32, outer: u32, mid: u32, helper: u32 };
 
+/// The rows `incrementalCode` holds: `whole` as the linker writes them; `lost`, a function the
+/// instance inlines nowhere named in place of `mid`; `far`, from the last line an integer holds.
+const Rows = enum { whole, lost, far };
+
 /// The sequences of `incrementalCode`: the rows of the instance, then of a function with no code.
-fn incrementalRows(line: *Builder, of: Named, lost: bool) !void {
+fn incrementalRows(line: *Builder, of: Named, given: Rows) !void {
     const gpa = line.gpa;
     const copy = std.dwarf.LNS.copy;
     const advance_pc = std.dwarf.LNS.advance_pc;
@@ -1875,8 +1928,12 @@ fn incrementalRows(line: *Builder, of: Named, lost: bool) !void {
         }
     }.name;
     try named(line, of.instance);
+    if (given == .far) {
+        try line.bytes.append(gpa, advance_line);
+        try line.s(std.math.maxInt(i64) - 2);
+    }
     try line.bytes.appendSlice(gpa, &.{ advance_line, 1, copy }); // 0x1000
-    try named(line, if (lost) of.outer else of.mid);
+    try named(line, if (given == .lost) of.outer else of.mid);
     try line.bytes.appendSlice(gpa, &.{ advance_pc, 0x10, copy }); // 0x1010
     try named(line, of.helper);
     try line.bytes.appendSlice(gpa, &.{ advance_pc, 0x10, advance_line, 1, copy }); // 0x1020
@@ -1931,7 +1988,7 @@ fn lineStart(line: *Builder, directory: []const u8, name: []const u8) !u32 {
 
 test "an incremental build's rows: each counted from the function whose code it is, inlined from another module or back out of it; one that may be either's is none" {
     const gpa = std.testing.allocator;
-    const bytes = try incrementalCode(gpa, false);
+    const bytes = try incrementalCode(gpa, .whole);
     defer gpa.free(bytes);
     var d = try readBytes(gpa, bytes);
     defer d.deinit(gpa);
@@ -1952,7 +2009,7 @@ test "an incremental build's rows: each counted from the function whose code it 
 
 test "a line program that names a function its entries do not inline there gives no row from it on" {
     const gpa = std.testing.allocator;
-    const bytes = try incrementalCode(gpa, true);
+    const bytes = try incrementalCode(gpa, .lost);
     defer gpa.free(bytes);
     var d = try readBytes(gpa, bytes);
     defer d.deinit(gpa);
@@ -1989,7 +2046,7 @@ test "a file cut anywhere, or not ELF, is refused whole" {
 pub const sampleForTests = sample;
 /// `incrementalCode`, its line programs whole, for a test of the indexes over it.
 pub fn incrementalForTests(gpa: std.mem.Allocator) ![]u8 {
-    return incrementalCode(gpa, false);
+    return incrementalCode(gpa, .whole);
 }
 /// A test's bytes read through a file, for the index's tests.
 pub const readBytesForTests = readBytes;
