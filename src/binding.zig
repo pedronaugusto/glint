@@ -108,6 +108,47 @@ pub const Bound = union(enum) {
 /// How many aliases and holders one binding follows: more is uncertain, as a cycle is.
 pub const depth_limit = 64;
 
+/// One question, as it is answered: each holder it reads is read once, so what an answer costs
+/// grows with the source it names and never with the ways its choices lead there.
+const Question = struct {
+    gpa: std.mem.Allocator,
+    project: *const Project,
+    /// Holds what the question remembers, all let go with it (`end`).
+    storage: std.heap.BufferFirstAllocator,
+    buffer: [1024]u8,
+    /// What each expression a member is read of holds, by where it is written; `cycle` while it
+    /// is read, as one that is read again to answer itself is.
+    holders: std.AutoHashMapUnmanaged(struct { Project.FileId, Ast.Node.Index }, Holder),
+
+    /// Begins the question in place: its storage is within it.
+    fn begin(question: *Question, gpa: std.mem.Allocator, project: *const Project) void {
+        question.gpa = gpa;
+        question.project = project;
+        question.storage = .init(&question.buffer, gpa);
+        question.holders = .empty;
+    }
+
+    fn end(question: *Question) void {
+        question.holders.deinit(question.storage.allocator());
+    }
+};
+
+/// The declarations one holder is read through: `open` while its own value is read, then `read`.
+/// One already here gives that holder nothing it does not have.
+const Seen = std.AutoHashMapUnmanaged(Decl, enum { open, read });
+
+/// What gives a holder nothing more than it has (`Seen`): a choice of no part.
+const nothing: Holder = .{ .choice = &.{} };
+
+fn givesNothing(held: Holder) bool {
+    return held == .choice and held.choice.len == 0;
+}
+
+/// `held` as an answer: what only names itself is the compiler's to answer.
+fn answered(held: Holder) Holder {
+    return if (givesNothing(held)) .typed else held;
+}
+
 /// A file's own container: the struct the file is.
 pub fn rootOf(project: *const Project, file: Project.FileId) Namespace {
     return .{ .file = file, .scope = project.at(file).model.root() };
@@ -128,10 +169,15 @@ pub fn memberName(gpa: std.mem.Allocator, raw: []const u8) Error![]const u8 {
 
 /// What the identifier or member access at `node` names by binding alone.
 pub fn definition(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index) Error!Bound {
-    return definitionAt(gpa, project, file, node, 0);
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    return definitionAt(&question, file, node, 0);
 }
 
-fn definitionAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Bound {
+fn definitionAt(question: *Question, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Bound {
+    const gpa = question.gpa;
+    const project = question.project;
     const tree = &project.at(file).file.tree;
     switch (tree.nodeTag(node)) {
         .identifier, .test_decl => {
@@ -146,7 +192,7 @@ fn definitionAt(gpa: std.mem.Allocator, project: *const Project, file: Project.F
         },
         .field_access => {
             const data = tree.nodeData(node).node_and_token;
-            return switch (try holderAt(gpa, project, file, data[0], depth + 1)) {
+            return switch (try heldAt(question, file, data[0], depth + 1)) {
                 .namespace => |of| if (member(project, of, try memberName(gpa, tree.tokenSlice(data[1])))) |decl| .{ .decl = decl } else .none,
                 // Parts naming different declarations name one each build takes, which one name
                 // does not say.
@@ -164,10 +210,19 @@ fn definitionAt(gpa: std.mem.Allocator, project: *const Project, file: Project.F
 /// declares it (`std.posix.system.fcntl`: libc's in one build, Linux's in another), each once;
 /// null where `node` is no member access of a choice, or a part is not read.
 pub fn choiceMembers(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index) Error!?[]const Decl {
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    return choiceMembersAt(&question, file, node, 0);
+}
+
+fn choiceMembersAt(question: *Question, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!?[]const Decl {
+    const gpa = question.gpa;
+    const project = question.project;
     const tree = &project.at(file).file.tree;
     if (tree.nodeTag(node) != .field_access) return null;
     const data = tree.nodeData(node).node_and_token;
-    const parts = switch (try holder(gpa, project, file, data[0])) {
+    const parts = switch (try heldAt(question, file, data[0], depth)) {
         .choice => |parts| parts,
         else => return null,
     };
@@ -207,13 +262,20 @@ fn memberOfChoice(project: *const Project, parts: []const Holder, name: []const 
 /// member access is followed to what that names. A member of a value ends the chain unknown:
 /// what the compiler gives it is not read here.
 pub fn origin(gpa: std.mem.Allocator, project: *const Project, start: Decl) Error!Named {
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    return originAt(&question, start, 0);
+}
+
+fn originAt(question: *Question, start: Decl, depth: usize) Error!Named {
     var current = start;
-    var steps: usize = 0;
+    var steps = depth;
     while (true) : (steps += 1) {
         // More aliases than are followed: uncertain, as a cycle is (Zig refuses a cycle).
-        if (steps == depth_limit) return .{ .unknown = .cycle };
-        const expr = aliased(project, current) orelse return .{ .decl = current };
-        current = switch (try definitionAt(gpa, project, current.file, expr, steps)) {
+        if (steps >= depth_limit) return .{ .unknown = .cycle };
+        const expr = aliased(question.project, current) orelse return .{ .decl = current };
+        current = switch (try definitionAt(question, current.file, expr, steps)) {
             .decl => |next| next,
             // An alias of a primitive (`const Int = u8`) is its own origin.
             .none => return .{ .decl = current },
@@ -227,31 +289,47 @@ pub fn origin(gpa: std.mem.Allocator, project: *const Project, start: Decl) Erro
 /// member of a per-build choice whose parts name different declarations (`pub const errno =
 /// system.errno;`), each part's chain's end, each once. Unknown where a step is not read.
 pub fn originChoices(gpa: std.mem.Allocator, project: *const Project, start: Decl) Error!Definitions {
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    var seen: Seen = .empty;
+    defer seen.deinit(question.storage.allocator());
     var found: std.ArrayList(Decl) = .empty;
-    if (try originChoicesAt(gpa, project, start, 0, &found)) |why| return .{ .unknown = why };
+    if (try originChoicesAt(&question, &seen, start, 0, &found)) |why| return .{ .unknown = why };
     return .{ .decls = found.items };
 }
 
-fn originChoicesAt(gpa: std.mem.Allocator, project: *const Project, start: Decl, depth: usize, found: *std.ArrayList(Decl)) Error!?Unknown {
+fn originChoicesAt(question: *Question, seen: *Seen, start: Decl, depth: usize, found: *std.ArrayList(Decl)) Error!?Unknown {
+    const gpa = question.gpa;
+    const scratch = question.storage.allocator();
+    const known = try seen.getOrPut(scratch, start);
+    if (known.found_existing) return switch (known.value_ptr.*) {
+        .open => .cycle,
+        // Its ends are found already.
+        .read => null,
+    };
+    known.value_ptr.* = .open;
     var current = start;
     var steps = depth;
     while (true) : (steps += 1) {
         if (steps >= depth_limit) return .cycle;
-        const expr = aliased(project, current) orelse break;
-        current = switch (try definitionAt(gpa, project, current.file, expr, steps)) {
+        const expr = aliased(question.project, current) orelse break;
+        current = switch (try definitionAt(question, current.file, expr, steps)) {
             .decl => |next| next,
             .none => break,
             .typed => return .unsupported,
             .unknown => |why| {
                 if (why != .unsupported) return why;
-                const parts = (try choiceMembers(gpa, project, current.file, expr)) orelse return why;
-                for (parts) |part| if (try originChoicesAt(gpa, project, part, steps + 1, found)) |inner| return inner;
+                const parts = (try choiceMembersAt(question, current.file, expr, steps)) orelse return why;
+                for (parts) |part| if (try originChoicesAt(question, seen, part, steps + 1, found)) |inner| return inner;
+                try seen.put(scratch, start, .read);
                 return null;
             },
         };
     }
-    for (found.items) |seen| {
-        if (std.meta.eql(seen, current)) return null;
+    try seen.put(scratch, start, .read);
+    for (found.items) |end| {
+        if (std.meta.eql(end, current)) return null;
     }
     try found.append(gpa, current);
     return null;
@@ -274,15 +352,35 @@ fn aliased(project: *const Project, decl: Decl) ?Ast.Node.Index {
 
 /// What the expression at `node` holds as a namespace.
 pub fn holder(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index) Error!Holder {
-    return holderAt(gpa, project, file, node, 0);
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    return heldAt(&question, file, node, 0);
 }
 
-fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Holder {
+/// What the expression at `node`, which a member is read of, holds as a namespace: read once in
+/// a question.
+fn heldAt(question: *Question, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Holder {
+    const scratch = question.storage.allocator();
+    const known = try question.holders.getOrPut(scratch, .{ file, node });
+    if (known.found_existing) return known.value_ptr.*;
+    known.value_ptr.* = .{ .unknown = .cycle };
+    var seen: Seen = .empty;
+    defer seen.deinit(scratch);
+    const held = answered(try holderAt(question, &seen, file, node, depth));
+    try question.holders.put(scratch, .{ file, node }, held);
+    return held;
+}
+
+/// What the expression at `node` holds, beside what `seen` has given the same holder.
+fn holderAt(question: *Question, seen: *Seen, file: Project.FileId, node: Ast.Node.Index, depth: usize) Error!Holder {
     if (depth >= depth_limit) return .{ .unknown = .cycle };
+    const gpa = question.gpa;
+    const project = question.project;
     const source = project.at(file);
     const tree = &source.file.tree;
     switch (tree.nodeTag(node)) {
-        .grouped_expression => return holderAt(gpa, project, file, tree.nodeData(node).node_and_token[0], depth + 1),
+        .grouped_expression => return holderAt(question, seen, file, tree.nodeData(node).node_and_token[0], depth + 1),
         .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
             var buffer: [2]Ast.Node.Index = undefined;
             const args = tree.builtinCallParams(&buffer, node).?;
@@ -295,8 +393,8 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
             for (source.model.scopes) |scope| if (scope.kind == .container and scope.node == node) return .{ .namespace = .{ .file = file, .scope = scope.id } };
             return .{ .unknown = .invalid_front_end };
         },
-        .identifier, .field_access => return switch (try definitionAt(gpa, project, file, node, depth + 1)) {
-            .decl => |decl| declHolder(gpa, project, decl, depth + 1),
+        .identifier, .field_access => return switch (try definitionAt(question, file, node, depth + 1)) {
+            .decl => |decl| declHolder(question, seen, decl, depth + 1),
             .none => .none,
             .typed => .typed,
             .unknown => |why| .{ .unknown = why },
@@ -306,7 +404,7 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
             const full = tree.fullSwitch(node).?;
             var parts: std.ArrayList(Ast.Node.Index) = .empty;
             for (full.ast.cases) |case| try parts.append(gpa, tree.fullSwitchCase(case).?.ast.target_expr);
-            return choiceOf(gpa, project, file, parts.items, depth);
+            return choiceOf(question, seen, file, parts.items, depth);
         },
         // `impl: { break :impl @import("aes/soft.zig"); }`: a block whose one statement breaks
         // out of it with a value holds that value.
@@ -318,39 +416,36 @@ fn holderAt(gpa: std.mem.Allocator, project: *const Project, file: Project.FileI
             const broke = label.unwrap() orelse return .typed;
             const lbrace = tree.nodeMainToken(node);
             if (lbrace < 2 or tree.tokenTag(lbrace - 1) != .colon or !std.mem.eql(u8, tree.tokenSlice(lbrace - 2), tree.tokenSlice(broke))) return .typed;
-            return holderAt(gpa, project, file, value.unwrap() orelse return .typed, depth + 1);
+            return holderAt(question, seen, file, value.unwrap() orelse return .typed, depth + 1);
         },
         .@"if", .if_simple => {
             const full = tree.fullIf(node).?;
             const otherwise = full.ast.else_expr.unwrap() orelse return .typed;
-            return choiceOf(gpa, project, file, &.{ full.ast.then_expr, otherwise }, depth);
+            return choiceOf(question, seen, file, &.{ full.ast.then_expr, otherwise }, depth);
         },
         // A call of a type function the source names (one written to return `type`): what its
-        // returns give, its containers (`return Owner(T, f)`), whatever arguments it is given.
+        // returns give, its containers (`return Owner(T, f)`), whatever arguments it is given,
+        // so a second call of it gives nothing the first does not.
         // Any other function's result is a value, the compiler's to type.
         .call_one, .call_one_comma, .call, .call_comma => {
             var buffer: [1]Ast.Node.Index = undefined;
             const callee = tree.fullCall(&buffer, node).?.ast.fn_expr;
-            const function = switch (try definitionAt(gpa, project, file, callee, depth + 1)) {
+            const function = switch (try definitionAt(question, file, callee, depth + 1)) {
                 .decl => |decl| decl,
                 .none, .typed => return .typed,
                 .unknown => |why| return .{ .unknown = why },
             };
-            const ends = switch (try origin(gpa, project, function)) {
+            const ends = switch (try originAt(question, function, depth + 1)) {
                 .decl => |decl| decl,
                 .none => return .typed,
                 .unknown => |why| return .{ .unknown = why },
             };
             if (!typeFunction(project, ends)) return .typed;
-            const made = try returnedAt(gpa, project, ends, depth + 1);
-            if (made.len == 0) return .typed;
+            const made = try returnedAt(question, seen, ends, depth + 1);
             if (made.len == 1) return made[0];
             var parts: std.ArrayList(Holder) = .empty;
-            for (made) |one| switch (one) {
-                .choice => |inner| try parts.appendSlice(gpa, inner),
-                else => try parts.append(gpa, one),
-            };
-            return .{ .choice = parts.items };
+            for (made) |one| try addParts(gpa, &parts, one);
+            return choiceAmong(parts.items);
         },
         else => return .typed,
     }
@@ -369,27 +464,52 @@ pub fn typeFunction(project: *const Project, function: Decl) bool {
 }
 
 /// The choice of the holders the branches give, a branch's own choice spread into it.
-fn choiceOf(gpa: std.mem.Allocator, project: *const Project, file: Project.FileId, branches: []const Ast.Node.Index, depth: usize) Error!Holder {
+fn choiceOf(question: *Question, seen: *Seen, file: Project.FileId, branches: []const Ast.Node.Index, depth: usize) Error!Holder {
     var parts: std.ArrayList(Holder) = .empty;
-    for (branches) |branch| switch (try holderAt(gpa, project, file, branch, depth + 1)) {
-        .choice => |inner| try parts.appendSlice(gpa, inner),
-        else => |one| try parts.append(gpa, one),
-    };
-    return .{ .choice = parts.items };
+    for (branches) |branch| try addParts(question.gpa, &parts, try holderAt(question, seen, file, branch, depth + 1));
+    return choiceAmong(parts.items);
+}
+
+/// Adds `held` to a choice's `parts`, its own parts where it is a choice, each once.
+fn addParts(gpa: std.mem.Allocator, parts: *std.ArrayList(Holder), held: Holder) Error!void {
+    const one = [_]Holder{held};
+    const each: []const Holder = if (held == .choice) held.choice else &one;
+    for (each) |part| {
+        for (parts.items) |known| {
+            if (std.meta.eql(known, part)) break;
+        } else try parts.append(gpa, part);
+    }
+}
+
+/// The choice of `parts`, or the one namespace whichever is taken gives.
+fn choiceAmong(parts: []const Holder) Holder {
+    return if (parts.len == 1 and parts[0] == .namespace) parts[0] else .{ .choice = parts };
 }
 
 /// What `decl` holds as a namespace: a `const` the source writes as one (an import, a container,
 /// an alias of either, a choice of them); `typed` for any other declaration.
 pub fn declared(gpa: std.mem.Allocator, project: *const Project, decl: Decl) Error!Holder {
-    return declHolder(gpa, project, decl, 0);
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    var seen: Seen = .empty;
+    defer seen.deinit(question.storage.allocator());
+    return answered(try declHolder(&question, &seen, decl, 0));
 }
 
 /// What each `return` in `function`'s own body gives as a namespace: a type function's
-/// containers (`fn Box(comptime T: type) type { return struct { ... }; }`). A return of the
-/// function's own call (`return Aligned(T, null);`) gives one of the containers its other
-/// returns give, and is not counted. Empty where it returns no value or is no function.
+/// containers (`fn Box(comptime T: type) type { return struct { ... }; }`). A call of the
+/// function itself, returned (`return Aligned(T, null);`) or in a branch of what is, through the
+/// functions it calls or not, gives one of the containers its other returns give, and is not
+/// counted; nor is a return that gives only what those before it do. Empty where it returns no
+/// value or is no function.
 pub fn returned(gpa: std.mem.Allocator, project: *const Project, function: Decl) Error![]const Holder {
-    return returnedAt(gpa, project, function, 0);
+    var question: Question = undefined;
+    question.begin(gpa, project);
+    defer question.end();
+    var seen: Seen = .empty;
+    defer seen.deinit(question.storage.allocator());
+    return returnedAt(&question, &seen, function, 0);
 }
 
 /// The one written container the function `function` returns; null where it is no function,
@@ -404,41 +524,27 @@ pub fn returnedContainer(gpa: std.mem.Allocator, project: *const Project, functi
     return made[0].namespace;
 }
 
-fn returnedAt(gpa: std.mem.Allocator, project: *const Project, function: Decl, depth: usize) Error![]const Holder {
+/// What each return of `function` gives beside what `seen` has given: empty where the function is
+/// among it.
+fn returnedAt(question: *Question, seen: *Seen, function: Decl, depth: usize) Error![]const Holder {
+    const gpa = question.gpa;
     if (depth >= depth_limit) return gpa.dupe(Holder, &.{.{ .unknown = .cycle }});
-    const source = project.at(function.file);
+    const source = question.project.at(function.file);
     const record = source.model.declarations[@backingInt(function.index)];
     if (record.kind != .function) return &.{};
+    const known = try seen.getOrPut(question.storage.allocator(), function);
+    if (known.found_existing) return &.{};
+    known.value_ptr.* = .read;
     const tree = &source.file.tree;
     var found: std.ArrayList(Holder) = .empty;
     // A function's declaration names its prototype; one with a body is the `fn_decl` around it.
     const whole = source.model.parentOf(record.node) orelse return &.{};
     for (source.model.returnsOf(whole)) |each| {
         const operand = tree.nodeData(each.node).opt_node.unwrap() orelse continue;
-        if (try callsItself(gpa, project, function, operand)) continue;
-        try found.append(gpa, try holderAt(gpa, project, function.file, operand, depth + 1));
+        const held = try holderAt(question, seen, function.file, operand, depth + 1);
+        if (!givesNothing(held)) try found.append(gpa, held);
     }
     return found.toOwnedSlice(gpa);
-}
-
-/// Whether `operand`, in `function`'s body, is a direct call of `function` itself.
-fn callsItself(gpa: std.mem.Allocator, project: *const Project, function: Decl, operand: Ast.Node.Index) Error!bool {
-    const tree = &project.at(function.file).file.tree;
-    var buffer: [1]Ast.Node.Index = undefined;
-    const call = tree.fullCall(&buffer, ungrouped(tree, operand)) orelse return false;
-    const callee = ungrouped(tree, call.ast.fn_expr);
-    if (tree.nodeTag(callee) != .identifier) return false;
-    return switch (try definition(gpa, project, function.file, callee)) {
-        .decl => |decl| std.meta.eql(decl, function),
-        .none, .unknown, .typed => false,
-    };
-}
-
-/// `node` through its parentheses (`syntax.ungrouped`, which imports this file).
-fn ungrouped(tree: *const Ast, node: Ast.Node.Index) Ast.Node.Index {
-    var at = node;
-    while (tree.nodeTag(at) == .grouped_expression) at = tree.nodeData(at).node_and_token[0];
-    return at;
 }
 
 /// Files by their ids' numbers.
@@ -460,15 +566,25 @@ pub fn stdFiles(gpa: std.mem.Allocator, project: *const Project) Error!FileSet {
 
 /// What a declaration holds as a namespace: a `const`'s value where the source writes it as one;
 /// any other declaration (a `var`, a parameter, a capture, a field, a function) holds a value.
-fn declHolder(gpa: std.mem.Allocator, project: *const Project, decl: Decl, depth: usize) Error!Holder {
-    const source = project.at(decl.file);
+fn declHolder(question: *Question, seen: *Seen, decl: Decl, depth: usize) Error!Holder {
+    const source = question.project.at(decl.file);
     const record = source.model.declarations[@backingInt(decl.index)];
     if (record.kind != .variable) return .typed;
     const tree = &source.file.tree;
     const variable = tree.fullVarDecl(record.node) orelse return .typed;
     if (tree.tokenTag(variable.ast.mut_token) != .keyword_const) return .typed;
     const expr = variable.ast.init_node.unwrap() orelse return .typed;
-    return holderAt(gpa, project, decl.file, expr, depth + 1);
+    const scratch = question.storage.allocator();
+    const known = try seen.getOrPut(scratch, decl);
+    if (known.found_existing) return switch (known.value_ptr.*) {
+        // Its value names it: Zig refuses the cycle.
+        .open => .{ .unknown = .cycle },
+        .read => nothing,
+    };
+    known.value_ptr.* = .open;
+    const held = try holderAt(question, seen, decl.file, expr, depth + 1);
+    try seen.put(scratch, decl, .read);
+    return held;
 }
 
 /// What `@import(args)` in `file` holds: the mapped Zig file's root, or unknown where the name
@@ -590,6 +706,54 @@ test "binding: a type function's returned container and a per-target choice's me
     try testing.expectEqual(2, each.len);
     try testing.expect(!std.meta.eql(each[0], each[1]));
     try testing.expectEqualStrings("sync", nameOf(&project, (try definition(a, &project, root, initNode(&project, root, "one"))).decl));
+}
+
+test "a type function that calls itself or another in the branches it returns gives each container once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{
+        .{ .name = "root.zig", .bytes =
+        \\fn Node(comptime T: type) type {
+        \\    return switch (@typeInfo(T)) {
+        \\        .optional => |o| Node(o.child),
+        \\        .pointer => |p| Node(p.child),
+        \\        .array => |x| Node(x.child),
+        \\        else => struct { pub fn init() void {} },
+        \\    };
+        \\}
+        \\const N = Node(u8);
+        \\const init = N.init;
+        \\fn Even(comptime n: u32) type { return if (n % 3 == 0) Odd(n - 1) else if (n == 0) struct { pub const even = 0; } else Odd(n - 3); }
+        \\fn Odd(comptime n: u32) type { return if (n % 3 == 0) Even(n - 1) else if (n == 1) struct { pub const odd = 1; } else Even(n - 3); }
+        \\const even = Even(4).even;
+        \\const Left = if (flag) Node(u8) else Node(u16);
+        \\const Right = if (flag) Left else Left;
+        \\const flag = true;
+        \\const Loop = if (flag) Loop else Loop;
+        \\
+        },
+    }, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    const names = project.at(root).model.scopes[@backingInt(project.at(root).model.root())].names;
+    const node: Decl = .{ .file = root, .index = names.get("Node").? };
+    const made = try returned(a, &project, node);
+    try testing.expectEqual(1, made.len);
+    try testing.expect(member(&project, made[0].namespace, "init") != null);
+    try testing.expectEqual(made[0].namespace, (try returnedContainer(a, &project, node)).?);
+    try testing.expectEqualStrings("init", nameOf(&project, (try definition(a, &project, root, initNode(&project, root, "init"))).decl));
+    // Two that call each other: the containers of both, once each.
+    const even = try returned(a, &project, .{ .file = root, .index = names.get("Even").? });
+    try testing.expectEqual(1, even.len);
+    try testing.expectEqual(2, even[0].choice.len);
+    try testing.expectEqualStrings("even", nameOf(&project, (try definition(a, &project, root, initNode(&project, root, "even"))).decl));
+    // A `const` several branches name.
+    try testing.expectEqual(made[0].namespace, (try declared(a, &project, .{ .file = root, .index = names.get("Right").? })).namespace);
+    // One whose value is only itself.
+    const loop = try declared(a, &project, .{ .file = root, .index = names.get("Loop").? });
+    try testing.expectEqual(1, loop.choice.len);
+    try testing.expectEqual(Unknown.cycle, loop.choice[0].unknown);
 }
 
 test "a labeled block that only breaks out with a namespace holds it, a part of a build's choice" {
