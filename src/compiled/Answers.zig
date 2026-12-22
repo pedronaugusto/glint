@@ -710,7 +710,8 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
     const name = e.items(.name)[ty];
     switch (e.items(.kind)[ty]) {
         .typedef, .@"const", .@"volatile" => return typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1),
-        .base => return if (Model.primitive(name)) .{ .primitive = name } else null,
+        // A value of `type` is a type, and nothing here says which: `(&std.atomic).*` is std.atomic.
+        .base => return if (Model.primitive(name) and !std.mem.eql(u8, name, "type")) .{ .primitive = name } else null,
         .pointer => {
             const size: std.lang.Type.Pointer.Size = if (std.mem.startsWith(u8, name, "[*c]")) .c else if (std.mem.startsWith(u8, name, "[*")) .many else if (std.mem.startsWith(u8, name, "*")) .one else return null;
             const child = (try typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1)) orelse return null;
