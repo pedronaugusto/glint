@@ -647,6 +647,29 @@ test "P009 follows nothing: aliases, pointer locals, constants, comptime frames 
     try expect(.P009, "const W = struct { next: ?*W = null }; const L = struct { first: ?*W = null }; pub fn f(l: *L) void { var w: W = .{ .next = l.first }; l.first = &w; defer { var link = &l.first; while (link.* != &w) link = &link.*.?.next; link.* = w.next; } }", 0);
 }
 
+test "P009 leaves a store a later statement replaces on every way out, and one in the program's main; one an exit passes by is found" {
+    const head = "var g: ?*u32 = null; fn work() !void {} fn done() bool { return true; } ";
+    try expect(.P009, "var g: ?*u32 = null; pub fn f(work: *const fn () void) void { var x: u32 = 1; x += 1; const old = g; g = &x; work(); g = old; }", 0);
+    try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; @atomicStore(?*u32, &g, &x, .release); _ = done(); @atomicStore(?*u32, &g, null, .release); }", 0);
+    try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; if (done()) g = &x; while (true) { if (done()) break; } g = null; }", 0);
+    try expect(.P009, head ++ "pub fn f() !void { var x: u32 = 1; x += 1; g = &x; errdefer g = null; try work(); g = null; }", 0);
+    try expect(.P009, head ++ "pub fn main() void { var x: u32 = 1; x += 1; g = &x; _ = done(); }", 0);
+    try expect(.P009, head ++ "pub fn f() !void { var x: u32 = 1; x += 1; g = &x; try work(); g = null; }", 1);
+    try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; g = &x; if (done()) return; g = null; }", 1);
+    try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; g = &x; if (done()) g = null; }", 1);
+    try expect(.P009, head ++ "pub fn f() void { while (done()) { var x: u32 = 1; x += 1; g = &x; if (done()) break; g = null; } }", 1);
+}
+
+test "P009 leaves the frame of a function the program calls only at compile time" {
+    const table = "fn table(comptime n: usize) *const [n]u8 { var t: [n]u8 = undefined; for (&t, 0..) |*s, i| s.* = @intCast(i); const final = t; return &final; } ";
+    try expect(.P009, table ++ "pub const squares = table(16);", 0);
+    try expect(.P009, table ++ "fn pair(comptime n: usize) [2]*const [n]u8 { return .{ table(n), table(n) }; } pub const pairs = pair(4); pub fn first() u8 { return (comptime table(2))[0]; }", 0);
+    // A call as the program runs, a use that is no call, or none the run reads.
+    try expect(.P009, table ++ "pub const squares = table(16); pub fn first() u8 { return table(16)[0]; }", 1);
+    try expect(.P009, table ++ "pub const make = table;", 1);
+    try expect(.P009, table, 1);
+}
+
 test "P009 finds a literal of run-time values, or a const of one, whose address the statement carries out of the call" {
     // probe's anyText (packages-4): its `or` a slice of two terms the frame holds, wrapped in the
     // union the function returns. It passed in Debug and read garbage in ReleaseFast.

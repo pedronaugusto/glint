@@ -24,13 +24,19 @@
 //! else => &.{n} }`. A part under `comptime` is a constant, as the statement's own value is.
 //!
 //! A store the function undoes is none: a `defer` that runs after it and assigns the same place,
-//! or one that names the local (it may unlink the address). Nothing inside `comptime` or in a
-//! function returning `type` counts, where frames are comptime memory. Test code is read as any
+//! one that names the local (it may unlink the address), or a later statement, of the store's block
+//! or one around it, that assigns the place with no way out before it (`current = &ctx; work();
+//! current = previous;`). A local of the program's `main` lives as long as the program, so a store
+//! there is none either. Nothing inside `comptime` or in a function returning `type` counts, where
+//! frames are comptime memory, nor in a function the program calls only at compile time (`pub const
+//! squares = table(16);`), whose constants the binary holds. Test code is read as any
 //! other: a test's helper that returns its frame reads the next call's as production code does
 //! (cloak's `records`, probe's `anyText`). A clean run never certifies lifetimes.
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
+const Project = @import("Project.zig");
+const binding = @import("binding.zig");
 const Rule = @import("Rule.zig").Rule;
 const syntax = @import("syntax.zig");
 const Typed = @import("Typed.zig");
@@ -47,20 +53,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // What leaves the statement, and the place it is stored into (none for a return).
         const operand: Ast.Node.Index, const place: ?Ast.Node.Index = switch (tag) {
             .@"return" => .{ tree.nodeData(node).opt_node.unwrap() orelse continue, null },
-            .assign => .{ tree.nodeData(node).node_and_node[1], tree.nodeData(node).node_and_node[0] },
-            .builtin_call, .builtin_call_comma => blk: {
-                if (!syntax.isBuiltin(tree, node, "@atomicStore")) continue;
-                var buffer: [2]Ast.Node.Index = undefined;
-                const args = syntax.builtinArgs(tree, node, &buffer);
-                if (args.len < 3) continue;
-                const pointer = syntax.ungrouped(tree, args[1]);
-                if (tree.nodeTag(pointer) != .address_of) continue;
-                break :blk .{ args[2], tree.nodeData(pointer).node };
+            else => blk: {
+                const store = self.stored(node) orelse continue;
+                break :blk .{ store.value, store.place };
             },
-            else => continue,
         };
         const function = self.enclosing(node) orelse continue;
-        if (place) |target| if (!self.outlives(target)) continue;
+        if (place) |target| if (!self.outlives(target) or self.entry(function)) continue;
         parts.clearRetainingCapacity();
         try self.carried(operand, &parts);
         for (parts.items) |part| {
@@ -68,12 +67,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             if (self.enclosing(part) != function) continue;
             const frame = (try self.frameAddress(part, function)) orelse continue;
             if (place) |target| {
-                if (try self.restored(function, target, node)) continue;
+                if (try self.restored(function, target, node, .@"defer") or try self.replaced(function, target, node)) continue;
                 switch (frame) {
                     .local => |local| if (self.unlinked(function, node, local)) continue,
                     .literal => {},
                 }
             }
+            if (c.functionHolding(c.file, node)) |declared| if (try self.compileTimeOnly(declared, 0)) continue;
             const message = switch (frame) {
                 .local => |local| blk: {
                     const name = model.declarations[@backingInt(local)].name;
@@ -91,6 +91,9 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         }
     }
 }
+
+/// What a statement stores, and the place it stores it in.
+const Store = struct { value: Ast.Node.Index, place: Ast.Node.Index };
 
 /// What a statement carries out of the call that may point into its frame: a local of the body,
 /// or a literal of run-time values whose address is taken.
@@ -120,6 +123,99 @@ const Walk = struct {
             }
         }
         return null;
+    }
+
+    /// The store `node` makes: an assignment, or an `@atomicStore` through a written address; null
+    /// for any other statement.
+    fn stored(self: Walk, node: Ast.Node.Index) ?Store {
+        const tree = self.tree;
+        if (tree.nodeTag(node) == .assign) {
+            const place, const value = tree.nodeData(node).node_and_node;
+            return .{ .value = value, .place = place };
+        }
+        if (!syntax.isBuiltin(tree, node, "@atomicStore")) return null;
+        var buffer: [2]Ast.Node.Index = undefined;
+        const args = syntax.builtinArgs(tree, node, &buffer);
+        if (args.len < 3) return null;
+        const pointer = syntax.ungrouped(tree, args[1]);
+        if (tree.nodeTag(pointer) != .address_of) return null;
+        return .{ .value = args[2], .place = tree.nodeData(pointer).node };
+    }
+
+    /// Whether `function` is a file's own `main`, the program's entry, which returns as the program
+    /// ends.
+    fn entry(self: Walk, function: Ast.Node.Index) bool {
+        const declared = self.c.functionHolding(self.c.file, self.tree.nodeData(function).node_and_node[1]) orelse return false;
+        const record = self.model.declarations[@backingInt(declared.index)];
+        return record.scope == self.model.root() and std.mem.eql(u8, record.name, "main");
+    }
+
+    /// Whether the program calls `function` at compile time alone: each use of it the run reads,
+    /// one at least, is a call in a container's declaration, under `comptime`, in a function
+    /// returning `type`, or in another such function (three deep). Its frame is comptime memory
+    /// then. A use that is no call, or a member of its name that does not resolve, may run it.
+    fn compileTimeOnly(self: Walk, function: binding.Decl, depth: u8) Context.Error!bool {
+        const c = self.c;
+        if (depth == 4) return false;
+        const name = c.project.at(function.file).model.declarations[@backingInt(function.index)].name;
+        const standard = try c.standard(function.file);
+        var called = false;
+        for (c.project.sources) |*source| {
+            if (source.input.kind == .zon or source.input.external) continue;
+            // Nothing of std names the program's functions.
+            if (!standard and try c.standard(source.id)) continue;
+            if (source.id == function.file) for (source.model.references) |reference| {
+                if (reference.declaration != function.index) continue;
+                if (self.recursive(source, reference.node, function)) continue;
+                if (!try self.calledAtCompileTime(source, reference.node, depth)) return false;
+                called = true;
+            };
+            const tree = &source.file.tree;
+            for (tree.nodes.items(.tag), 0..) |tag, i| {
+                if (tag != .field_access) continue;
+                const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+                if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeData(node).node_and_token[1])), name)) continue;
+                switch (try c.definition(source.id, node)) {
+                    .decl => |decl| if (!std.meta.eql(decl, function)) continue,
+                    .none => continue,
+                    .unknown => return false,
+                }
+                if (self.recursive(source, node, function)) continue;
+                if (!try self.calledAtCompileTime(source, node, depth)) return false;
+                called = true;
+            }
+        }
+        return called;
+    }
+
+    /// Whether the use of `function` at `node` is its own body's: it runs where the function does.
+    fn recursive(self: Walk, source: *const Project.Source, node: Ast.Node.Index, function: binding.Decl) bool {
+        const holder = self.c.functionHolding(source.id, node) orelse return false;
+        return std.meta.eql(holder, function);
+    }
+
+    /// Whether the use at `node` is the callee of a call evaluated at compile time.
+    fn calledAtCompileTime(self: Walk, source: *const Project.Source, node: Ast.Node.Index, depth: u8) Context.Error!bool {
+        const tree = &source.file.tree;
+        var at = source.model.parentOf(node) orelse return false;
+        var buffer: [1]Ast.Node.Index = undefined;
+        const call = tree.fullCall(&buffer, at) orelse return false;
+        if (call.ast.fn_expr != node) return false;
+        while (source.model.parentOf(at)) |parent| : (at = parent) {
+            switch (tree.nodeTag(parent)) {
+                .@"comptime" => return true,
+                .test_decl => return false,
+                .fn_decl => {
+                    const holder = self.c.functionHolding(source.id, node) orelse return false;
+                    return binding.typeFunction(self.c.project, holder) or try self.compileTimeOnly(holder, depth + 1);
+                },
+                else => {},
+            }
+            if (tree.fullVarDecl(parent)) |variable| if (variable.comptime_token != null) return true;
+            var members: [2]Ast.Node.Index = undefined;
+            if (tree.fullContainerDecl(&members, parent) != null) return true;
+        }
+        return true;
     }
 
     /// `written` and each part of it a literal puts in an aggregate or a choice gives, through
@@ -340,13 +436,14 @@ const Walk = struct {
         };
     }
 
-    /// Whether a `defer` of `function` that runs after the store assigns the target again, as
-    /// one of its own statements (never under a branch): a registration cleared on every exit.
-    fn restored(self: Walk, function: Ast.Node.Index, target: Ast.Node.Index, store: Ast.Node.Index) Context.Error!bool {
+    /// Whether a deferred statement of `function`, of the kind `deferred_by` (`defer`, which runs on
+    /// every exit, or `errdefer`, on an error's), that runs after the store assigns the target
+    /// again, as one of its own statements (never under a branch): a registration cleared there.
+    fn restored(self: Walk, function: Ast.Node.Index, target: Ast.Node.Index, store: Ast.Node.Index, deferred_by: Ast.Node.Tag) Context.Error!bool {
         const tree = self.tree;
         const later = self.deferring(store);
         for (tree.nodes.items(.tag), 0..) |tag, i| {
-            if (tag != .@"defer") continue;
+            if (tag != deferred_by) continue;
             const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
             if (self.enclosing(node) != function) continue;
             if (later) |made| if (!self.runsAfter(node, made)) continue;
@@ -354,11 +451,56 @@ const Walk = struct {
             var buffer: [2]Ast.Node.Index = undefined;
             const statements = tree.blockStatements(&buffer, deferred) orelse &.{deferred};
             for (statements) |statement| {
-                if (tree.nodeTag(statement) != .assign) continue;
-                const written = tree.nodeData(statement).node_and_node[0];
-                if (try self.c.samePlace(self.c.file, written, target) == .yes) return true;
+                const again = self.stored(statement) orelse continue;
+                if (try self.c.samePlace(self.c.file, again.place, target) == .yes) return true;
             }
         }
+        return false;
+    }
+
+    /// Whether a later statement of a block that holds the store assigns the target again, and
+    /// every way on from the store reaches it: between the two nothing returns, fails or jumps out
+    /// of the block, but an error the function's `errdefer` clears the target on.
+    fn replaced(self: Walk, function: Ast.Node.Index, target: Ast.Node.Index, store: Ast.Node.Index) Context.Error!bool {
+        if (self.deferring(store) != null) return false;
+        const tree = self.tree;
+        const caught = try self.restored(function, target, store, .@"errdefer");
+        for (0..tree.nodes.len) |i| {
+            const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+            if (tree.nodeMainToken(node) <= tree.nodeMainToken(store)) continue;
+            const again = self.stored(node) orelse continue;
+            const block = self.model.parentOf(node) orelse continue;
+            var buffer: [2]Ast.Node.Index = undefined;
+            if (tree.blockStatements(&buffer, block) == null or !self.within(store, block) or self.enclosing(node) != function) continue;
+            if (try self.c.samePlace(self.c.file, again.place, target) != .yes) continue;
+            if (!self.leaves(function, block, store, node, caught)) return true;
+        }
+        return false;
+    }
+
+    /// Whether a `return`, a `try` (none where its error is `caught`) or a jump out of `block` is
+    /// written between the statements `from` and `to`.
+    fn leaves(self: Walk, function: Ast.Node.Index, block: Ast.Node.Index, from: Ast.Node.Index, to: Ast.Node.Index, caught: bool) bool {
+        const tree = self.tree;
+        for (tree.nodes.items(.tag), 0..) |tag, i| {
+            const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+            const at = tree.nodeMainToken(node);
+            if (at <= tree.nodeMainToken(from) or at >= tree.nodeMainToken(to)) continue;
+            const out = switch (tag) {
+                .@"return" => true,
+                .@"try" => !caught,
+                .@"break", .@"continue" => if (syntax.breakTarget(tree, self.model, node)) |left| !self.within(left, block) else true,
+                else => continue,
+            };
+            if (out and self.enclosing(node) == function) return true;
+        }
+        return false;
+    }
+
+    /// Whether `node` is inside `block`, not `block` itself.
+    fn within(self: Walk, node: Ast.Node.Index, block: Ast.Node.Index) bool {
+        var at = node;
+        while (self.model.parentOf(at)) |parent| : (at = parent) if (parent == block) return true;
         return false;
     }
 

@@ -36,7 +36,6 @@ const Allowed = struct { file: []const u8, function: []const u8, reason: []const
 const allowed = [_]Allowed{
     .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "a member read is written `a.b` or `@field` (read apart by Typed.reflected); Typed.definition decides what each names" },
     .{ .file = "src/Builtins.zig", .function = "privateType", .reason = "Z012 judges a signature as written: a type written there is what callers must name; each name is decided by Typed.definition" },
-    .{ .file = "src/Escapes.zig", .function = "check", .reason = "P009 reports what one statement shows (a `return`, an assignment, an `@atomicStore`), as written: it follows no alias, copy or callee" },
     .{ .file = "src/Escapes.zig", .function = "Walk.frameAddress", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local, as the statement writes it; the local's type is the compilation's (Walk.held)" },
     .{ .file = "src/Escapes.zig", .function = "Walk.outlives", .reason = "the place a statement stores into, as written: a container's variable or a path through a parameter, each named by the binder" },
     .{ .file = "src/BuildOption.zig", .function = "check", .reason = "a build script is the file Zig's build runner reads, named `build.zig`: a file's name, no declaration's" },
@@ -57,7 +56,8 @@ const allowed = [_]Allowed{
     .{ .file = "src/Written.zig", .function = "literalInteger", .reason = "an integer written as literal arithmetic, as the rules that read written sizes state it" },
     .{ .file = "src/LostUpdate.zig", .function = "read", .reason = "Z057 reads the left side as the statement writes it: a name, then field accesses, dereferences and indexes that run no code; no alias is followed" },
     .{ .file = "src/LostUpdate.zig", .function = "hands", .reason = "an argument hands the place as written: `&q` of the left side or a place it is written through, or the pointer the left side dereferences; no alias is followed" },
-    .{ .file = "src/Escapes.zig", .function = "Walk.restored", .reason = "a `defer`'s own assignment statements, as written; Typed.samePlace decides whether each writes the place" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.stored", .reason = "P009 reports what one statement shows, as written: its store is an assignment or an `@atomicStore` through `&`; Typed.samePlace decides whether two write one place" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.entry", .reason = "the program's entry is the file's own `main` by its name, as Zig's start code finds it" },
 };
 
 /// VALUE_SWITCHES: a switch on a value the run resolved (`Typed.Value`) that names no `.alternatives`
