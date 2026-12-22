@@ -78,6 +78,11 @@ pub const RuleDefinition = @import("Rule.zig").Definition;
 /// The rules the project's packages declare in their `lint_rules`, each with the id this run gives
 /// it: what a caller resolves a package rule's name against before it configures a run.
 pub const packageRules = @import("Runner.zig").packageRules;
+/// One rule id a project declares twice, and the files that declare it (`packageClash`).
+pub const RuleClash = @import("PackageRules.zig").Clash;
+/// The rule id the project's packages declare twice, and the files that declare it: why
+/// `packageRules` and a run refuse such a project with `InvalidSelection`.
+pub const packageClash = @import("Runner.zig").packageClash;
 /// Explicit source overrides: callers select these using their own path dialect.
 pub const FileConfig = @import("Runner.zig").FileConfig;
 

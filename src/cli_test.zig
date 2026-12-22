@@ -258,6 +258,45 @@ test "a rule 0.8 removed is refused as any id glint does not have, once the pack
     try std.testing.expectEqualStrings("glint: `Z033` is not a rule glint has\n", problems.written());
 }
 
+test "a rule id declared twice in the program is refused, named with the files that declare it" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rules = "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = \"n\", .kind = .ban, .reads = .replaces, .default = true, .purpose = \"p\" }} };\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = "const one = @import(\"one\");\nconst two = @import(\"two\");\npub const rules = .{ one, two };\n" });
+    try tmp.dir.createDirPath(std.testing.io, "one");
+    try tmp.dir.createDirPath(std.testing.io, "two");
+    const manifest = ".{ .name = .pack, .version = \"0.1.0\", .fingerprint = 0x2a2a2a2a2a2a2a2a, .paths = .{\"\"} }\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "one/build.zig.zon", .data = manifest });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "one/root.zig", .data = rules });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two/build.zig.zon", .data = manifest });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two/root.zig", .data = rules });
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    const one = try resultPath(a, &tmp, "one/root.zig");
+    defer a.free(one);
+    const two = try resultPath(a, &tmp, "two/root.zig");
+    defer a.free(two);
+    const first = try std.mem.concat(a, u8, &.{ "one=", one });
+    defer a.free(first);
+    const second = try std.mem.concat(a, u8, &.{ "two=", two });
+    defer a.free(second);
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    const line: []const []const u8 = &.{ "glint", "--module", first, "--module", second, input };
+    try std.testing.expectError(error.InvalidSelection, cli.execute(a, std.testing.io, line, &output.writer, &problems.writer, .{}));
+    // Two copies of one package, then two packages.
+    try std.testing.expect(std.mem.startsWith(u8, problems.written(), "glint: `X001` is declared by two copies of pack, in "));
+    for ([_][]const u8{ one, two }) |path| try std.testing.expect(std.mem.find(u8, problems.written(), path) != null);
+    problems.clearRetainingCapacity();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two/build.zig.zon", .data = ".{ .name = .other, .version = \"0.1.0\", .fingerprint = 0x3b3b3b3b3b3b3b3b, .paths = .{\"\"} }\n" });
+    try std.testing.expectError(error.InvalidSelection, cli.execute(a, std.testing.io, line, &output.writer, &problems.writer, .{}));
+    try std.testing.expect(std.mem.startsWith(u8, problems.written(), "glint: `X001` is declared twice, in "));
+    for ([_][]const u8{ one, two }) |path| try std.testing.expect(std.mem.find(u8, problems.written(), path) != null);
+}
+
 test "G2 completion rejects incomplete analysis despite every finding being allowed" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

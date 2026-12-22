@@ -7,6 +7,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
+- `packageClash`: the rule id a project's packages declare twice and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
 
 ### Fixed
 
@@ -29,6 +30,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z037 and Z051 leave what the compiler computes, where it refuses the overflow itself: a product of `comptime` parameters, `comptime` variables or a container's constants (`pub const cells: u64 = rows * cols;` in a type function), and a counter in an `inline while`, under `comptime` or in a type function.
 - `--fix` of an alias a `.drop_in` answers (`const assert = std.debug.assert;`) writes the calls made through the container that declares it too (`check.assert(ok)`, `Self.assert(ok)`), each with its message; where a member or a `@field` that may be the alias is no call it can write, it leaves the alias.
 - A ban on a type held by value (`.held = .field`) counts a field whose type is another in each build, where a part's members do not read and no other part holds the type: it passed the field without a word.
+- A rule id declared twice in the program, by two packages or by two copies of one (a dependency pins another commit of aegis), is refused with the id and both files named: the command line said only `InvalidSelection`.
 
 ## [0.10.0] - 2026-12-21
 

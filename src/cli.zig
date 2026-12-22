@@ -7,6 +7,7 @@ const Rule = @import("Rule.zig");
 const Report = @import("Report.zig");
 const RuleContext = @import("RuleContext.zig");
 const Runner = @import("Runner.zig");
+const PackageRules = @import("PackageRules.zig");
 const Fix = @import("Fix.zig");
 const Suppression = @import("Suppression.zig");
 const Result = @import("Result.zig");
@@ -796,7 +797,10 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     };
     defer project.deinit();
     // The rules the project's packages declare, then every name asked, now resolvable.
-    const declared = try Runner.packageRules(a, &project);
+    const declared = Runner.packageRules(a, &project) catch |err| {
+        if (err == error.InvalidSelection) if (try Runner.packageClash(a, &project)) |clash| try clashing(problems, &project, clash);
+        return err;
+    };
     const all = try std.mem.concat(a, Rule.Definition, &.{ definitions, declared });
     record.outcome = .argument_failure;
     try refuseUnknown(&configured, all, false, problems);
@@ -849,6 +853,16 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     record.completed = report.complete;
     record.outcome = if (!report.complete) .analysis_incomplete else if (report.diagnostics.len != 0) .findings else .clean;
     return if (!report.complete) 2 else if (report.diagnostics.len != 0) 1 else 0;
+}
+
+/// Names a rule id declared twice, and the files that declare it.
+fn clashing(problems: *std.Io.Writer, project: *const Project, clash: PackageRules.Clash) std.Io.Writer.Error!void {
+    const first, const second = clash.files;
+    const package: PackageRules.Identity = .of(project, first);
+    try problems.print("glint: `{s}` is declared ", .{clash.id});
+    if (package.name.len != 0 and package.eql(.of(project, second))) try problems.print("by two copies of {s}", .{package.name}) else try problems.writeAll("twice");
+    try problems.print(", in {s} and in {s}: a run reads one rule under an id\n", .{ project.at(first).input.name, project.at(second).input.name });
+    try problems.flush();
 }
 
 /// The most bytes of one file glint reads.

@@ -222,9 +222,42 @@ pub const first_package_id: u16 = 2000;
 /// The rules the run's packages declare (`.rules`), as the run's rule table holds them: each
 /// root-level `lint_rules` in the project read once (`of`, its includes merged), a rule its
 /// includes reach from two roots counted once, ordered by id and given ids from
-/// `first_package_id`. Two packages declaring one id is `DuplicateRule`: a run reads one rule
-/// under a name; more rules than ids are left is `TooManyRules`.
+/// `first_package_id`. One id declared twice, by two packages or by two copies of one, is
+/// `DuplicateRule` (`clash` says which): a run reads one rule under a name; more rules than ids
+/// are left is `TooManyRules`.
 pub fn table(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) (binding.Error || error{ DuplicateRule, TooManyRules })![]const Inventory.Definition {
+    const found = switch (try declaredOnce(gpa, project, memo)) {
+        .rules => |found| found,
+        .clash => return error.DuplicateRule,
+    };
+    std.mem.sort(Declared, found, {}, idLess);
+    if (found.len > std.math.maxInt(u16) - first_package_id) return error.TooManyRules;
+    const definitions = try gpa.alloc(Inventory.Definition, found.len);
+    for (found, definitions, 0..) |declared, *definition, i| definition.* = .{
+        .id = @fromBackingInt(first_package_id + @as(u16, @intCast(i))),
+        .name = declared.id,
+        .group = .family_policy,
+        .purpose = declared.purpose,
+        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default, .root = @backingInt(declared.file) },
+    };
+    return definitions;
+}
+
+/// One rule id declared twice in a project, and the files that declare it.
+pub const Clash = struct { id: []const u8, files: [2]Project.FileId };
+
+/// The first rule id the project declares twice, which `table` refuses; null where it declares
+/// each once.
+pub fn clash(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) binding.Error!?Clash {
+    return switch (try declaredOnce(gpa, project, memo)) {
+        .rules => null,
+        .clash => |found| found,
+    };
+}
+
+/// Every rule the project's roots declare, one two roots reach counted once; or the first id
+/// two declarations give.
+fn declaredOnce(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) binding.Error!union(enum) { rules: []Declared, clash: Clash } {
     var found: std.ArrayList(Declared) = .empty;
     for (project.sources) |*source| {
         if (source.input.kind == .zon) continue;
@@ -234,21 +267,11 @@ pub fn table(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) (bind
                 if (known.file == declared.file and known.node == declared.node) break true;
             } else false;
             if (same) continue;
-            for (found.items) |known| if (std.mem.eql(u8, known.id, declared.id)) return error.DuplicateRule;
+            for (found.items) |known| if (std.mem.eql(u8, known.id, declared.id)) return .{ .clash = .{ .id = known.id, .files = .{ known.file, declared.file } } };
             try found.append(gpa, declared);
         }
     }
-    std.mem.sort(Declared, found.items, {}, idLess);
-    if (found.items.len > std.math.maxInt(u16) - first_package_id) return error.TooManyRules;
-    const definitions = try gpa.alloc(Inventory.Definition, found.items.len);
-    for (found.items, definitions, 0..) |declared, *definition, i| definition.* = .{
-        .id = @fromBackingInt(first_package_id + @as(u16, @intCast(i))),
-        .name = declared.id,
-        .group = .family_policy,
-        .purpose = declared.purpose,
-        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default, .root = @backingInt(declared.file) },
-    };
-    return definitions;
+    return .{ .rules = found.items };
 }
 fn idLess(_: void, a: Declared, b: Declared) bool {
     return std.mem.lessThan(u8, a.id, b.id);
@@ -1210,4 +1233,8 @@ test "the run's rule table: every package's declared rules once, ordered by id, 
     }, &.{});
     defer twice.deinit();
     try std.testing.expectError(error.DuplicateRule, table(twice.arena.allocator(), &twice.project, &twice.memo));
+    const both = (try clash(twice.arena.allocator(), &twice.project, &twice.memo)).?;
+    try std.testing.expectEqualStrings("ID", both.id);
+    try std.testing.expectEqual(@as([2]Project.FileId, .{ twice.project.sources[0].id, twice.project.sources[1].id }), both.files);
+    try std.testing.expectEqual(null, try clash(f.arena.allocator(), &f.project, &f.memo));
 }

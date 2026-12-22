@@ -251,6 +251,15 @@ pub fn packageRules(a: std.mem.Allocator, project: *const Project) RunError![]co
     defer typed.deinit();
     return declaredRules(&typed);
 }
+
+/// The rule id the project's packages declare twice (`PackageRules.clash`), for a caller to name
+/// where `packageRules` or a run refuses the project; null where they declare each once.
+pub fn packageClash(a: std.mem.Allocator, project: *const Project) RunError!?PackageRules.Clash {
+    var typed: Typed = .{ .project = project, .gpa = a };
+    defer typed.deinit();
+    return PackageRules.clash(typed.gpa, project, try typed.memo(PackageRules.Memo));
+}
+
 /// Each part of a `lint_rules` this file declares that glint cannot read (PackageRules.Problem: a
 /// reference that does not resolve, a rule no entry may name, ...), where it is written: the
 /// declaring package's own run is incomplete, so its lint catches what would leave its rules
@@ -270,7 +279,8 @@ fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
     };
 }
 
-/// Two packages declaring one rule id, or more rules than ids, is no selection a run can make.
+/// One rule id declared twice (`packageClash`), or more rules than ids, is no selection a run can
+/// make.
 fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
     return PackageRules.table(typed.gpa, typed.project, try typed.memo(PackageRules.Memo)) catch |err| switch (err) {
         error.DuplicateRule, error.TooManyRules => error.InvalidSelection,
