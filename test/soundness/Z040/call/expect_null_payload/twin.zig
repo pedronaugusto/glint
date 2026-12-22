@@ -10,9 +10,7 @@ fn bitsOf(entries: []const Entry, id: u32) ?Bits {
     for (entries) |entry| if (entry.id == id) return entry.bits;
     return null;
 }
-test {
-    var entries = [_]Entry{.{ .id = 1, .bits = .{ .whole = 1 } }};
-    entries[0].bits = .{ .half = 2 };
-    try std.testing.expect(find(&entries, 3) == null);
-    try std.testing.expect(null == bitsOf(&entries, 3));
+pub fn run(entries: []const Entry) !void {
+    try std.testing.expect(find(entries, 3) == null);
+    try std.testing.expect(null == bitsOf(entries, 3));
 }

@@ -185,7 +185,7 @@ test "breadth: expect comparison: an enum literal side, or no literal side, not 
 }
 
 test "breadth: expect comparison: beside null, a payload expectEqual may refuse is not reported; a primitive's or a pointer's is" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; test { const u: ?U = null; try std.testing.expect(u == null); try std.testing.expect((null) == u); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; test { const u: ?*const U = null; const n: ?u8 = null; try std.testing.expect(u == null); try std.testing.expect(n == null); }", 2);
+    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?U { return null; } test { const u: ?U = find(); try std.testing.expect(u == null); try std.testing.expect((null) == u); }", 0);
+    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?*const U { return null; } fn next() ?u8 { return null; } test { const u: ?*const U = find(); const n: ?u8 = next(); try std.testing.expect(u == null); try std.testing.expect(n == null); }", 2);
     try breadth.expectNotReached(check, "const std = @import(\"std\"); fn next() ?u8 { return null; } test { try std.testing.expect(next() == null); }", 1);
 }

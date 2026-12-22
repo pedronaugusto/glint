@@ -6,8 +6,6 @@ fn find(entries: []const Entry, id: u32) ?Entry {
     for (entries) |entry| if (entry.id == id) return entry;
     return null;
 }
-test {
-    var entries = [_]Entry{.{ .id = 1, .kind = .none }};
-    entries[0].kind = .{ .count = 2 };
-    try std.testing.expect(find(&entries, 3) == null);
+pub fn run(entries: []const Entry) !void {
+    try std.testing.expect(find(entries, 3) == null);
 }
