@@ -961,7 +961,7 @@ test "a primitive's name written bare is the language's, whatever the file decla
             // `@"bool"` and `@"undefined"`, which nothing declares.
             .unresolved => {
                 unresolved += 1;
-                try std.testing.expect(raw[0] == '@');
+                try std.testing.expectEqual('@', raw[0]);
             },
             .literal_context => try std.testing.expectEqualStrings("null", raw),
             .invalid_lowering, .before_declaration => return error.TestUnexpectedResult,

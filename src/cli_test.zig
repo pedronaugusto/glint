@@ -644,7 +644,7 @@ test "--fix replaces a file whole, and keeps its permissions" {
 
 test "--fix through a symbolic link replaces the file it leads to, and keeps the link" {
     // On Windows making a link takes a privilege the test may not have.
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
