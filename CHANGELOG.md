@@ -41,6 +41,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z044 says nothing of a call of itself whose arguments may leave, branch or run code first (`return walk((node orelse return).next);`, `try drain(try r.advance());`): they are evaluated before the call is made.
 - Z052 no longer reports a constant read only as the length of an array it holds (`const probe: sockaddr.un = undefined; ... probe.path.len`) or named only for its address (`p == &tombstone`, `none[0..]`): no byte of it is read. A `.len` is a read where its holder is a slice, or a struct with a field of that name.
 - A call whose receiver does not resolve is weighed as Zig allows it: an enum literal naming a declaration of the struct a parameter takes (`x.configure(.default)`) is a value of it, so the site of a ban or of a `replaces` entry is counted, or a run error, as any other the run cannot read.
+- A fix that spells a declaration through an import (Z011's, a `.drop_in` answer's) quotes each name that is no bare identifier: `@"my-lib".old` becomes `@"my-lib".sub.current`.
 
 ## [0.10.0] - 2026-12-21
 

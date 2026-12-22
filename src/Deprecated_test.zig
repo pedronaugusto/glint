@@ -126,6 +126,18 @@ test "Z011 fixes a member read of a deprecated alias: its target's name where th
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run() u8 { return d.old.max; }", other.fixed);
 }
 
+test "Z011 spells its fix as Zig source does: an import's name and a member's that are no bare identifiers are quoted" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const out = try migrated(arena.allocator(), .{
+        .dep_name = "my-lib",
+        .dep = "pub const sub = struct { pub const @\"error\": u8 = 3; };\n/// Deprecated: use the one in sub.\npub const old = sub.@\"error\";",
+        .root = "const @\"my-lib\" = @import(\"my-lib\");\npub fn run() u8 { return @\"my-lib\".old; }",
+    });
+    try std.testing.expectEqual(1, out.findings);
+    try std.testing.expectEqualStrings("const @\"my-lib\" = @import(\"my-lib\");\npub fn run() u8 { return @\"my-lib\".sub.@\"error\"; }", out.fixed);
+}
+
 test "Z011 fixes an alias whose value is an enum literal: an enum literal naming it, and a member read of it, take the field's name in the same type" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

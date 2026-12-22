@@ -22,7 +22,7 @@ pub fn throughImports(c: *Context, package: PackageRules.Identity, answer: bindi
         const target = c.project.imported(c.file, spelling) orelse continue;
         if (!package.eql(PackageRules.Identity.of(c.project, target))) continue;
         const inner = (try pathTo(c, c.rootOf(target), answer, 0)) orelse continue;
-        return try c.allocator.print("{s}.{s}", .{ record.name, inner });
+        return try c.allocator.print("{f}.{s}", .{ std.zig.fmtId(record.name), inner });
     }
     return null;
 }
@@ -39,13 +39,14 @@ pub fn importSpelling(c: *Context, tree: *const Ast, node: Ast.Node.Index) ?[]co
 }
 
 /// The public path from `container` to `answer`, through public declarations whose value is a
-/// container, at most three deep: `assert.invariant`.
+/// container, at most three deep: `assert.invariant`. Each name is written as Zig source spells
+/// it: `@"error"` where it is no bare identifier.
 pub fn pathTo(c: *Context, container: Typed.Container, answer: binding.Decl, depth: u8) Context.Error!?[]const u8 {
     const model = &c.project.at(container.file).model;
     for (model.declarations, 0..) |record, i| {
         if (record.scope != container.scope or !record.public) continue;
         const decl: binding.Decl = .{ .file = container.file, .index = @fromBackingInt(@intCast(i)) };
-        if (std.meta.eql(decl, answer)) return record.name;
+        if (std.meta.eql(decl, answer)) return try c.allocator.print("{f}", .{std.zig.fmtIdP(record.name)});
     }
     if (depth == 2) return null;
     for (model.declarations, 0..) |record, i| {
@@ -59,7 +60,7 @@ pub fn pathTo(c: *Context, container: Typed.Container, answer: binding.Decl, dep
         };
         if (inner.file == container.file and inner.scope == container.scope) continue;
         const rest = (try pathTo(c, inner, answer, depth + 1)) orelse continue;
-        return try c.allocator.print("{s}.{s}", .{ record.name, rest });
+        return try c.allocator.print("{f}.{s}", .{ std.zig.fmtIdP(record.name), rest });
     }
     return null;
 }
