@@ -11,6 +11,7 @@ const Rule = @import("Rule.zig").Rule;
 const Model = @import("Model.zig");
 const binding = @import("binding.zig");
 const syntax = @import("syntax.zig");
+const Typed = @import("Typed.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -70,7 +71,7 @@ fn readsValue(c: *Context, tree: *const Ast, model: *const Model, node: Ast.Node
 
 /// Whether `.len` of `holder` is a value the program holds, a slice's or a field's, and not the
 /// length an array's type states: by the type `written` for the constant `holder` is, else by the
-/// one the compilation gives it.
+/// one the compilation gives it, where every build's says the same.
 fn readsLength(c: *Context, tree: *const Ast, holder: Ast.Node.Index, written: ?Ast.Node.Index) Context.Error!binding.Is {
     if (written) |type_node| {
         var held = syntax.ungrouped(tree, type_node);
@@ -82,12 +83,22 @@ fn readsLength(c: *Context, tree: *const Ast, holder: Ast.Node.Index, written: ?
         if (try c.spelled(c.file, held) == .container) return .yes;
     }
     const value = try c.resolveIn(c.file, holder);
-    return switch (if (value == .pointer and value.pointer.size == .one) value.pointer.child.* else value) {
-        .array => .no,
-        .pointer, .instance => .yes,
-        .unknown => |why| .{ .unknown = why },
-        else => .{ .unknown = .untyped },
-    };
+    var why: binding.Unknown = .untyped;
+    var each: Typed.Join = .{};
+    for (Typed.valueParts(&value)) |part| {
+        const held = if (part == .pointer and part.pointer.size == .one) part.pointer.child.* else part;
+        each.add(held, switch (held) {
+            .pointer, .instance => true,
+            .array => false,
+            .unknown => |unknown| blk: {
+                why = unknown;
+                break :blk null;
+            },
+            .primitive, .container, .function, .optional, .error_union, .error_set, .alternatives => null,
+        });
+    }
+    const read = each.agreed() orelse return .{ .unknown = why };
+    return if (read) .yes else .no;
 }
 
 const breadth = @import("breadth_test.zig");

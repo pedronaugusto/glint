@@ -194,14 +194,23 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
 /// where a part is none, unknown where one is not known.
 fn pointsAtOne(value: Typed.Value, end: enum { operand, result }) binding.Is {
     var unknown: ?binding.Unknown = null;
-    for (Typed.valueParts(&value)) |part| switch (if (end == .operand and part == .optional) part.optional.* else part) {
+    for (Typed.valueParts(&value)) |part| switch (part) {
         .pointer => |pointer| {
             if (pointer.size != .one) return .no;
             if (end == .result) continue;
             if (pointer.child.* != .primitive or !std.mem.eql(u8, pointer.child.primitive, "anyopaque")) return .no;
         },
+        .optional => |held| {
+            if (end == .result) return .no;
+            switch (pointsAtOne(held.*, end)) {
+                .yes => {},
+                .no => return .no,
+                .unknown => |why| unknown = why,
+            }
+        },
         .unknown => |why| unknown = why,
-        else => return .no,
+        .primitive, .container, .instance, .function, .array, .error_union, .error_set => return .no,
+        .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
     };
     return if (unknown) |why| .{ .unknown = why } else .yes;
 }

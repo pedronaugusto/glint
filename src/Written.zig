@@ -142,18 +142,23 @@ fn pointsAtVolatile(c: *Context, node: Ast.Node.Index) Context.Error!binding.Is 
         const named = ungrouped(tree, written.node);
         if (tree.fullPtrType(named)) |pointer| return if (pointer.volatile_token != null) .yes else .no;
         if (tree.fullArrayType(named) != null) return .no;
-        return switch (try c.spelled(written.file, named)) {
-            .container, .primitive => .no,
-            .unknown => |why| .{ .unknown = why },
-            else => .{ .unknown = .untyped },
-        };
+        return noPointer(try c.spelled(written.file, named));
     }
     if (try namesBuild(c, node)) return .no;
-    return switch (try c.spelled(c.file, node)) {
-        .container, .instance, .primitive, .array => .no,
-        .unknown => |why| .{ .unknown = why },
-        else => .{ .unknown = .untyped },
+    return noPointer(try c.spelled(c.file, node));
+}
+
+/// No where every build's part of `value` is a type or a value that is no pointer; unknown for
+/// one that is a pointer, or may hold one: whether it is to volatile memory is not said.
+fn noPointer(value: Typed.Value) binding.Is {
+    var unknown: ?binding.Unknown = null;
+    for (Typed.valueParts(&value)) |part| switch (part) {
+        .container, .instance, .primitive, .array => {},
+        .unknown => |why| unknown = why,
+        .pointer, .optional, .error_union, .error_set, .function => unknown = .untyped,
+        .alternatives => unreachable, // unreachable: valueParts gives no choice as a part
     };
+    return if (unknown) |why| .{ .unknown = why } else .no;
 }
 
 /// Whether `node` is the compiler's `@import("builtin")`, by the name a file gives it, or a member
