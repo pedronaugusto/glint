@@ -1347,3 +1347,43 @@ test "Z003 fixes a dropped one-element array repetition with @splat at its lengt
     try std.testing.expectEqual(1, changed.len);
     try std.testing.expectEqualStrings("const a = @as([4]u8, @splat(0));\nconst c = [_]u8{ 1, 2 } ** 3;\n", changed[0].bytes);
 }
+
+/// `program` after one pass of the fixes of a run of `rules`, over a small std that holds what
+/// Z040 and Z011 read of it.
+fn fixedOnce(a: std.mem.Allocator, rules: []const glint.Rule, program: []const u8) ![]const u8 {
+    const standard =
+        \\pub const testing = struct {
+        \\    pub fn expect(ok: bool) !void { if (!ok) return error.TestUnexpectedResult; }
+        \\    pub fn expectEqual(expected: anytype, actual: anytype) !void { _ = expected; _ = actual; }
+        \\};
+        \\pub const fs = struct {
+        \\    /// Deprecated: use `Io.Dir.max_path_bytes`.
+        \\    pub const max_path_bytes = Io.Dir.max_path_bytes;
+        \\};
+        \\pub const Io = struct { pub const Dir = struct { pub const max_path_bytes = 4096; }; };
+    ;
+    var project = try glint.Project.init(std.testing.allocator, &.{
+        .{ .name = "root", .bytes = program },
+        .{ .name = "std.zig", .bytes = standard, .selected = false },
+    }, &.{.{ .from = 0, .spelling = "std", .target = 1 }}, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    for (rules) |rule| config.set(rule, true);
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    const changed = try glint.Fix.apply(a, &project, &report);
+    return if (changed.len == 0) program else changed[0].bytes;
+}
+
+test "two rules' fixes that overlap are made one a pass, each whole: Z040's call with its arguments, then the other's" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const opens = "const std = @import(\"std\");\ntest { const n: u32 = 8; const size: u32 = 2; ";
+    const once = try fixedOnce(a, &.{ .Z034, .Z040 }, opens ++ "try std.testing.expect(n * size % 8 == 0); }\n");
+    try std.testing.expectEqualStrings(opens ++ "try std.testing.expectEqual(0, n * size % 8); }\n", once);
+    try std.testing.expectEqualStrings(opens ++ "try std.testing.expectEqual(0, (n * size) % 8); }\n", try fixedOnce(a, &.{ .Z034, .Z040 }, once));
+    const alias = try fixedOnce(a, &.{ .Z011, .Z040 }, "const std = @import(\"std\");\ntest { try std.testing.expect(std.fs.max_path_bytes == 4096); }\n");
+    try std.testing.expectEqualStrings("const std = @import(\"std\");\ntest { try std.testing.expectEqual(4096, std.fs.max_path_bytes); }\n", alias);
+    try std.testing.expectEqualStrings("const std = @import(\"std\");\ntest { try std.testing.expectEqual(4096, std.Io.Dir.max_path_bytes); }\n", try fixedOnce(a, &.{ .Z011, .Z040 }, alias));
+}

@@ -11,6 +11,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Fixed
 
 - A file with a multiline string of over 1,024 lines is read: the budget on an expression's length counts the string once, not its lines. A file that is over a budget (16 MiB, brackets 256 deep, 1,024 tokens in one expression) still stops the run, which now names it and says to split it.
+- `--fix` (`Fix.apply`) makes each finding's fix whole or not at all: of two fixes that overlap (Z034's parentheses inside the comparison Z040 rewrites) the first in the file is made, and the other by the next run. `Changed.sites` counts the fixes made.
 
 ## [0.10.0] - 2026-12-21
 

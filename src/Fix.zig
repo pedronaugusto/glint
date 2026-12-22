@@ -22,18 +22,17 @@ pub fn copy(a: std.mem.Allocator, fix: []const Report.Edit) std.mem.Allocator.Er
 }
 
 /// Each file a run's fixes change, with its bytes after them: every finding's fix, and each rule
-/// dropped from a suppression it met no site under (the suppression gone where none is left). Overlapping edits keep the first; an edit two
-/// findings share is made once. A private import whose last use they rewrite goes with them.
-/// An edit outside its file's bytes is no edit glint makes: `InvalidEdit`.
+/// dropped from a suppression it met no site under (the suppression gone where none is left). A fix
+/// is made whole or not at all: of two that overlap the first in the file is made, and the other
+/// is the next run's. An edit two findings share is made once. A private import whose last use
+/// they rewrite goes with them. An edit outside its file's bytes is no edit glint makes: `InvalidEdit`.
 pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Report) error{ OutOfMemory, InvalidEdit }![]const Changed {
-    var by_file: std.array_hash_map.Auto(Project.FileId, std.ArrayList(Report.Edit)) = .empty;
-    var sites: std.AutoHashMapUnmanaged(Project.FileId, usize) = .empty;
+    var by_file: std.array_hash_map.Auto(Project.FileId, std.ArrayList([]const Report.Edit)) = .empty;
     for (report.diagnostics) |d| {
         if (d.fix.len == 0) continue;
         const entry = try by_file.getOrPut(a, d.span.file);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
-        try entry.value_ptr.appendSlice(a, d.fix);
-        (try sites.getOrPutValue(a, d.span.file, 0)).value_ptr.* += 1;
+        try entry.value_ptr.append(a, d.fix);
     }
     // A suppression a rule that ran met no site under (`Report.stale`): that rule dropped from
     // it, its reason kept, and the comment gone where it names no rule left.
@@ -47,18 +46,69 @@ pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Repor
         const kept = (try staleSuppression(a, project.at(at[0]).file, at[1], at[2], names.items)) orelse continue;
         const slot = try by_file.getOrPut(a, at[0]);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
-        try slot.value_ptr.append(a, kept);
-        (try sites.getOrPutValue(a, at[0], 0)).value_ptr.* += 1;
+        try slot.value_ptr.append(a, try a.dupe(Report.Edit, &.{kept}));
     }
     var out: std.ArrayList(Changed) = .empty;
-    for (by_file.keys(), by_file.values()) |file, *edits| {
+    for (by_file.keys(), by_file.values()) |file, *fixes| {
         const source = project.at(file).file.source;
-        const result = try edit(a, source, edits.items);
+        const made = try together(a, source.len, fixes.items);
+        const result = try edit(a, source, made.edits);
         const unused = try importsLeftUnused(a, source, result.bytes);
         const left = try edit(a, result.bytes, unused);
-        try out.append(a, .{ .file = file, .bytes = left.bytes, .edits = result.made + left.made, .sites = sites.get(file) orelse 0 });
+        try out.append(a, .{ .file = file, .bytes = left.bytes, .edits = result.made + left.made, .sites = made.fixes });
     }
     return out.items;
+}
+
+/// The edits of a file's `fixes` that are made together, in order, and how many fixes they are:
+/// each fix, by where its first edit starts, whose every edit overlaps none taken before it. Half
+/// a fix (a call renamed, its arguments as they were) is not what its finding answers. An edit
+/// already taken is shared, and overlaps nothing.
+fn together(a: std.mem.Allocator, length: usize, fixes: [][]const Report.Edit) error{ OutOfMemory, InvalidEdit }!struct { edits: []Report.Edit, fixes: usize } {
+    std.mem.sort([]const Report.Edit, fixes, {}, opensEarlier);
+    var edits: std.ArrayList(Report.Edit) = .empty;
+    var whole: usize = 0;
+    for (fixes) |fix| {
+        for (fix) |e| if (e.start > e.end or e.end > length) return error.InvalidEdit;
+        const fits = for (fix) |e| {
+            if (overlaps(edits.items, e)) break false;
+        } else true;
+        if (!fits) continue;
+        // After those that start and end where it does: insertions at one offset keep their order.
+        for (fix) |e| try edits.insert(a, std.sort.partitionPoint(Report.Edit, edits.items, e, notAfter), e);
+        whole += 1;
+    }
+    return .{ .edits = edits.items, .fixes = whole };
+}
+
+/// Whether `e` overlaps one of `taken`, which are in order and overlap none of each other, and is
+/// not that edit itself. An insertion overlaps only what it falls strictly inside.
+fn overlaps(taken: []const Report.Edit, e: Report.Edit) bool {
+    const next = std.sort.partitionPoint(Report.Edit, taken, e.start, endsBy);
+    if (next == taken.len) return false;
+    const met = taken[next];
+    return met.start < e.end and !(met.start == e.start and met.end == e.end and std.mem.eql(u8, met.text, e.text));
+}
+
+fn endsBy(offset: u32, e: Report.Edit) bool {
+    return e.end <= offset;
+}
+
+fn notAfter(e: Report.Edit, other: Report.Edit) bool {
+    return !earlier({}, e, other);
+}
+
+fn opensEarlier(_: void, x: []const Report.Edit, y: []const Report.Edit) bool {
+    return earlier({}, opening(x), opening(y));
+}
+
+/// The edit of a fix that comes first in its file.
+fn opening(fix: []const Report.Edit) Report.Edit {
+    var first = fix[0];
+    for (fix[1..]) |e| if (earlier({}, e, first)) {
+        first = e;
+    };
+    return first;
 }
 
 /// A file's bytes after `edits`, and how many of them were made.
@@ -234,4 +284,23 @@ test "edits are made in order of where they start and end, insertions at one off
     try std.testing.expectError(error.InvalidEdit, edit(a, "abcdef", &outside));
     var backwards = [_]Report.Edit{.{ .start = 3, .end = 2, .text = "" }};
     try std.testing.expectError(error.InvalidEdit, edit(a, "abcdef", &backwards));
+}
+
+test "a fix is made whole or not at all: the first in the file of two that overlap, one that only touches it, and an edit two share" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Brackets around 4..6, which the replacement of 4..9 holds; the rename the replacement comes
+    // with starts first. The insertion at 9 touches it, and the last fix shares its rename.
+    var fixes = [_][]const Report.Edit{
+        &.{ .{ .start = 4, .end = 4, .text = "(", .nests = true }, .{ .start = 6, .end = 6, .text = ")", .nests = true } },
+        &.{ .{ .start = 0, .end = 3, .text = "ABC" }, .{ .start = 4, .end = 9, .text = "X" } },
+        &.{.{ .start = 9, .end = 9, .text = "!" }},
+        &.{ .{ .start = 0, .end = 3, .text = "ABC" }, .{ .start = 10, .end = 11, .text = "K" } },
+    };
+    const made = try together(a, 11, &fixes);
+    try std.testing.expectEqual(3, made.fixes);
+    try std.testing.expectEqualStrings("ABCdX!jK", (try edit(a, "abcdefghijk", made.edits)).bytes);
+    var outside = [_][]const Report.Edit{&.{.{ .start = 3, .end = 12, .text = "" }}};
+    try std.testing.expectError(error.InvalidEdit, together(a, 11, &outside));
 }
