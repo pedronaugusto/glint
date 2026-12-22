@@ -52,7 +52,6 @@ const allowed = [_]Allowed{
     .{ .file = "src/ExpectComparison.zig", .function = "literal", .reason = "a side written as a value literal makes `expectEqual` compare as `==` does: the claim is the call as written" },
     .{ .file = "src/ExpectComparison.zig", .function = "nullable", .reason = "where the compilation gives a name no type, the `?T` its declaration writes: a primitive or a pointer, which no other declaration is" },
     .{ .file = "src/DeadErrdefer.zig", .function = "neverError", .reason = "a written return type no error union can be (`?T`, `[N]T`, a primitive): the claim is the signature as written" },
-    .{ .file = "src/Written.zig", .function = "primitive", .reason = "a primitive type's name is the language's: no declaration can take it" },
     .{ .file = "src/Written.zig", .function = "literalInteger", .reason = "an integer written as literal arithmetic, as the rules that read written sizes state it" },
     .{ .file = "src/Written.zig", .function = "steady", .reason = "each member and element an operand reads, as written: what holds it is told by its type (pointsAtVolatile)" },
     .{ .file = "src/Written.zig", .function = "writtenAt", .reason = "the type a declaration writes for a name, a member or an element: `volatile` is only written, no compiled type says it" },
