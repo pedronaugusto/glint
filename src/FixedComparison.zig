@@ -3,7 +3,8 @@
 //! `0 <= x`. The `0` is one fixed at compile time (Typed.comptimeValue: written, or a `const`
 //! written as one). The value is unsigned where the compilation types it an unsigned integer in
 //! every build (a slice's or an array's `len` is a `usize`), or, where it gives no type, a name
-//! whose declaration writes an unsigned integer type. Zig compiles both forms.
+//! whose declaration writes an unsigned integer type. In generic code a type the caller chooses
+//! may be signed in an instance the run did not compile, so it is not read. Zig compiles both forms.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -52,7 +53,7 @@ fn unsigned(c: *Context, rule: Rule, tree: *const Ast, site: Ast.TokenIndex, nod
             .int => |int| !int.signed and !int.either,
             .literal, .unknown => false,
         });
-        return each.all() == true;
+        return each.all() == true and !try chosen(c, tree, at);
     }
     const written = if (tree.nodeTag(at) == .field_access) null else Written.typeOf(tree, &c.project.at(c.file).model, at);
     if (written == null) {
@@ -64,6 +65,37 @@ fn unsigned(c: *Context, rule: Rule, tree: *const Ast, site: Ast.TokenIndex, nod
         .integer => |integer| !integer.signed,
         .float, .boolean => false,
     };
+}
+
+/// Whether a caller may choose the type of `node`: a function around it takes a `comptime` or
+/// `anytype` parameter, and the instances the run compiled are not every caller's. A name whose
+/// declaration writes a primitive type, and a member of a slice or an array (its `len`), are one
+/// type in every instance.
+fn chosen(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!bool {
+    const model = &c.project.at(c.file).model;
+    if (Written.typeOf(tree, model, node)) |written| if (Written.primitive(tree, written) != null) return false;
+    if (tree.nodeTag(node) == .field_access) {
+        const holder = try c.resolveIn(c.file, tree.nodeData(node).node_and_token[0]);
+        var each: Typed.Join = .{};
+        for (Typed.valueParts(&holder)) |part| each.add(part, switch (part) {
+            .array => true,
+            .pointer => |pointer| pointer.size == .slice or pointer.child.* == .array,
+            .unknown, .primitive, .container, .instance, .function, .optional, .error_union, .error_set, .alternatives => false,
+        });
+        if (each.all() == true) return false;
+    }
+    var at = node;
+    while (model.parentOf(at)) |parent| : (at = parent) {
+        if (tree.nodeTag(parent) != .fn_decl) continue;
+        var buffer: [1]Ast.Node.Index = undefined;
+        const proto = tree.fullFnProto(&buffer, parent) orelse continue;
+        var it = proto.iterate(tree);
+        while (it.next()) |param| {
+            if (param.type_expr == null) return true;
+            if (param.comptime_noalias) |token| if (tree.tokenTag(token) == .keyword_comptime) return true;
+        }
+    }
+    return false;
 }
 
 const breadth = @import("breadth_test.zig");
