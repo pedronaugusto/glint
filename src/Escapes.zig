@@ -164,12 +164,14 @@ const Walk = struct {
             if (source.input.kind == .zon or source.input.external) continue;
             // Nothing of std names the program's functions.
             if (!standard and try c.standard(source.id)) continue;
-            if (source.id == function.file) for (source.model.references) |reference| {
-                if (reference.declaration != function.index) continue;
+            for (source.model.references) |reference| {
+                if (reference.unknown == .literal_context) {
+                    if (!try self.literalNames(source, reference.node, function, name)) continue;
+                } else if (source.id != function.file or reference.declaration != function.index) continue;
                 if (self.recursive(source, reference.node, function)) continue;
                 if (!try self.calledAtCompileTime(source, reference.node, depth)) return false;
                 called = true;
-            };
+            }
             const tree = &source.file.tree;
             for (tree.nodes.items(.tag), 0..) |tag, i| {
                 if (tag != .field_access) continue;
@@ -186,6 +188,20 @@ const Walk = struct {
             }
         }
         return called;
+    }
+
+    /// Whether the decl literal at `node` (`.init(n)`) names `function`, `name` its name: the type
+    /// its place gives it declares it. One whose place has no known type shows no use.
+    fn literalNames(self: Walk, source: *const Project.Source, node: Ast.Node.Index, function: binding.Decl, name: []const u8) Context.Error!bool {
+        const c = self.c;
+        const tree = &source.file.tree;
+        if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeMainToken(node))), name)) return false;
+        const decls = switch (try c.literalDeclarations(source.id, node, name)) {
+            .decls => |decls| decls,
+            .unknown => return false,
+        };
+        for (decls) |decl| if (std.meta.eql(decl, function)) return true;
+        return false;
     }
 
     /// Whether the use of `function` at `node` is its own body's: it runs where the function does.

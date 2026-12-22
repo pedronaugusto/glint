@@ -66,6 +66,9 @@ pub const Declaration = struct {
 pub const Reference = struct {
     token: Ast.TokenIndex,
     node: Ast.Node.Index,
+    /// The declaration the name refers to by its scope. Null for an enum literal
+    /// (`literal_context`): it names a tag or a declaration of the type its place gives it,
+    /// whatever its scope declares under that name.
     declaration: ?Declaration.Id,
     unknown: ?enum { primitive, unresolved, invalid_lowering, before_declaration, literal_context } = null,
 
@@ -150,8 +153,11 @@ pub fn init(file: *File) InitError!Model {
         const decl = model.lookup(token_scopes[token], name, token);
         var ref_record: Reference = .{ .token = token, .node = node, .declaration = decl };
         if (tag == .enum_literal) {
+            ref_record.declaration = null;
             ref_record.unknown = .literal_context;
             model.unknown_references += 1;
+            // Counted all the same: it may name that declaration, so nothing takes the count as
+            // every use shown.
             if (decl) |d| model.declarations[@backingInt(d)].references += 1;
         } else if (decl) |d| model.declarations[@backingInt(d)].references += 1 else {
             ref_record.unknown = if (primitive(name)) .primitive else .unresolved;
@@ -836,6 +842,25 @@ test "binding distinguishes strings and conservatively retains declaration liter
     try std.testing.expectEqual(@as(u32, 1), model.declarations[0].references); // safe: explicit compile-time type selection; the value is representable in that type.
     try std.testing.expectEqual(@as(u32, 1), model.declarations[1].references); // safe: explicit compile-time type selection; the value is representable in that type.
     try std.testing.expect(model.zir_declarations.len >= 3);
+}
+
+test "an enum literal spelled like a declaration in its scope is no reference to it" {
+    var file = try File.init(std.testing.allocator, "const Kind = enum { id, name }; pub fn f(kind: Kind) bool { const id: u8 = 1; _ = id; return kind == .id; }", .{});
+    defer file.deinit();
+    const model = try init(&file);
+    const local: Declaration.Id = for (model.declarations, 0..) |decl, i| {
+        if (decl.kind == .variable and std.mem.eql(u8, decl.name, "id")) break @fromBackingInt(@intCast(i));
+    } else return error.TestUnexpectedResult;
+    var named: usize = 0;
+    var literals: usize = 0;
+    for (model.references) |each| {
+        if (each.declaration == local) named += 1;
+        if (each.unknown != .literal_context) continue;
+        literals += 1;
+        try std.testing.expectEqual(null, each.declaration);
+    }
+    try std.testing.expectEqual(1, named);
+    try std.testing.expectEqual(1, literals);
 }
 
 test "binding keeps enclosing containers and captures" {

@@ -266,6 +266,12 @@ test "breadth: a site that needs a type, in a run without compiled roots, is cou
     try expectNotReached(WriteOnlyHandle.check, prelude ++ "pub fn f(io: std.Io, dir: std.Io.Dir) !void { const file = try dir.createFile(io, \"x\", .{}); _ = try file.stat(io); }", 1);
 }
 
+test "breadth: an enum literal spelled like a constant in its scope is no read of it" {
+    const kind = "const Kind = enum { x, y }; ";
+    try expectFindings(UndefinedConst.check, kind ++ "pub fn f(k: Kind) bool { const x: u32 = undefined; _ = @TypeOf(x); return k == .x; }", 0);
+    try expectFindings(UndefinedConst.check, kind ++ "pub fn f(k: Kind) bool { const x: u32 = undefined; return k == .x and x == 1; }", 1);
+}
+
 /// As `expectFindings`, under `base`'s options (its limits).
 pub fn expectFindingsWith(comptime check: Check, base: rules.Config, source: []const u8, expected: usize) !void {
     const gpa = std.testing.allocator;

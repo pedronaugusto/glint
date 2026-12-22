@@ -23,6 +23,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z011 reads no deprecation in a doc comment's wrapped prose (`accepting the current and the` / `deprecated spelling of each flag`): the word opens the comment, a paragraph, or a sentence written with its capital.
 - Z011's fix of a call to a forward moves no read across an argument with effects that may change it: `d.old(n, bump(&n))`, whose forward gives its arguments the other way round, is reported and left as written, as is a variable given to a forward whose body makes a call of its own.
 - P012 reads a `const` that holds a member of a value (`const list = self.list; put(list, x);`) as no message, as it reads a parameter, and asks what a call is before it counts a message it cannot read: an ordinary call of two arguments was a run error.
+- An enum literal is no reference to a declaration its scope spells alike (`const id = handle.raw(); if (kind == .id) return;`): A004 reported the literal as a use of the bare value, and Z052 as a read of the constant. `Model.Reference.declaration` is null for one, its `unknown` `literal_context`.
 
 ## [0.10.0] - 2026-12-21
 
