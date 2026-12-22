@@ -1367,6 +1367,7 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.imported_declaration, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.ZIG_parent, Form.ref4 } } },
         .{ Tag.lexical_block, true, &.{ .{ Attribute.low_pc, Form.addr }, .{ Attribute.high_pc, Form.data4 } } },
         .{ Tag.structure_type, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata }, .{ Attribute.declaration, Form.flag_present } } },
+        .{ Tag.union_type, true, &.{.{ Attribute.name, Form.string }} },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -1389,8 +1390,10 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
 /// block, is a `usize`, and a declaration `width` whose line is `List`'s plus 7; an instance
 /// `Box(u32)` (line 9) with a member `value` of type `usize` and a method `get` returning one;
 /// a tagged union `Shape` (line 11) whose variant part holds its tag and the fields `circle`
-/// and `square`; and `alias`, a declaration of `s` whose value is another's. Before `s`, a
-/// declaration of a container a test block of `s.zig` declares, which names its file and no
+/// and `square`; instances whose arguments hold an error union, `Cell(anyerror!u32)` (line 14)
+/// with a member `value` and `Queue(*const fn () anyerror!void)` (line 15) with a member
+/// `items`, both of type `usize`, and the error union of the first; and `alias`, a declaration
+/// of `s` whose value is another's. Before `s`, a declaration of a container a test block of `s.zig` declares, which names its file and no
 /// line, as `s` does.
 fn sample(gpa: std.mem.Allocator) ![]u8 {
     var abbrev = try sampleAbbrev(gpa);
@@ -1463,6 +1466,24 @@ fn sample(gpa: std.mem.Allocator) ![]u8 {
     }
     try info.u(0); // end of the variant part
     try info.u(0); // end of Shape
+    const cell_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
+    for ([_]struct { []const u8, u64, []const u8 }{ .{ "s.Cell(anyerror!u32)", 14, "value" }, .{ "s.Queue(*const fn () anyerror!void)", 15, "items" } }) |each| {
+        try info.u(4);
+        try info.str(each[0]);
+        try info.int(u32, file_at);
+        try info.u(each[1]);
+        try info.u(5);
+        try info.str(each[2]);
+        try info.int(u32, usize_at);
+        try info.u(0); // end of the instance
+    }
+    // An error union: a union named for what it holds, placed nowhere.
+    try info.u(18);
+    try info.str("anyerror!s.Cell(anyerror!u32)");
+    try info.u(5);
+    try info.str("value");
+    try info.int(u32, cell_at);
+    try info.u(0); // end of the error union
     try info.u(6);
     try info.str("first");
     try info.int(u32, list_at);

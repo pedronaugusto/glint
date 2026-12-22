@@ -196,7 +196,7 @@ fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, 
         return .{ .optional = try boxed(gpa, t) };
     }
     // An error union is a union named `E!T`; an error set an enumeration.
-    if (e.items(.kind)[stripped] != .enumeration and std.mem.findScalar(u8, name, '!') != null) {
+    if (e.items(.kind)[stripped] != .enumeration and namesErrorUnion(name)) {
         const inner = c.member(stripped, "value") orelse return null;
         const payload = if (tree.nodeTag(at) == .error_union) tree.nodeData(at).node_and_node[1] else at;
         const t = (try written(gpa, project, c, inner, file, payload, depth + 1)) orelse return null;
@@ -327,7 +327,7 @@ pub fn typeHolds(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
     // `?`, an error union as `value`.
     if (std.mem.startsWith(u8, name, "[]")) return .no;
     if (std.mem.startsWith(u8, name, "?")) return typeHolds(gpa, project, c, c.member(t, "?") orelse return .unknown, want, stops, depth + 1);
-    if (std.mem.findScalar(u8, name, '!') != null) return typeHolds(gpa, project, c, c.member(t, "value") orelse return .unknown, want, stops, depth + 1);
+    if (namesErrorUnion(name)) return typeHolds(gpa, project, c, c.member(t, "value") orelse return .unknown, want, stops, depth + 1);
     if (try typeOf(gpa, project, c, t, 0)) |named| {
         const found: ?Want = switch (named) {
             .container => |at| .{ .file = at.file, .scope = at.scope },
@@ -727,7 +727,7 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
             }
             // An optional holds its payload as the variant `?`, an error union as `value`.
             if (std.mem.startsWith(u8, name, "?")) return try wrapped(gpa, project, c, ty, "?", .optional, depth);
-            if (std.mem.findScalar(u8, name, '!') != null) return try wrapped(gpa, project, c, ty, "value", .error_union, depth);
+            if (namesErrorUnion(name)) return try wrapped(gpa, project, c, ty, "value", .error_union, depth);
             // Tuples are not read from the compilation yet.
             if (std.mem.startsWith(u8, name, "struct {")) return null;
             return containerOf(gpa, project, c, ty);
@@ -738,6 +738,32 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
         },
         else => return null,
     }
+}
+
+/// Whether `name`, a structure's or a union's, is an error union's (`E!T`): its `!` stands outside
+/// every bracket and string. One within is an argument's, of a type function's instance
+/// (`Cell(anyerror!u32)`).
+fn namesErrorUnion(name: []const u8) bool {
+    var open: usize = 0;
+    var quoted = false;
+    var i: usize = 0;
+    while (i < name.len) : (i += 1) {
+        const char = name[i];
+        if (quoted) {
+            // An escape is two bytes: the second closes nothing.
+            if (char == '\\') i += 1;
+            if (char == '"') quoted = false;
+            continue;
+        }
+        switch (char) {
+            '"' => quoted = true,
+            '(', '[', '{' => open += 1,
+            ')', ']', '}' => open -|= 1,
+            '!' => if (open == 0) return true,
+            else => {},
+        }
+    }
+    return false;
 }
 
 /// The optional or error union `ty`, its payload its member `payload`'s type.
@@ -1033,6 +1059,39 @@ test "a container declaration no compiled root emits is not reached; one it emit
         };
     }
     try std.testing.expectEqual(@as(?Reach, null), try declared(&project, &.{}, file, @fromBackingInt(0)));
+}
+
+test "an instance is an error union by its own name, never by its arguments'" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer c.deinit();
+    // Lines as the sample declares them: List at 3, Cell(anyerror!u32) at 14, Queue(...) at 15.
+    const source = "// s\n\npub const List = struct { len: usize };\n\n\n\n\n\n\n\n\n\n\n" ++
+        "fn Cell(comptime T: type) type { return struct { value: T }; }\n" ++
+        "fn Queue(comptime T: type) type { return struct { items: T }; }\n";
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = source }}, &.{}, .{});
+    defer project.deinit();
+    const file = try project.fileAt(0);
+    const at = (try c.fileId("src/s.zig")).?;
+    const cell = c.containers.get(.{ .file = at, .line = 14 }).?;
+    const queue = c.containers.get(.{ .file = at, .line = 15 }).?;
+    try std.testing.expectEqual(cell, (try typeOf(a, &project, &c, cell, 0)).?.instance.entry);
+    try std.testing.expectEqual(queue, (try typeOf(a, &project, &c, queue, 0)).?.instance.entry);
+    const held = for (c.dwarf.entries.items(.name), 0..) |name, i| {
+        if (std.mem.eql(u8, name, "anyerror!s.Cell(anyerror!u32)")) break @as(u32, @intCast(i)); // safe: a test's few entries
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(cell, (try typeOf(a, &project, &c, held, 0)).?.error_union.instance.entry);
+    // What an instance holds is read from its own members, whichever its arguments are.
+    const list = project.at(file).model.scopes[1];
+    try std.testing.expectEqual(.container, list.kind);
+    try std.testing.expectEqual(Held.no, try typeHolds(a, &project, &c, queue, .{ .file = file, .scope = list.id }, &.{}, 0));
+    for ([_][]const u8{ "anyerror!u32", "error{A,B}!s.Cell(anyerror!u32)" }) |name| try std.testing.expect(namesErrorUnion(name));
+    for ([_][]const u8{ "s.Cell(anyerror!u32)", "s.Named(\"a)!\\\"!\")", "s.Pair(s.Cell(anyerror!u8),[]const u8)", "s.List" }) |name| try std.testing.expect(!namesErrorUnion(name));
 }
 
 test "an incremental build that follows no sources, or whose place has two entries, answers nothing" {
