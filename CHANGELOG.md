@@ -22,6 +22,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z039 is silent in generic code on a value whose type the caller chooses (`fn negative(comptime T: type, x: T) bool { return x < 0; }`), whatever instances a run compiled: a signed one needs the comparison.
 - Z011 reads no deprecation in a doc comment's wrapped prose (`accepting the current and the` / `deprecated spelling of each flag`): the word opens the comment, a paragraph, or a sentence written with its capital.
 - Z011's fix of a call to a forward moves no read across an argument with effects that may change it: `d.old(n, bump(&n))`, whose forward gives its arguments the other way round, is reported and left as written, as is a variable given to a forward whose body makes a call of its own.
+- P012 reads a `const` that holds a member of a value (`const list = self.list; put(list, x);`) as no message, as it reads a parameter, and asks what a call is before it counts a message it cannot read: an ordinary call of two arguments was a run error.
 
 ## [0.10.0] - 2026-12-21
 

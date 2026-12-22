@@ -35,25 +35,23 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         }
     }
     // std's formatted panic, `std.debug.panic(format, args)`: the same panic, its message the
-    // format. Read by its form first, then by its callee: a call glint cannot name is no pass
-    // only where it is written so (`Context.unknownAt`).
+    // format. The callee is asked only where the first argument marks one, or may: a call glint
+    // cannot name is no pass only where it is written so (`Context.unknownAt`), and a message
+    // glint cannot read is none where the callee is another function.
     for (try c.callsIn(c.file)) |call| {
         var buffer: [1]Ast.Node.Index = undefined;
         const written = tree.fullCall(&buffer, call.node) orelse continue;
         if (written.ast.params.len != 2) continue;
-        switch (try marksUnfinished(c, written.ast.params[0])) {
-            .no => continue,
-            .yes => {},
-            .unknown => |why| {
-                try c.unknownAt(rule, tree.nodeMainToken(call.node), why);
-                continue;
-            },
-        }
+        const marks = try marksUnfinished(c, written.ast.params[0]);
+        if (marks == .no) continue;
         const token = tree.nodeMainToken(call.node);
         switch (try Governed.mayCallStd(c, call.node, "debug.panic")) {
             .no => {},
-            .yes => try c.at(rule, token, "a panic that marks work not done: finish it, or return an error"),
-            .unknown => |why| try c.unknownAt(rule, token, why),
+            .yes => if (marks == .unknown)
+                try c.unknownAt(rule, token, marks.unknown)
+            else
+                try c.at(rule, token, "a panic that marks work not done: finish it, or return an error"),
+            .unknown => |why| try c.unknownAt(rule, token, if (marks == .unknown) marks.unknown else why),
         }
     }
 }
@@ -80,32 +78,34 @@ fn marksUnfinished(c: *Context, node: Ast.Node.Index) Context.Error!binding.Is {
 /// Where a message's text is written: `node` itself, or where it is a name of a `const`, through
 /// the consts that alias it (by binding alone), the value that const is written with, in its own
 /// file. None where the name names anything else: a call's, a comptime block's or a runtime
-/// value is no message written in the source, and not the construct.
+/// value, a member of one (`const list = self.list;`) among them, is no message written in the
+/// source, and not the construct.
 const Message = union(enum) { text: struct { *const Ast, Ast.Node.Index }, none, unknown: binding.Unknown };
 fn message(c: *Context, node: Ast.Node.Index) Context.Error!Message {
-    const tree = &c.project.at(c.file).file.tree;
-    const at = syntax.ungrouped(tree, node);
-    switch (tree.nodeTag(at)) {
-        .identifier, .field_access => {},
-        else => return .{ .text = .{ tree, node } },
+    var file = c.file;
+    var at = node;
+    for (0..binding.depth_limit) |_| {
+        const tree = &c.project.at(file).file.tree;
+        const named = syntax.ungrouped(tree, at);
+        switch (tree.nodeTag(named)) {
+            .identifier, .field_access => {},
+            else => return .{ .text = .{ tree, at } },
+        }
+        const decl = switch (try binding.definition(c.allocator, c.project, file, named)) {
+            .decl => |decl| decl,
+            .none, .typed => return .none,
+            .unknown => |why| return .{ .unknown = why },
+        };
+        const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+        if (record.kind != .variable) return .none;
+        const declaring = &c.project.at(decl.file).file.tree;
+        const variable = declaring.fullVarDecl(record.node) orelse return .none;
+        if (declaring.tokenTag(variable.ast.mut_token) != .keyword_const) return .none;
+        at = variable.ast.init_node.unwrap() orelse return .none;
+        file = decl.file;
     }
-    const decl = switch (try binding.definition(c.allocator, c.project, c.file, at)) {
-        .decl => |decl| decl,
-        .none, .typed => return .none,
-        .unknown => |why| return .{ .unknown = why },
-    };
-    const end = switch (try binding.origin(c.allocator, c.project, decl)) {
-        .decl => |found| found,
-        .none => return .none,
-        .unknown => |why| return .{ .unknown = why },
-    };
-    const source = c.project.at(end.file);
-    const record = source.model.declarations[@backingInt(end.index)];
-    if (record.kind != .variable) return .none;
-    const declaring = &source.file.tree;
-    const variable = declaring.fullVarDecl(record.node) orelse return .none;
-    if (declaring.tokenTag(variable.ast.mut_token) != .keyword_const) return .none;
-    return .{ .text = .{ declaring, variable.ast.init_node.unwrap() orelse return .none } };
+    // More aliases than are followed: uncertain, as a cycle is.
+    return .{ .unknown = .cycle };
 }
 
 /// Appends what the string literals of `node` spell, left to right, to `buffer` up to its length;
@@ -153,4 +153,17 @@ test "breadth: leftover debugging: a breakpoint and an unfinished panic reported
     // std's formatted panic, its message the format: as written and through an alias.
     try breadth.expectFindings(check, "const std = @import(\"std\"); const panic = std.debug.panic; pub fn f(n: u8) void { std.debug.panic(\"TODO: {d}\", .{n}); panic(\"fixme\", .{}); }", 2);
     try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(n: u8) void { std.debug.panic(\"index {d} out of range\", .{n}); }", 0);
+}
+
+test "breadth: leftover debugging: a const that holds a member of a value is no message; one glint cannot read is asked for only where the call may be a panic" {
+    const holder = "const S = struct { a: u32, text: []const u8 }; fn g(a: u32, b: u32) void { _ = a; _ = b; } ";
+    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; g(a, 1); }", 0, 0, 0);
+    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; const b = (a); g(b, 1); }", 0, 0, 0);
+    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const text = s.text; @panic(text); }", 0, 0, 0);
+    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S, cb: *const fn ([]const u8, u32) void) void { const text = s.text; cb(text, 1); }", 0, 0, 0);
+    // A name whose module no mapping gives: no message of a call that is no panic, and a site
+    // the run cannot read of one that is.
+    const unmapped = "const gone = @import(\"gone\").text; fn g(a: []const u8, b: u32) void { _ = a; _ = b; } ";
+    try breadth.expectUnknowns(check, unmapped ++ "pub fn f() void { g(gone, 1); }", 0, 0, 0);
+    try breadth.expectUnknowns(check, "const std = @import(\"std\"); " ++ unmapped ++ "pub fn f() void { std.debug.panic(gone, .{}); }", 0, 1, 0);
 }
