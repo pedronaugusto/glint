@@ -361,8 +361,7 @@ fn emptyHandler(tree: *const Ast, written: Ast.Node.Index) bool {
         return args.len == 2 and isName(tree, args[0], "void") and emptyHandler(tree, args[1]);
     }
     switch (tree.nodeTag(node)) {
-        .@"comptime", .@"defer" => return emptyHandler(tree, tree.nodeData(node).node),
-        .@"errdefer" => return emptyHandler(tree, tree.nodeData(node).opt_token_and_node[1]),
+        .@"comptime", .@"defer", .@"errdefer" => return emptyHandler(tree, tree.nodeData(node).node),
         // A bare `return` or `break`, or one giving the void value written (`return {}`,
         // `break :blk {}`), the same statement.
         .@"return" => return if (tree.nodeData(node).opt_node.unwrap()) |given| emptyHandler(tree, given) else true,

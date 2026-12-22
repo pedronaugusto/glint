@@ -17,6 +17,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Array repetition inside a repeated element (`[_][2]u8{[_]u8{0} ** 2} ** 3`) is rewritten whole, in one pass: `Dropped.repair` stopped on it.
 - Z040's fix writes over the parentheses around the comparison: `expect((a == 2))` becomes `expectEqual(2, a)`.
 - Z040 reports a comparison with `null` only where the other side is an optional whose payload `expectEqual` compares: beside a payload that holds a union with no tag, `expectEqual(null, x)` does not compile. The type is the compilation's, or a written `?T` of a primitive or a pointer; without either the site is counted not reached.
+- Z026 reads an error handler that holds an `errdefer` (`catch { errdefer {} }`): it stopped the run.
 
 ## [0.10.0] - 2026-12-21
 

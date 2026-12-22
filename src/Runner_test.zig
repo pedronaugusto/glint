@@ -242,6 +242,7 @@ test "Z026 reads the handler's syntax: each empty form is a site, a call, a stor
     // A block of empty statements, labeled or not, a discard of a quiet value among them.
     try check(.Z026, head ++ "pub fn f() void { fallible() catch |e| { {} _ = @intFromError(e); }; }", 1);
     try check(.Z026, head ++ "pub fn f() void { fallible() catch blk: { break :blk; }; }", 1);
+    try check(.Z026, head ++ "pub fn f() void { fallible() catch { errdefer {} }; fallible() catch { defer {} }; }", 2);
     try check(.Z026, head ++ "pub fn f() void { fallible() catch |e| { _ = @errorName(e).len; }; }", 1);
     // A value of nothing, a choice of empty branches or prongs, a jump with no operand.
     try check(.Z026, head ++ "pub fn f() void { fallible() catch @as(void, {}); fallible() catch @as(void, ({})); }", 2);
