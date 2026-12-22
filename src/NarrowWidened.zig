@@ -7,8 +7,10 @@
 //! Read: `*` and `<<` (the operations whose result outgrows their operands the most); the
 //! destination's type and each operand's type as written, `uN` / `iN` only (a `usize` is as wide
 //! as the target makes it); an integer literal operand, which takes the other's type. An operand
-//! whose type is not written leaves the site unread, as do two operands the program states as it
-//! compiles (`const a: u32 = 1000;`), whose product the compiler computes and checks.
+//! whose type is not written leaves the site unread, as does a product of two operands known as
+//! the program compiles (`const a: u32 = 1000;`, a `comptime` parameter or variable), which the
+//! compiler computes and checks. A shift it computes drops the high bits all the same, so one is
+//! left unread only where both operands are written constants.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -47,6 +49,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // Operands the program states as it compiles: the compiler computes the result, and
         // refuses an overflow, as it compiles (review 8, M13).
         if (Written.constantInteger(tree, model, lhs) != null and Written.constantInteger(tree, model, rhs) != null) continue;
+        if (tree.nodeTag(operation) == .mul) {
+            if (Written.comptimeKnown(tree, model, lhs) and Written.comptimeKnown(tree, model, rhs)) continue;
+            if (Written.atCompileTime(tree, model, operation)) continue;
+        }
         const narrow = if (tree.nodeTag(operation) == .shl)
             narrowWidth(tree, model, lhs, false)
         else
@@ -109,4 +115,16 @@ test "breadth: narrow widened: a product and a shift widened after, reported; wi
     try breadth.expectFindings(check, "const a: u32 = 1000; const b: u32 = 1000; pub const product: u64 = a * b;", 0);
     try breadth.expectFindings(check, "pub fn f() u64 { const a: u32 = 7; return @as(u64, a * 1000); }", 0);
     try breadth.expectFindings(check, "pub fn f(b: u32) u64 { const a: u32 = 7; return @as(u64, a * b); }", 1);
+}
+
+test "breadth: narrow widened: a product the compiler computes, not reported; one with an operand known as the program runs, or a shift, is" {
+    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub const n: u64 = a * b; }; }", 0);
+    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub fn n() u64 { return @as(u64, a * b); } }; }", 0);
+    try breadth.expectFindings(check, "pub fn G(comptime a: u32) type { return struct { pub fn n(b: u32) u64 { return @as(u64, a * b); } }; }", 1);
+    try breadth.expectFindings(check, "pub fn f() u64 { comptime var a: u32 = 2; a += 1; return @as(u64, a * a); }", 0);
+    try breadth.expectFindings(check, "pub fn f() u64 { var a: u32 = 2; a += 1; return @as(u64, a * a); }", 1);
+    try breadth.expectFindings(check, "fn size() u32 { return 3; } const a: u32 = size(); const b: u32 = size(); pub fn f() u64 { return @as(u64, a * b); }", 0);
+    try breadth.expectFindings(check, "pub fn f() u64 { return comptime blk: { var a: u32 = 2; a += 1; break :blk @as(u64, a * a); }; }", 0);
+    try breadth.expectFindings(check, "extern const a: u32; pub fn f() u64 { return @as(u64, a * a); }", 1);
+    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime n: u5) type { return struct { pub const x: u64 = a << n; }; }", 1);
 }

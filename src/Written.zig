@@ -1,7 +1,8 @@
 //! What the breadth hygiene rules read of the syntax: the type a name's declaration writes, the
-//! primitive a type's spelling names, and whether two expressions are written alike. Nothing here
-//! follows a value: a name with no written type, or a spelling that names no primitive, is null,
-//! and a rule reading it reports nothing there.
+//! primitive a type's spelling names, whether two expressions are written alike, and what the
+//! syntax shows Zig computes as it compiles. Nothing here follows a value: a name with no written
+//! type, or a spelling that names no primitive, is null, and a rule reading it reports nothing
+//! there.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Model = @import("Model.zig");
@@ -177,4 +178,68 @@ fn constantAt(tree: *const Ast, model: *const Model, node: Ast.Node.Index, depth
         },
         else => return literalInteger(tree, at),
     }
+}
+
+/// Whether the syntax shows the value of `node` is known as the program compiles: a literal, a
+/// `comptime` parameter or variable, a `const` of a container or of such a value, a `comptime`
+/// expression, and `*`, `+`, `-`, `<<` over them. False for any other, known or not.
+pub fn comptimeKnown(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
+    return comptimeKnownAt(tree, model, node, 0);
+}
+
+fn comptimeKnownAt(tree: *const Ast, model: *const Model, node: Ast.Node.Index, depth: u8) bool {
+    if (depth == 8) return false;
+    const at = ungrouped(tree, node);
+    if (literalInteger(tree, at) != null) return true;
+    switch (tree.nodeTag(at)) {
+        .@"comptime" => return true,
+        .identifier => {
+            const d = (model.reference(at) orelse return false).declaration orelse return false;
+            const record = model.declarations[@backingInt(d)];
+            switch (record.kind) {
+                .parameter => return record.token > 0 and tree.tokenTag(record.token - 1) == .keyword_comptime,
+                .variable => {},
+                .function, .capture, .field => return false,
+            }
+            const declared = tree.fullVarDecl(record.node) orelse return false;
+            if (declared.comptime_token != null) return true;
+            if (tree.tokenTag(declared.ast.mut_token) != .keyword_const) return false;
+            // An `extern const` has no value here: the linker gives it.
+            const value = declared.ast.init_node.unwrap() orelse return false;
+            return atCompileTime(tree, model, record.node) or comptimeKnownAt(tree, model, value, depth + 1);
+        },
+        .mul, .add, .sub, .shl => {
+            const lhs, const rhs = tree.nodeData(at).node_and_node;
+            return comptimeKnownAt(tree, model, lhs, depth + 1) and comptimeKnownAt(tree, model, rhs, depth + 1);
+        },
+        else => return false,
+    }
+}
+
+/// Whether the code at `node` runs as the program compiles, wherever its function is called:
+/// under `comptime`, in a `comptime` variable's value, in a function written to return `type`, or
+/// in a container outside its functions and tests.
+pub fn atCompileTime(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
+    var at = node;
+    while (model.parentOf(at)) |parent| : (at = parent) {
+        switch (tree.nodeTag(parent)) {
+            .@"comptime" => return true,
+            .test_decl => return false,
+            .fn_decl => return returnsType(tree, parent),
+            else => {},
+        }
+        if (tree.fullVarDecl(parent)) |declared| if (declared.comptime_token != null) return true;
+        var members: [2]Ast.Node.Index = undefined;
+        if (tree.fullContainerDecl(&members, parent) != null) return true;
+    }
+    return true;
+}
+
+/// Whether the function `declared` declares is written to return `type`: its body runs only as
+/// the program compiles.
+pub fn returnsType(tree: *const Ast, declared: Ast.Node.Index) bool {
+    var buffer: [1]Ast.Node.Index = undefined;
+    const proto = tree.fullFnProto(&buffer, declared) orelse return false;
+    const result = ungrouped(tree, proto.ast.return_type.unwrap() orelse return false);
+    return tree.nodeTag(result) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(result)), "type");
 }

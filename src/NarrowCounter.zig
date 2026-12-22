@@ -5,7 +5,8 @@
 //! continue expression is `i += …` on the same name. A bound of `usize` or `isize` is at least 16
 //! bits on every target Zig builds for, so a counter of fewer than 16 bits is narrower than it.
 //! A bound and step the program states as it compiles (`const n: usize = 10;`) that the counter
-//! holds through its last step is no overflow, and not reported.
+//! holds through its last step is no overflow, and not reported. Nor is a loop that runs as the
+//! program compiles (`inline while`, one under `comptime`), where Zig refuses an overflow.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -19,6 +20,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     for (0..tree.nodes.len) |i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
         const loop = tree.fullWhile(node) orelse continue;
+        if (loop.inline_token != null) continue;
         const step = loop.ast.cont_expr.unwrap() orelse continue;
         const stepping = syntax.assignment(tree, step) orelse continue;
         if (stepping.operator != .add) continue;
@@ -42,7 +44,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             .integer => counter_bits < 16,
             .float, .boolean => false,
         };
-        if (!narrower) continue;
+        if (!narrower or Written.atCompileTime(tree, model, node)) continue;
         // A bound the program states, which the counter holds through its last step: the
         // loop ends before the counter can overflow (review 8, m11).
         if (Written.constantInteger(tree, model, bound)) |limit| if (Written.constantInteger(tree, model, tree.nodeData(step).node_and_node[1])) |by| {
@@ -80,6 +82,14 @@ test "breadth: narrow counter: a u8 counter to a u16 or usize bound reported; as
     try breadth.expectFindings(check, "const n: usize = 10; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
     try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i <= n) : (i += 1) {} }", 1);
     try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
+}
+
+test "breadth: narrow counter: a loop that runs as the program compiles is not reported" {
+    try breadth.expectFindings(check, "pub fn f(comptime n: usize) u32 { comptime var total: u32 = 0; comptime var i: u8 = 0; inline while (i < n) : (i += 1) total += i; return total; }", 0);
+    try breadth.expectFindings(check, "pub fn f(comptime n: usize) u32 { return comptime blk: { var total: u32 = 0; var i: u8 = 0; while (i < n) : (i += 1) total += i; break :blk total; }; }", 0);
+    try breadth.expectFindings(check, "pub fn G(comptime n: usize) type { var i: u8 = 0; while (i < n) : (i += 1) {} return [i]u8; }", 0);
+    try breadth.expectFindings(check, "pub fn f(comptime n: usize) void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
+    try breadth.expectFindings(check, "test { var n: usize = 9; n += 1; var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
 }
 
 test "breadth: narrow counter: a counter of any width Zig has is read, against a constant bound" {

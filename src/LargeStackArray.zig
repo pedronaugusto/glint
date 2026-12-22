@@ -68,13 +68,7 @@ fn inRuntimeFunction(tree: *const Ast, model: *const @import("Model.zig"), node:
         if (tree.fullContainerDecl(&members, parent) != null) return false;
         switch (tree.nodeTag(parent)) {
             .@"comptime" => return false,
-            .fn_decl => {
-                var buffer: [1]Ast.Node.Index = undefined;
-                const proto = tree.fullFnProto(&buffer, parent) orelse return false;
-                const result = proto.ast.return_type.unwrap() orelse return true;
-                const named = Written.ungrouped(tree, result);
-                return !(tree.nodeTag(named) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(named)), "type"));
-            },
+            .fn_decl => return !Written.returnsType(tree, parent),
             else => {},
         }
     }
