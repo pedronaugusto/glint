@@ -227,6 +227,33 @@ test "a call given a type made by a type function or a type builtin is no functi
     try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len); // safe: the two type arguments are refused, the value accepted.
 }
 
+test "a call given an enum literal may be a function's that takes a struct declaring that name, and no other struct's" {
+    const source =
+        \\const Io = struct {
+        \\    depth: u8 = 0,
+        \\    const default: Io = .{};
+        \\};
+        \\const Lib = struct {
+        \\    fn read(self: *Lib, io: Io) void {
+        \\        _ = .{ self, io };
+        \\    }
+        \\};
+        \\pub fn f(x: anytype) void {
+        \\    _ = x.read(.default);
+        \\    _ = x.read(.depth);
+        \\    _ = x.read(.other);
+        \\    _ = x.read(8);
+        \\}
+    ;
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "project", .bytes = source }}, &.{}, .{});
+    defer project.deinit();
+    const checking: glint.ProjectRule = .{ .definition = rule.definition, .check = refusedCalls };
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = configuration(.report), .project_rules = &.{checking} });
+    defer report.deinit();
+    try std.testing.expectEqual(@as(usize, 3), report.diagnostics.len); // safe: a field's name, one it does not have, and a number.
+    try std.testing.expectEqual(@as(u32, 12), report.diagnostics[0].span.line);
+}
+
 /// Reports each function declaration that is not test code, by `RuleContext.inTest`.
 fn productionFunctions(context: *glint.RuleContext) glint.RuleContext.Error!void {
     for (try context.project.declarations(try context.source())) |decl| {

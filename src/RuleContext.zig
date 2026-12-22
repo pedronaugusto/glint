@@ -282,8 +282,9 @@ pub fn packageRules(self: *const RuleContext, root: Project.FileId) Error!*const
 }
 /// Whether `decl`'s parameters, past the first `skip` (a method's receiver), can take the
 /// arguments of `call` (written in the checked file), by what Zig allows: as many, none a
-/// literal where a struct is taken, and none a type where a value of a struct, a pointer or a
-/// number is taken (a type goes only to a `type` or `anytype` parameter).
+/// literal where a struct is taken (but an enum literal naming a declaration of it, `.default`),
+/// and none a type where a value of a struct, a pointer or a number is taken (a type goes only to
+/// a `type` or `anytype` parameter).
 pub fn accepts(self: *RuleContext, decl: binding.Decl, call: Ast.full.Call, skip: usize) Error!bool {
     const target = &self.project.at(decl.file).file.tree;
     const tree = &self.project.at(self.file).file.tree;
@@ -319,7 +320,12 @@ pub fn accepts(self: *RuleContext, decl: binding.Decl, call: Ast.full.Call, skip
         if (literal and kind == .container) {
             const scope_node = self.project.at(kind.container.file).model.scopes[@backingInt(kind.container.scope)].node;
             const owner = &self.project.at(kind.container.file).file.tree;
-            if (scope_node == .root or owner.tokenTag(owner.nodeMainToken(scope_node)) == .keyword_struct) return false;
+            if (scope_node == .root or owner.tokenTag(owner.nodeMainToken(scope_node)) == .keyword_struct) {
+                if (tree.nodeTag(argument) != .enum_literal) return false;
+                const name = try binding.memberName(self.allocator, tree.tokenSlice(tree.nodeMainToken(argument)));
+                const named = self.member(kind.container, name) orelse return false;
+                if (self.project.at(named.file).model.declarations[@backingInt(named.index)].kind == .field) return false;
+            }
         }
     }
     return position - @min(position, skip) == call.ast.params.len;
