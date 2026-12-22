@@ -89,7 +89,9 @@ pub const Kind = enum(u8) {
             Tag.volatile_type => .@"volatile",
             Tag.typedef => .typedef,
             Tag.array_type => .array,
-            Tag.base_type => .base,
+            // A type with no layout to state: `anyopaque`, `void`, `noreturn`, `type`, and the
+            // `anytype` a generic function's own entry returns.
+            Tag.base_type, Tag.unspecified_type => .base,
             Tag.subroutine_type => .subroutine,
             Tag.inlined_subroutine => .inlined,
             Tag.imported_declaration => .imported,
@@ -238,6 +240,11 @@ fn startsOf(gpa: std.mem.Allocator, offsets: []const u32, length: usize) error{O
         start.* = index;
     }
     return starts;
+}
+
+test "a type DWARF gives no layout is a base type, read by its name as one with a layout is" {
+    try std.testing.expectEqual(Kind.base, Kind.of(Tag.unspecified_type).?);
+    try std.testing.expectEqual(Kind.base, Kind.of(Tag.base_type).?);
 }
 
 test "an entry is found by its offset alone, wherever its bytes fall" {
@@ -877,7 +884,7 @@ fn decode(d: *Dwarf, gpa: std.mem.Allocator) Error!void {
             lines[d.callerOf(r.entry) orelse continue]
         else if (d.at(r.base)) |b| lines[b] else 0;
         // One past every line an integer holds is stated as none, as any other past u32's max is.
-        const line = std.math.add(i64, base_line, r.delta) catch continue;
+        const line = base_line +| r.delta;
         if (line <= 0 or line > std.math.maxInt(u32)) continue;
         if (r.call) call_lines[r.entry] = @intCast(line) else lines[r.entry] = @intCast(line); // safe: between 1 and u32's max, checked above
         d.relative_lines += 1;
