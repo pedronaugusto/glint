@@ -47,6 +47,7 @@ test {
     _ = @import("Migrations.zig");
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");
+    _ = @import("Replaced.zig");
     _ = RuleContext;
     _ = Fix;
     _ = Dropped;

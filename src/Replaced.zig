@@ -526,7 +526,8 @@ fn heldBy(c: *Context, value: Typed.Value, target: binding.Decl, answers: []cons
     return heldByType(c, value, made, answers);
 }
 
-/// Whether a field's type `value` holds `made`, one build's type of the target, by value.
+/// Whether a field's type `value` holds `made`, one build's type of the target, by value; of a
+/// choice, where any build's part does, and unknown where none does and a part is not known.
 fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value, answers: []const Typed.Container) Context.Error!binding.Is {
     const want = switch (made) {
         .container, .instance => |container| container,
@@ -547,8 +548,13 @@ fn heldByType(c: *Context, value: Typed.Value, made: Typed.Value, answers: []con
             return c.containerHolds(container, want, answers);
         },
         .alternatives => |parts| {
-            for (parts) |part| if (try heldByType(c, part, made, answers) == .yes) return .yes;
-            return .no;
+            var unknown: ?binding.Unknown = null;
+            for (parts) |part| switch (try heldByType(c, part, made, answers)) {
+                .yes => return .yes,
+                .no => {},
+                .unknown => |why| unknown = why,
+            };
+            return if (unknown) |why| .{ .unknown = why } else .no;
         },
         .unknown => |why| return .{ .unknown = why },
         else => return .no,
@@ -789,4 +795,28 @@ pub fn assertions(c: *Context) Context.Error![]const binding.Decl {
         for (entry.replacement.with) |answer| if (answer.declaration()) |decl| try found.append(c.allocator, decl);
     }
     return found.items;
+}
+
+const breadth = @import("breadth_test.zig");
+
+test "a choice of types holds the target where a part does, and is unknown where none does and a part is not known" {
+    const choices = struct {
+        fn check(c: *Context, rule: Rule.Rule) Context.Error!void {
+            const target: Typed.Value = .{ .container = c.rootOf(c.file) };
+            const byte: Typed.Value = .{ .primitive = "u8" };
+            const unknown: Typed.Value = .{ .unknown = .untyped };
+            const unread: Typed.Value = .{ .optional = &unknown };
+            const cases = [_]struct { parts: []const Typed.Value, held: binding.Is }{
+                .{ .parts = &.{ byte, unread }, .held = .{ .unknown = .untyped } },
+                .{ .parts = &.{ unread, byte }, .held = .{ .unknown = .untyped } },
+                .{ .parts = &.{ unread, target }, .held = .yes },
+                .{ .parts = &.{ byte, .{ .optional = &byte } }, .held = .no },
+            };
+            for (cases) |case| {
+                const held = try heldByType(c, .{ .alternatives = case.parts }, target, &.{});
+                if (!std.meta.eql(case.held, held)) try c.at(rule, 0, "another answer than the case's");
+            }
+        }
+    };
+    try breadth.expectFindings(choices.check, "const x: u8 = 1;", 0);
 }
