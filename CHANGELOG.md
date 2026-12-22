@@ -39,6 +39,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - P007 reads the owner recovery in a type function's method in every instance the compilation makes of it: `const self: *Self = @ptrCast(@alignCast(ctx));` compiled for two types, or held by two compiled roots, is the recovery, and no finding.
 - Typing a chain of method calls (`query.from(a).where(b).limit(c)`) reads each receiver once, so its cost grows with the chain's length and no longer doubles at each link.
 - Z044 says nothing of a call of itself whose arguments may leave, branch or run code first (`return walk((node orelse return).next);`, `try drain(try r.advance());`): they are evaluated before the call is made.
+- Z052 no longer reports a constant read only as the length of an array it holds (`const probe: sockaddr.un = undefined; ... probe.path.len`) or named only for its address (`p == &tombstone`, `none[0..]`): no byte of it is read. A `.len` is a read where its holder is a slice, or a struct with a field of that name.
 
 ## [0.10.0] - 2026-12-21
 

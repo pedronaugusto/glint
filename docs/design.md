@@ -85,7 +85,7 @@ nothing unasked. The configuration keys a rule reads are named in its row with t
 | Z049 | hygiene | A comparison with NaN: an operand that is a call of std's `math.nan`, under any comparison operator. |
 | Z050 | not built | Not built: std's `Io.Condition.wait` loops past spurious wakeups itself, so a wait outside a loop is not certainly wrong. |
 | Z051 | hygiene | A loop counter narrower than its bound: `while (i < n) : (i += 1)` where `i`'s declaration writes a narrower integer type than `n`'s. A loop that runs as the program compiles is not read. |
-| Z052 | hygiene | `const x: T = undefined;` read anywhere but inside `@TypeOf`. |
+| Z052 | hygiene | `const x: T = undefined;` read anywhere but inside `@TypeOf`. An array's `.len` (its own or a part's) and an address taken in it (`&x`, `x[0..]`) read no byte of it; a `.len` whose holder's type is not known is no finding. |
 | Z053 | hygiene | An `errdefer` in a function whose written return type cannot be an error union (a primitive, a pointer, an optional, an array). |
 | Z054 | hygiene, off by default | In `build.zig`, a module with a hard-coded `.optimize` or `.target` where the script also reads `standardOptimizeOption` or `standardTargetOptions`. |
 | Z055 | hygiene, off by default | A parameter written `anytype` in a public function on the public surface. |
