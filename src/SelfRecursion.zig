@@ -4,7 +4,8 @@
 //! no loop and no exit (a `try`, `catch`, `orelse`, `if`, `switch`, `while`, `for`, `return`,
 //! `break`, `continue`, `unreachable` or a block), so nothing before can leave or diverge. The
 //! call itself is a statement, a `return`, a `try`, a discard, or a declaration's value, and its
-//! arguments, evaluated before it, hold no call, no branch and no exit either.
+//! arguments, evaluated before it, hold no call, no branch and no exit either; one that is such a
+//! call of the function itself is evaluated first, and recurses as surely.
 //! Zig compiles such a function; the program aborts on the overflow.
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -34,7 +35,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 
 /// Whether `statement` is a direct call of the function `self` by its name: alone, returned,
 /// tried, discarded, or a declaration's value, with no argument that may leave, branch or run
-/// code before the call is made.
+/// code before the call is made, but one that is itself such a call (`f(f(n))`).
 fn callsSelf(tree: *const Ast, model: *const @import("Model.zig"), statement: Ast.Node.Index, self: @import("Model.zig").Declaration.Id) bool {
     var at = Written.ungrouped(tree, statement);
     if (syntax.discarded(tree, at)) |value| {
@@ -53,7 +54,7 @@ fn callsSelf(tree: *const Ast, model: *const @import("Model.zig"), statement: As
     if (tree.nodeTag(callee) != .identifier) return false;
     const reference = model.reference(callee) orelse return false;
     if (reference.declaration != self) return false;
-    for (call.ast.params) |argument| if (Written.mayRun(tree, argument) or branches(tree, argument)) return false;
+    for (call.ast.params) |argument| if (Written.mayRun(tree, argument) or branches(tree, argument)) return callsSelf(tree, model, argument, self);
     return true;
 }
 
@@ -97,4 +98,7 @@ test "breadth: self recursion: a call whose arguments may leave, branch or run c
     try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(if (n == 0) return 0 else n - 1); }", 0);
     // A literal and a member read decide nothing.
     try breadth.expectFindings(check, "const P = struct { x: u32 }; pub fn f(p: P) void { f(.{ .x = p.x + 1 }); }", 1);
+    // An argument that is the function's own call recurses before the outer one is made.
+    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(n)); }", 1);
+    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(if (n == 0) return 0 else n - 1)); }", 0);
 }
