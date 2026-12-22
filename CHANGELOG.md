@@ -13,6 +13,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A file with a multiline string of over 1,024 lines is read: the budget on an expression's length counts the string once, not its lines. A file that is over a budget (16 MiB, brackets 256 deep, 1,024 tokens in one expression) still stops the run, which now names it and says to split it.
 - `--fix` (`Fix.apply`) makes each finding's fix whole or not at all: of two fixes that overlap (Z034's parentheses inside the comparison Z040 rewrites) the first in the file is made, and the other by the next run. `Changed.sites` counts the fixes made.
 - `--fix` ends the line of a multiline string before what it writes after it: Z011's move of a call's arguments, Z034's closing parenthesis, Z040's two arguments, a `.drop_in` answer's message and Z003's `@splat` wrote it on the string's own line, where it became part of the string and the file no longer parsed.
+- Z003 takes a pointer to a pointer written after a type's bracket or a prototype's parenthesis (`[]**T`, `fn f() **T`) for what it is in a file with any other parse error, not for array repetition; `Dropped.repair` no longer lists it in `left`.
+- Array repetition inside a repeated element (`[_][2]u8{[_]u8{0} ** 2} ** 3`) is rewritten whole, in one pass: `Dropped.repair` stopped on it.
 
 ## [0.10.0] - 2026-12-21
 

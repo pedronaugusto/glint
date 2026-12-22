@@ -56,42 +56,77 @@ pub const Repaired = struct { text: [:0]const u8, rewritten: usize, left: []cons
 
 pub fn repair(a: std.mem.Allocator, source: [:0]const u8) error{OutOfMemory}!Repaired {
     const found = try sites(a, source);
+    var out = try rewritten(a, source, .{ .start = 0, .end = source.len }, found.edits);
+    return .{ .text = try out.toOwnedSliceSentinel(a, 0), .rewritten = found.edits.len, .left = found.left };
+}
+
+/// Offsets of a source's bytes, from `start` to `end`.
+const Range = struct { start: usize, end: usize };
+
+/// The bytes of `source` in `range` after `edits`, which fall in it in source order, none
+/// overlapping.
+fn rewritten(a: std.mem.Allocator, source: []const u8, range: Range, edits: []const Report.Edit) error{OutOfMemory}!std.ArrayList(u8) {
     var out: std.ArrayList(u8) = .empty;
-    var cursor: usize = 0;
-    // `sites` gives the edits in source order, none overlapping.
-    for (found.edits) |edit| {
+    var cursor = range.start;
+    for (edits) |edit| {
         try out.appendSlice(a, source[cursor..edit.start]);
         try out.appendSlice(a, edit.text);
         cursor = edit.end;
     }
-    try out.appendSlice(a, source[cursor..]);
-    return .{ .text = try out.toOwnedSliceSentinel(a, 0), .rewritten = found.edits.len, .left = found.left };
+    try out.appendSlice(a, source[cursor..range.end]);
+    return out;
 }
 
 /// Every binary `**`: two asterisks with nothing between them after a token that ends an
-/// operand, which a pointer to a pointer (`**T`) never follows.
+/// operand, which a pointer to a pointer (`**T`) never follows. The edits are in source order and
+/// none overlaps another: a repetition in another's element is rewritten as part of it.
 fn arrayRepeats(a: std.mem.Allocator, source: []const u8, tokens: []const Token, edits: *std.ArrayList(Report.Edit), left: *std.ArrayList(Left)) error{OutOfMemory}!void {
     var i: usize = 1;
     while (i + 2 < tokens.len) : (i += 1) {
         if (tokens[i].tag != .asterisk or tokens[i + 1].tag != .asterisk or tokens[i].loc.end != tokens[i + 1].loc.start) continue;
-        if (!endsOperand(tokens[i - 1].tag)) continue;
+        if (!endsOperand(tokens, i - 1)) continue;
         const site = oneElement(source, tokens, i) orelse {
             try left.append(a, .{ .offset = @intCast(tokens[i].loc.start), .form = .array_repeat });
             continue;
         };
-        try edits.append(a, .{ .start = @intCast(site.start), .end = @intCast(site.end), .text = try a.print("@as([{s}]{s}, @splat({s}{s}))", .{ site.count, site.child, site.element, site.close }) });
+        var outside = edits.items.len;
+        while (outside > 0 and edits.items[outside - 1].start >= site.start) outside -= 1;
+        const element = try rewritten(a, source, site.element, edits.items[outside..]);
+        edits.shrinkRetainingCapacity(outside);
+        try edits.append(a, .{ .start = @intCast(site.start), .end = @intCast(site.end), .text = try a.print("@as([{s}]{s}, @splat({s}{s}))", .{ site.count, site.child, element.items, site.close }) });
         i = site.after;
     }
 }
 
-fn endsOperand(tag: Token.Tag) bool {
-    return switch (tag) {
-        .identifier, .number_literal, .string_literal, .char_literal, .r_paren, .r_bracket, .r_brace => true,
-        else => false,
+/// Whether the token at `last` ends an operand, and does not stand before a type: a `)` that closes
+/// a prototype's parameters, a pointer's or a function's `align`, `callconv` and their kin, or a
+/// condition, and the `]` of an array's or a pointer's type, end none.
+fn endsOperand(tokens: []const Token, last: usize) bool {
+    var at = last;
+    while (true) switch (tokens[at].tag) {
+        .identifier, .number_literal, .string_literal, .char_literal, .r_brace, .period_asterisk => return true,
+        .question_mark => return at > 0 and tokens[at - 1].tag == .period,
+        .r_paren => {
+            const open = matchBack(tokens, at, .l_paren, .r_paren) orelse return true;
+            if (open == 0) return true;
+            return switch (tokens[open - 1].tag) {
+                .keyword_fn, .keyword_align, .keyword_addrspace, .keyword_linksection, .keyword_callconv, .keyword_if, .keyword_while, .keyword_for => false,
+                // A function's name, not a call's.
+                .identifier => open < 2 or tokens[open - 2].tag != .keyword_fn,
+                else => true,
+            };
+        },
+        // An index follows the operand it reads, and is never empty.
+        .r_bracket => {
+            const open = matchBack(tokens, at, .l_bracket, .r_bracket) orelse return true;
+            if (open == 0 or open + 1 == at) return false;
+            at = open - 1;
+        },
+        else => return false,
     };
 }
 
-const Site = struct { start: usize, end: usize, count: []const u8, child: []const u8, element: []const u8, close: []const u8, after: usize };
+const Site = struct { start: usize, end: usize, count: []const u8, child: []const u8, element: Range, close: []const u8, after: usize };
 
 /// `[_]T{ e } ** n` or `[1]T{ e } ** n`, with `n` a name, a number, a field of a name or a
 /// parenthesized expression; null for anything else.
@@ -137,7 +172,6 @@ fn oneElement(source: []const u8, tokens: []const Token, star: usize) ?Site {
         .comma => if (nest == 0) return null,
         else => {},
     };
-    const element = source[tokens[open + 1].loc.start..tokens[element_end - 1].loc.end];
     // The count after the operator.
     var last = star + 2;
     switch (tokens[last].tag) {
@@ -156,7 +190,7 @@ fn oneElement(source: []const u8, tokens: []const Token, star: usize) ?Site {
         .end = tokens[last].loc.end,
         .count = source[tokens[star + 2].loc.start..tokens[last].loc.end],
         .child = child,
-        .element = element,
+        .element = .{ .start = tokens[open + 1].loc.start, .end = tokens[element_end - 1].loc.end },
         .close = syntax.lineClose(tokens[element_end - 1].tag),
         .after = last,
     };
@@ -221,6 +255,7 @@ test "array repetition: a one-element literal becomes @splat at its length, thro
         .{ "const a = [_][4]u8{.{ 1, 2, 3, 4 }} ** n.len;\n", "const a = @as([n.len][4]u8, @splat(.{ 1, 2, 3, 4 }));\n" },
         .{ "var b = [1]?*const u8{null,} ** (2 * k);\n", "var b = @as([(2 * k)]?*const u8, @splat(null));\n" },
         .{ "const c = [_][]const u8{\n    \\\\x\n} ** 3;\n", "const c = @as([3][]const u8, @splat(\\\\x\n));\n" },
+        .{ "const d = [_][2]u8{[_]u8{0} ** 2} ** 3;\n", "const d = @as([3][2]u8, @splat(@as([2]u8, @splat(0))));\n" },
         .{ "fn f(p: **u8) void { _ = p; }\n", "fn f(p: **u8) void { _ = p; }\n" },
     };
     for (cases) |case| try std.testing.expectEqualStrings(case[1], (try repair(a, case[0])).text);
@@ -228,4 +263,27 @@ test "array repetition: a one-element literal becomes @splat at its length, thro
     try std.testing.expectEqual(0, pattern.rewritten);
     try std.testing.expectEqual(1, pattern.left.len);
     try std.testing.expectEqual(24, pattern.left[0].offset);
+}
+
+test "array repetition: a pointer to a pointer after a type's bracket, a prototype's parenthesis or a condition's is no site; an index, a call and a group before the operator are operands" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][:0]const u8{
+        "fn f(list: []**u8) **u8 { return list[0]; }\n",
+        "const F = *const fn (a: [3]**u8, b: [*:0]**u8) callconv(.c) **u8;\n",
+        "extern fn g(p: *align(4) **u8) [2][n]**u8;\n",
+        "fn h(comptime b: bool) if (b) **u8 else *u8 {}\n",
+    }) |source| {
+        const found = try repair(a, source);
+        try std.testing.expectEqual(0, found.rewritten);
+        try std.testing.expectEqual(0, found.left.len);
+    }
+    for ([_][:0]const u8{
+        "const b = a[0] ** 2;\n",
+        "const b = f(a) ** 2;\n",
+        "const b = (a) ** 2;\n",
+        "const b = a.*[0][1..] ** 2;\n",
+        "const b = @as([1]u8, a) ** 2;\n",
+    }) |source| try std.testing.expectEqual(1, (try repair(a, source)).left.len);
 }
