@@ -1394,3 +1394,10 @@ test "two rules' fixes that overlap are made one a pass, each whole: Z040's call
     try std.testing.expectEqualStrings("const std = @import(\"std\");\ntest { try std.testing.expectEqual(4096, std.fs.max_path_bytes); }\n", alias);
     try std.testing.expectEqualStrings("const std = @import(\"std\");\ntest { try std.testing.expectEqual(4096, std.Io.Dir.max_path_bytes); }\n", try fixedOnce(a, &.{ .Z011, .Z040 }, alias));
 }
+
+test "Z040's fix writes over the parentheses around a comparison" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const opens = "const std = @import(\"std\");\ntest { const a: u32 = 1; ";
+    try std.testing.expectEqualStrings(opens ++ "try std.testing.expectEqual(2, a); }\n", try fixedOnce(arena.allocator(), &.{.Z040}, opens ++ "try std.testing.expect((a == 2)); }\n"));
+}
