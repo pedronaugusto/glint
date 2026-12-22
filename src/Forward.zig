@@ -5,7 +5,7 @@
 //! .prefix = p })`), as Go's `//go:fix inline` inlines a forward. The body is what the call
 //! does, so the rewrite keeps its meaning: it holds no capture, jump or builtin that reads where
 //! it is written, each argument is evaluated as often and in the order the call evaluated it,
-//! and each other name it reads is spelled through an import the calling file makes.
+//! what an argument's effects may change is read on the side of them it was read on, and each other name it reads is spelled through an import the calling file makes.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const binding = @import("binding.zig");
@@ -61,9 +61,10 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
     }
 
     const site = &c.project.at(c.file).file.tree;
+    const site_model = &c.project.at(c.file).model;
     const uses = try c.allocator.alloc(u32, params.len);
     @memset(uses, 0);
-    var order: std.ArrayList(usize) = .empty;
+    var order: std.ArrayList(Evaluated) = .empty;
     var text: std.ArrayList(u8) = .empty;
     var cursor = tree.tokenStart(first);
     var token = first;
@@ -77,7 +78,7 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
                 // reads it as the body did.
                 if (i == 0 and call.receiver == .bound and !heldBy(tree, model, node)) return &.{};
                 uses[i] += 1;
-                try order.append(c.allocator, i);
+                try order.append(c.allocator, .{ .argument = i, .by_body = readThrough(tree, model, body, node) });
                 try text.appendSlice(c.allocator, try argumentText(c, site, args[i]));
                 cursor = tree.tokenToSpan(token).end;
                 continue;
@@ -92,6 +93,7 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
             continue;
         }
         const spelled = (try spelledFrom(c, function.file, chains.items, token, node)) orelse return &.{};
+        if (mutable(c, spelled.decl)) try order.append(c.allocator, .{ .argument = null, .by_body = true });
         try text.appendSlice(c.allocator, spelled.text);
         cursor = tree.tokenToSpan(spelled.through).end;
         token = spelled.through;
@@ -108,20 +110,56 @@ pub fn fix(c: *Context, callee_expr: Ast.Node.Index, function: binding.Decl, rep
     }
     // The body's own calls ran after every argument: none may now run between them.
     if (effects != 0 and calls != 1) return &.{};
-    var previous: ?usize = null;
-    for (order.items) |i| {
-        if (pure(site, args[i])) continue;
-        if (previous) |p| if (p > i) return &.{};
-        previous = i;
+    for (order.items, 0..) |later, n| {
+        const i = later.argument orelse continue;
+        const effect = !pure(site, args[i]);
+        for (order.items[0..n]) |earlier| {
+            // The body read its own after every argument was evaluated.
+            if (effect and earlier.by_body) return &.{};
+            const before = earlier.argument orelse continue;
+            if (before <= i or (pure(site, args[before]) and !effect)) continue;
+            if (!steady(site, site_model, args[before]) and !steady(site, site_model, args[i])) return &.{};
+        }
     }
     return edited(c, call.node, text.items, forward.catches_null);
 }
 
+/// What the rewritten call evaluates at one place of its text: an argument, by its position in the
+/// call (null, a variable the body names); and whether the body itself reads what may change
+/// there, as it did once every argument was evaluated.
+const Evaluated = struct { argument: ?usize, by_body: bool };
+
+/// Whether the body reads through the parameter named at `node` (`p.count`, `p.*`, `p[0]`): what a
+/// pointer it holds points at. The callee of the body's one call is no read (`p.fresh(x)`).
+fn readThrough(tree: *const Ast, model: *const Model, body: Ast.Node.Index, node: Ast.Node.Index) bool {
+    const parent = model.parentOf(node) orelse return false;
+    if (tree.fullSlice(parent)) |slice| return slice.ast.sliced == node;
+    switch (tree.nodeTag(parent)) {
+        .field_access => {
+            var buffer: [1]Ast.Node.Index = undefined;
+            return tree.fullCall(&buffer, body).?.ast.fn_expr != parent; // unreachable: a forward's body is a call
+        },
+        .deref => return true,
+        .array_access => return tree.nodeData(parent).node_and_node[0] == node,
+        else => return false,
+    }
+}
+
+/// Whether `decl` is a `var`.
+fn mutable(c: *Context, decl: binding.Decl) bool {
+    const source = c.project.at(decl.file);
+    const record = source.model.declarations[@backingInt(decl.index)];
+    if (record.kind != .variable) return false;
+    const declared = source.file.tree.fullVarDecl(record.node) orelse return true;
+    return source.file.tree.tokenTag(declared.ast.mut_token) == .keyword_var;
+}
+
 /// The declaration a body's name at `token` starts: the longest member path from it that
 /// resolves, spelled from the calling file, and the token it ends at; null where none is.
-fn spelledFrom(c: *Context, file: Project.FileId, chains: []const Ast.Node.Index, token: Ast.TokenIndex, node: Ast.Node.Index) Context.Error!?struct { text: []const u8, through: Ast.TokenIndex } {
+fn spelledFrom(c: *Context, file: Project.FileId, chains: []const Ast.Node.Index, token: Ast.TokenIndex, node: Ast.Node.Index) Context.Error!?struct { text: []const u8, through: Ast.TokenIndex, decl: binding.Decl } {
     const tree = &c.project.at(file).file.tree;
     var spelled: ?[]const u8 = null;
+    var named: binding.Decl = undefined; // set wherever `spelled` is
     var through = token;
     for (chains) |chain| {
         if (tree.firstToken(chain) != token or (spelled != null and tree.lastToken(chain) <= through)) continue;
@@ -130,14 +168,15 @@ fn spelledFrom(c: *Context, file: Project.FileId, chains: []const Ast.Node.Index
             .none, .unknown => continue,
         };
         spelled = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse continue;
+        named = decl;
         through = tree.lastToken(chain);
     }
-    if (spelled) |text| return .{ .text = text, .through = through };
+    if (spelled) |text| return .{ .text = text, .through = through, .decl = named };
     const decl = switch (try c.definition(file, node)) {
         .decl => |decl| decl,
         .none, .unknown => return null,
     };
-    return .{ .text = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse return null, .through = token };
+    return .{ .text = (try Spelling.throughImports(c, PackageRules.Identity.of(c.project, decl.file), decl)) orelse return null, .through = token, .decl = decl };
 }
 
 /// The edit writing the call `call_node` as `text`, the replacement's call: where the forward
@@ -289,6 +328,41 @@ pub fn pure(tree: *const Ast, node: Ast.Node.Index) bool {
     if (tree.fullArrayInit(&buffer, node)) |literal| {
         if (literal.ast.type_expr != .none) return false;
         for (literal.ast.elements) |element| if (!pure(tree, element)) return false;
+        return true;
+    }
+    return false;
+}
+
+/// Whether a `pure` argument is one value however late it is read: a literal, the name of a
+/// `const`, a parameter, a capture or a function, an address of a name, or an anonymous literal of
+/// them. A `var`, and a member read, which may go through a pointer, are what other code writes.
+fn steady(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
+    switch (tree.nodeTag(node)) {
+        .identifier => {
+            const reference = model.reference(node) orelse return false;
+            const id = reference.declaration orelse return reference.unknown == .primitive;
+            const record = model.declarations[@backingInt(id)];
+            if (record.kind != .variable) return true;
+            const declared = tree.fullVarDecl(record.node) orelse return false;
+            return tree.tokenTag(declared.ast.mut_token) == .keyword_const;
+        },
+        .number_literal, .string_literal, .char_literal, .enum_literal, .error_value => return true,
+        .address_of => {
+            const operand = syntax.ungrouped(tree, tree.nodeData(node).node);
+            return tree.nodeTag(operand) == .identifier or steady(tree, model, operand);
+        },
+        .grouped_expression => return steady(tree, model, tree.nodeData(node).node_and_token[0]),
+        else => {},
+    }
+    var buffer: [2]Ast.Node.Index = undefined;
+    if (tree.fullStructInit(&buffer, node)) |literal| {
+        if (literal.ast.type_expr != .none) return false;
+        for (literal.ast.fields) |field| if (!steady(tree, model, field)) return false;
+        return true;
+    }
+    if (tree.fullArrayInit(&buffer, node)) |literal| {
+        if (literal.ast.type_expr != .none) return false;
+        for (literal.ast.elements) |element| if (!steady(tree, model, element)) return false;
         return true;
     }
     return false;

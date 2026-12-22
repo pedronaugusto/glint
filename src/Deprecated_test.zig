@@ -192,6 +192,21 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
         try std.testing.expectEqual(1, left.findings);
         try std.testing.expectEqualStrings(root, left.fixed);
     }
+    // Beside an argument with effects, a variable or a member another call may write keeps its
+    // side of it, as what the body reads itself does; a value nothing writes may move.
+    const beside = "/// Deprecated in favor of `fresh`.\npub fn old(x: u8, y: u8) u8 { return fresh(y, x); }\npub fn fresh(x: u8, y: u8) u8 { return x + y; }\npub var count: u8 = 0;\n/// Deprecated in favor of `fresh`.\npub fn counted(x: u8) u8 { return fresh(count, x); }\n/// Deprecated in favor of `fresh`.\npub fn through(p: *u8, x: u8) u8 { return fresh(p.*, x); }\n";
+    const bump = "const d = @import(\"dep\");\nfn bump(p: *u8) u8 { p.* += 1; return p.*; }\n";
+    for ([_][2][]const u8{
+        .{ "pub fn run() u8 { var n: u8 = 1; return d.old(n, bump(&n)); }", "pub fn run() u8 { var n: u8 = 1; return d.old(n, bump(&n)); }" },
+        .{ "pub fn run(s: *[1]u8) u8 { return d.old(s.len, bump(&s[0])); }", "pub fn run(s: *[1]u8) u8 { return d.old(s.len, bump(&s[0])); }" },
+        .{ "pub fn run() u8 { return d.counted(bump(&d.count)); }", "pub fn run() u8 { return d.counted(bump(&d.count)); }" },
+        .{ "pub fn run(p: *u8) u8 { return d.through(p, bump(p)); }", "pub fn run(p: *u8) u8 { return d.through(p, bump(p)); }" },
+        .{ "pub fn run(v: u8, p: *u8) u8 { return d.old(v, bump(p)); }", "pub fn run(v: u8, p: *u8) u8 { return d.fresh(bump(p), v); }" },
+    }) |case| {
+        const result = try migrated(a, .{ .dep = beside, .root = try std.mem.concat(a, u8, &.{ bump, case[0] }) });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ bump, case[1] }), result.fixed);
+    }
     // Pure arguments may be reordered and repeated.
     const reordered = try migrated(a, .{ .dep = twice, .root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v, 2) + d.twice(v); }" });
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.fresh(2, v + 1) + d.fresh(v, v); }", reordered.fixed);
