@@ -24,6 +24,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z011's fix of a call to a forward moves no read across an argument with effects that may change it: `d.old(n, bump(&n))`, whose forward gives its arguments the other way round, is reported and left as written, as is a variable given to a forward whose body makes a call of its own.
 - P012 reads a `const` that holds a member of a value (`const list = self.list; put(list, x);`) as no message, as it reads a parameter, and asks what a call is before it counts a message it cannot read: an ordinary call of two arguments was a run error.
 - An enum literal is no reference to a declaration its scope spells alike (`const id = handle.raw(); if (kind == .id) return;`): A004 reported the literal as a use of the bare value, and Z052 as a read of the constant. `Model.Reference.declaration` is null for one, its `unknown` `literal_context`.
+- `--format sarif` says what left a run incomplete: `properties` holds the malformed suppressions and `lint_rules` parts, the seams, `testInputs`, `outside`, `notReached` and the metrics asked for, as JSON does, and a run error or a stale suppression gives its file by name (`source`), where it gave an index nothing in the log explained (`file`).
 
 ## [0.10.0] - 2026-12-21
 

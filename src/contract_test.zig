@@ -161,6 +161,42 @@ test "contract SARIF names the version of glint the manifest gives" {
     _ = try std.SemanticVersion.parse(glint.version);
 }
 
+test "contract SARIF says what leaves a run incomplete, each by its source's name, and what the run counted" {
+    var project = try glint.Project.init(std.testing.allocator, &.{
+        .{ .name = "src/written.zig", .bytes = "pub const x = 1;\n" ++ ignore ++ "Z013\npub const y = 2;" },
+        .{ .name = "src/broken.zig", .bytes = "const x = ;" },
+        .{ .name = "src/unused.zig", .bytes = ignore ++ "Z013 -- test-only retained declaration\npub const z = 3;" },
+    }, &.{}, .{});
+    defer project.deinit();
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = .{
+        .seams = &.{.{ .file = "src/seam.zig", .rules = &.{"Z013"}, .reason = "the seam holds the raw form" }},
+        .test_inputs = &.{.{ .path = "tests/*.zig" }},
+        .metrics = true,
+    } });
+    defer report.deinit();
+    try std.testing.expect(!report.complete);
+    try std.testing.expectEqual(@as(usize, 1), report.malformed.len);
+    try std.testing.expectEqual(@as(usize, 1), report.stale.len);
+    var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer output.deinit();
+    try report.write(&output.writer, &project, .sarif);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, output.written(), .{});
+    defer parsed.deinit();
+    const properties = parsed.value.object.get("runs").?.array.items[0].object.get("properties").?.object;
+    try std.testing.expect(!properties.get("analysisComplete").?.bool);
+    const malformed = properties.get("malformed").?.array.items[0].object;
+    try std.testing.expectEqualStrings("src/written.zig", malformed.get("source").?.string);
+    try std.testing.expectEqualStrings(report.malformed[0].why, malformed.get("why").?.string);
+    try std.testing.expectEqual(@as(i64, 2), malformed.get("line").?.integer);
+    try std.testing.expectEqualStrings("src/broken.zig", properties.get("errors").?.array.items[0].object.get("source").?.string);
+    try std.testing.expectEqualStrings("src/unused.zig", properties.get("stale").?.array.items[0].object.get("source").?.string);
+    try std.testing.expectEqualStrings("src/seam.zig", properties.get("seams").?.array.items[0].object.get("where").?.string);
+    try std.testing.expectEqualStrings("tests/*.zig", properties.get("testInputs").?.array.items[0].object.get("pattern").?.string);
+    try std.testing.expectEqual(@as(usize, 0), properties.get("outside").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, 0), properties.get("notReached").?.array.items.len);
+    try std.testing.expect(properties.get("metrics").?.object.get("files").?.array.items.len != 0);
+}
+
 test "contract a report cannot silently render against another project snapshot" {
     var first = try glint.Project.init(std.testing.allocator, &.{.{ .name = "first", .bytes = "const d = @import(\"dep\");" }}, &.{}, .{});
     defer first.deinit();

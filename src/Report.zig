@@ -166,22 +166,16 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
                 if (i != 0) try writer.writeByte(',');
                 try std.json.Stringify.value(.{ .source = project.at(stale.span.file).input.name, .rule = stale.name, .line = stale.span.line, .column = stale.span.column }, .{}, writer);
             }
-            try writer.writeAll("],\"malformed\":[");
-            for (self.malformed, 0..) |entry, i| {
-                if (i != 0) try writer.writeByte(',');
-                try std.json.Stringify.value(.{ .source = project.at(entry.span.file).input.name, .line = entry.span.line, .column = entry.span.column, .why = entry.why }, .{}, writer);
-            }
-            try writer.writeAll("],\"diagnostics\":[");
+            try writer.writeAll("],\"malformed\":");
+            try self.jsonMalformed(writer, project);
+            try writer.writeAll(",\"diagnostics\":[");
             for (self.diagnostics, 0..) |d, i| {
                 if (i != 0) try writer.writeByte(',');
                 try jsonDiagnostic(writer, project, d); // safe: enum identities index their owning frozen tables without narrowing.
             }
-            try writer.writeAll("],\"errors\":[");
-            for (self.errors, 0..) |e, i| {
-                if (i != 0) try writer.writeByte(',');
-                try std.json.Stringify.value(.{ .source = if (e.file) |file| project.at(file).input.name else null, .why = e.why }, .{}, writer);
-            }
-            try writer.writeAll("],\"seams\":");
+            try writer.writeAll("],\"errors\":");
+            try self.jsonErrors(writer, project);
+            try writer.writeAll(",\"seams\":");
             try std.json.Stringify.value(self.seams, .{}, writer);
             try writer.writeAll(",\"test_inputs\":");
             try std.json.Stringify.value(self.test_inputs, .{}, writer);
@@ -190,18 +184,8 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try writer.writeAll(",\"not_reached\":");
             try std.json.Stringify.value(self.not_reached, .{}, writer);
             if (self.metrics) |metrics| {
-                try writer.writeAll(",\"metrics\":{");
-                try jsonCounts(writer, metrics.total);
-                try writer.writeAll(",\"files\":[");
-                for (metrics.files, 0..) |entry, i| {
-                    if (i != 0) try writer.writeByte(',');
-                    try writer.writeAll("{\"source\":");
-                    try std.json.Stringify.value(project.at(entry.file).input.name, .{}, writer);
-                    try writer.writeByte(',');
-                    try jsonCounts(writer, entry.counts);
-                    try writer.writeByte('}');
-                }
-                try writer.writeAll("]}");
+                try writer.writeAll(",\"metrics\":");
+                try jsonMetrics(writer, project, metrics);
             }
             try writer.writeAll("}\n");
         },
@@ -214,18 +198,47 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try writer.print("],\"properties\":{{\"analysisComplete\":{s},\"suppressed\":{d},\"staleSuppressions\":{d},\"stale\":[", .{ if (self.complete) "true" else "false", self.suppressed, self.stale.len });
             for (self.stale, 0..) |stale, i| {
                 if (i != 0) try writer.writeByte(',');
-                try std.json.Stringify.value(.{ .file = @backingInt(stale.span.file), .rule = stale.name, .start = stale.span.start, .line = stale.span.line, .column = stale.span.column }, .{}, writer);
+                try std.json.Stringify.value(.{ .source = project.at(stale.span.file).input.name, .rule = stale.name, .start = stale.span.start, .line = stale.span.line, .column = stale.span.column }, .{}, writer);
             }
-            try writer.writeAll("],\"errors\":");
-            try writer.writeByte('[');
-            for (self.errors, 0..) |e, i| {
-                if (i != 0) try writer.writeByte(',');
-                try std.json.Stringify.value(.{ .file = if (e.file) |file| @as(?u32, @backingInt(file)) else null, .why = e.why }, .{}, writer);
+            try writer.writeAll("],\"malformed\":");
+            try self.jsonMalformed(writer, project);
+            try writer.writeAll(",\"errors\":");
+            try self.jsonErrors(writer, project);
+            try writer.writeAll(",\"seams\":");
+            try std.json.Stringify.value(self.seams, .{}, writer);
+            try writer.writeAll(",\"testInputs\":");
+            try std.json.Stringify.value(self.test_inputs, .{}, writer);
+            try writer.writeAll(",\"outside\":");
+            try std.json.Stringify.value(self.outside, .{}, writer);
+            try writer.writeAll(",\"notReached\":");
+            try std.json.Stringify.value(self.not_reached, .{}, writer);
+            if (self.metrics) |metrics| {
+                try writer.writeAll(",\"metrics\":");
+                try jsonMetrics(writer, project, metrics);
             }
-            try writer.writeByte(']');
             try writer.writeAll("}}]}\n");
         },
     }
+}
+
+/// Each malformed comment or declaration, by its source's name and place.
+fn jsonMalformed(self: *const Report, writer: *std.Io.Writer, project: *const Project) std.Io.Writer.Error!void {
+    try writer.writeByte('[');
+    for (self.malformed, 0..) |entry, i| {
+        if (i != 0) try writer.writeByte(',');
+        try std.json.Stringify.value(.{ .source = project.at(entry.span.file).input.name, .line = entry.span.line, .column = entry.span.column, .why = entry.why }, .{}, writer);
+    }
+    try writer.writeByte(']');
+}
+
+/// Each run error, by the name of the source it is of, null where it is no one file's.
+fn jsonErrors(self: *const Report, writer: *std.Io.Writer, project: *const Project) std.Io.Writer.Error!void {
+    try writer.writeByte('[');
+    for (self.errors, 0..) |e, i| {
+        if (i != 0) try writer.writeByte(',');
+        try std.json.Stringify.value(.{ .source = if (e.file) |file| project.at(file).input.name else null, .why = e.why }, .{}, writer);
+    }
+    try writer.writeByte(']');
 }
 
 fn textMetrics(writer: *std.Io.Writer, metrics: Metrics) std.Io.Writer.Error!void {
@@ -238,6 +251,21 @@ fn textMetrics(writer: *std.Io.Writer, metrics: Metrics) std.Io.Writer.Error!voi
     };
     if (!first) try writer.writeByte(')');
     try writer.writeByte('\n');
+}
+
+fn jsonMetrics(writer: *std.Io.Writer, project: *const Project, metrics: Metrics) std.Io.Writer.Error!void {
+    try writer.writeByte('{');
+    try jsonCounts(writer, metrics.total);
+    try writer.writeAll(",\"files\":[");
+    for (metrics.files, 0..) |entry, i| {
+        if (i != 0) try writer.writeByte(',');
+        try writer.writeAll("{\"source\":");
+        try std.json.Stringify.value(project.at(entry.file).input.name, .{}, writer);
+        try writer.writeByte(',');
+        try jsonCounts(writer, entry.counts);
+        try writer.writeByte('}');
+    }
+    try writer.writeAll("]}");
 }
 
 fn jsonCounts(writer: *std.Io.Writer, counts: Metrics.Counts) std.Io.Writer.Error!void {
