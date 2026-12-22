@@ -58,6 +58,7 @@ test {
     _ = @import("compiled/Lines.zig");
     _ = @import("compiled/zig-0.17/Dwarf.zig");
     _ = @import("PackageRules.zig");
+    _ = @import("Unchecked.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("breadth_test.zig");
     _ = token;

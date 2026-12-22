@@ -175,7 +175,8 @@ fn pointerCast(name: []const u8) bool {
 }
 
 /// Whether the cast at `node` is a `@ptrCast` (of an `@alignCast` or not) of a value typed
-/// `*anyopaque` (`?*anyopaque`, `*const anyopaque` alike) to a pointer to one item.
+/// `*anyopaque` (`?*anyopaque`, `*const anyopaque` alike) to a pointer to one item, in every
+/// instance the compilation makes of its function.
 fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []const u8) Context.Error!binding.Is {
     if (!std.mem.eql(u8, name, "@ptrCast")) return .no;
     var operand = only(tree, node) orelse return .no;
@@ -183,14 +184,26 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
     // The idiom casts the pointer itself: another cast inside it (`@ptrCast(@constCast(ctx))`) is
     // one more conversion, whatever the types.
     if (syntax.builtinName(tree, operand)) |inner| if (pointerCast(inner)) return .no;
-    var from = try c.resolveIn(c.file, operand);
-    if (from == .optional) from = from.optional.*;
-    if (from == .unknown) return .{ .unknown = from.unknown };
-    if (from != .pointer or from.pointer.size != .one) return .no;
-    if (from.pointer.child.* != .primitive or !std.mem.eql(u8, from.pointer.child.primitive, "anyopaque")) return .no;
-    const made = try c.castType(c.file, node);
-    if (made == .unknown) return .{ .unknown = made.unknown };
-    return if (made == .pointer and made.pointer.size == .one) .yes else .no;
+    const from = pointsAtOne(try c.resolveIn(c.file, operand), .operand);
+    if (from != .yes) return from;
+    return pointsAtOne(try c.castType(c.file, node), .result);
+}
+
+/// Whether each part of `value` (a type function's method has one per instance: `*Self` of each)
+/// is a pointer to one item, for a recovery's operand one of `anyopaque`, optional or not: no
+/// where a part is none, unknown where one is not known.
+fn pointsAtOne(value: Typed.Value, end: enum { operand, result }) binding.Is {
+    var unknown: ?binding.Unknown = null;
+    for (Typed.valueParts(&value)) |part| switch (if (end == .operand and part == .optional) part.optional.* else part) {
+        .pointer => |pointer| {
+            if (pointer.size != .one) return .no;
+            if (end == .result) continue;
+            if (pointer.child.* != .primitive or !std.mem.eql(u8, pointer.child.primitive, "anyopaque")) return .no;
+        },
+        .unknown => |why| unknown = why,
+        else => return .no,
+    };
+    return if (unknown) |why| .{ .unknown = why } else .yes;
 }
 
 /// A builtin call's one argument, past parentheses.
@@ -382,4 +395,21 @@ fn atRuntime(c: *const Context, node: Ast.Node.Index) Context.Error!bool {
         }
     }
     return false;
+}
+
+test "the owner recovery is read in each instance of its function: a pointer to one item in all, and from anyopaque in all" {
+    const word: Typed.Value = .{ .primitive = "u32" };
+    const wide: Typed.Value = .{ .primitive = "u64" };
+    const erased: Typed.Value = .{ .primitive = "anyopaque" };
+    const one: Typed.Value = .{ .pointer = .{ .child = &word, .size = .one } };
+    const other: Typed.Value = .{ .pointer = .{ .child = &wide, .size = .one } };
+    const many: Typed.Value = .{ .pointer = .{ .child = &wide, .size = .many } };
+    const context: Typed.Value = .{ .pointer = .{ .child = &erased, .size = .one } };
+    const optional: Typed.Value = .{ .optional = &context };
+    try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ one, other } }, .result) == .yes);
+    try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ one, many } }, .result) == .no);
+    try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ context, optional } }, .operand) == .yes);
+    try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ context, one } }, .operand) == .no);
+    try std.testing.expect(pointsAtOne(optional, .result) == .no);
+    try std.testing.expectEqual(binding.Unknown.untyped, pointsAtOne(.{ .unknown = .untyped }, .result).unknown);
 }
