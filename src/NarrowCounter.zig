@@ -50,13 +50,19 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                 .sized => |sized| sized.signed,
                 else => unreachable, // unreachable: counter_bits came from a sized primitive above
             };
-            const max: u128 = (@as(u128, 1) << @intCast(counter_bits - @intFromBool(signed))) - 1;
+            // The bits a value has beside its sign: none in `u0` or `i0`, which hold only 0.
+            const bits = counter_bits -| @intFromBool(signed);
+            // Past 128 bits it holds the sum of any bound and step read here.
+            if (bits > 128) continue;
+            const max: u128 = if (bits == 128) std.math.maxInt(u128) else (@as(u128, 1) << @intCast(bits)) - 1;
             // The last value the condition lets through, and the step after it.
             const last = switch (tree.nodeTag(condition)) {
                 .less_than, .greater_than => if (limit == 0) 0 else limit - 1,
                 else => limit,
             };
-            if ((std.math.add(u128, last, by) catch (max + 1)) <= max) continue;
+            // A sum past 128 bits is past what a counter of as many holds.
+            const reached: ?u128 = std.math.add(u128, last, by) catch null;
+            if (reached) |value| if (value <= max) continue;
         };
         try c.at(rule, loop.ast.while_token, try c.allocator.print("the counter is {d} bits and its bound wider: where the bound passes what the counter holds, it overflows before the loop ends", .{counter_bits}));
     }
@@ -74,4 +80,15 @@ test "breadth: narrow counter: a u8 counter to a u16 or usize bound reported; as
     try breadth.expectFindings(check, "const n: usize = 10; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
     try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i <= n) : (i += 1) {} }", 1);
     try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
+}
+
+test "breadth: narrow counter: a counter of any width Zig has is read, against a constant bound" {
+    // The most a u128 holds.
+    const most = "(1 << 64) * 18446744073709551615 + 18446744073709551615";
+    try breadth.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: u128 = 0; while (i < n) : (i += 1) {} }", 0);
+    try breadth.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: i129 = 0; while (i < n) : (i += 1) {} }", 0);
+    try breadth.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u128 = 0; while (i <= n) : (i += 1) {} }", 1);
+    try breadth.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u200 = 0; while (i <= n) : (i += 1) {} }", 0);
+    try breadth.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: i0 = 0; while (i < n) : (i += 1) {} }", 1);
+    try breadth.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: u0 = 0; while (i < n) : (i += 1) {} }", 1);
 }

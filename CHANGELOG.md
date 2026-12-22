@@ -25,6 +25,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - P012 reads a `const` that holds a member of a value (`const list = self.list; put(list, x);`) as no message, as it reads a parameter, and asks what a call is before it counts a message it cannot read: an ordinary call of two arguments was a run error.
 - An enum literal is no reference to a declaration its scope spells alike (`const id = handle.raw(); if (kind == .id) return;`): A004 reported the literal as a use of the bare value, and Z052 as a read of the constant. `Model.Reference.declaration` is null for one, its `unknown` `literal_context`.
 - `--format sarif` says what left a run incomplete: `properties` holds the malformed suppressions and `lint_rules` parts, the seams, `testInputs`, `outside`, `notReached` and the metrics asked for, as JSON does, and a run error or a stale suppression gives its file by name (`source`), where it gave an index nothing in the log explained (`file`).
+- Z051 reads a counter of any width against a constant bound: one of 128 bits or more (`var i: u128`, `n: u256`), or of none (`i0`), stopped the run.
 
 ## [0.10.0] - 2026-12-21
 
