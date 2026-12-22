@@ -1376,6 +1376,9 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.lexical_block, true, &.{ .{ Attribute.low_pc, Form.addr }, .{ Attribute.high_pc, Form.data4 } } },
         .{ Tag.structure_type, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata }, .{ Attribute.declaration, Form.flag_present } } },
         .{ Tag.union_type, true, &.{.{ Attribute.name, Form.string }} },
+        .{ Tag.unspecified_type, false, &.{.{ Attribute.name, Form.string }} },
+        .{ Tag.pointer_type, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.type, Form.ref4 } } },
+        .{ Tag.formal_parameter, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.type, Form.ref4 } } },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -1400,8 +1403,10 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
 /// a tagged union `Shape` (line 11) whose variant part holds its tag and the fields `circle`
 /// and `square`; instances whose arguments hold an error union, `Cell(anyerror!u32)` (line 14)
 /// with a member `value` and `Queue(*const fn () anyerror!void)` (line 15) with a member
-/// `items`, both of type `usize`, and the error union of the first; and `alias`, a declaration
-/// of `s` whose value is another's. Before `s`, a declaration of a container a test block of `s.zig` declares, which names its file and no
+/// `items`, both of type `usize`, and the error union of the first; a function `erased` (line 16)
+/// whose parameter `ctx` is a `*anyopaque`, a type DWARF gives no layout, and whose locals
+/// `owner` and `words` are a `*List` and a `[*]usize`; and `alias`, a declaration of `s` whose
+/// value is another's. Before `s`, a declaration of a container a test block of `s.zig` declares, which names its file and no
 /// line, as `s` does.
 fn sample(gpa: std.mem.Allocator) ![]u8 {
     return sampleWith(gpa, .nowhere);
@@ -1484,6 +1489,7 @@ fn sampleWith(gpa: std.mem.Allocator, far: Far) ![]u8 {
     try info.u(0); // end of the variant part
     try info.u(0); // end of Shape
     try sampleInstances(&info, file_at, usize_at);
+    try sampleErased(&info, file_at, usize_at, list_at);
     try info.u(6);
     try info.str("first");
     try info.int(u32, list_at);
@@ -1545,6 +1551,33 @@ fn sampleInstances(info: *Builder, file_at: u32, usize_at: u32) !void {
     try info.str("value");
     try info.int(u32, cell_at);
     try info.u(0); // end of the error union
+}
+
+/// The sample's function over a type with no layout, in the file at `file_at`, and the pointers its
+/// parameter and locals are: to that type, to the structure at `list_at`, to the type at `usize_at`.
+fn sampleErased(info: *Builder, file_at: u32, usize_at: u32, list_at: u32) !void {
+    const opaque_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
+    try info.u(19);
+    try info.str("anyopaque");
+    const Pointer = struct { []const u8, u32 };
+    var pointers: [3]u32 = undefined;
+    for ([_]Pointer{ .{ "*anyopaque", opaque_at }, .{ "*s.List", list_at }, .{ "[*]usize", usize_at } }, &pointers) |pointer, *offset| {
+        offset.* = @intCast(info.bytes.items.len); // safe: a test's few bytes
+        try info.u(20);
+        try info.str(pointer[0]);
+        try info.int(u32, pointer[1]);
+    }
+    try info.u(6);
+    try info.str("erased");
+    try info.int(u32, file_at);
+    try info.u(16);
+    try info.int(u64, 0x1020);
+    for ([_]struct { u64, []const u8 }{ .{ 21, "ctx" }, .{ 9, "owner" }, .{ 9, "words" } }, pointers) |local, type_at| {
+        try info.u(local[0]);
+        try info.str(local[1]);
+        try info.int(u32, type_at);
+    }
+    try info.u(0); // end of erased
 }
 
 /// The sample's line program: directories `/pkg` and `src`, files `s.zig` (in `src`) and

@@ -695,6 +695,35 @@ test "with compiled roots, a syntactic ban reports in unreached code and a ban t
     try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
     try std.testing.expectEqual(@as(usize, 2), plain.not_reached[0].sites);
 }
+test "P007 decides a cast of a *anyopaque on a compiled run: to a pointer to one item it is the owner recovery, to a many-item pointer a finding, neither counted" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    var compiled = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer compiled.deinit();
+    // Lines as the sample declares them: List at 3, `erased` at 16.
+    const recovery = "const owner: *List = @ptrCast(@alignCast(ctx));";
+    const many = "const words: [*]usize = @ptrCast(@alignCast(ctx));";
+    const text = "// s\n\npub const List = struct { len: usize };\n\n\n\n\n\n\n\n\n\n\n\n\n" ++
+        "pub fn erased(ctx: *anyopaque) void { " ++ recovery ++ " " ++ many ++ " _ = owner; _ = words; }\n";
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = text }}, &.{}, .{});
+    defer project.deinit();
+    const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = .P007, .level = .gate }} };
+    var decided = try run(gpa, &project, .{ .config = config, .compiled = &.{&compiled} });
+    defer decided.deinit();
+    try std.testing.expect(decided.complete);
+    try std.testing.expectEqual(@as(usize, 0), decided.outside.len);
+    try std.testing.expectEqual(@as(usize, 0), decided.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 1), decided.diagnostics.len);
+    const at = std.mem.find(u8, text, many).? + std.mem.find(u8, many, "@ptrCast").?;
+    try std.testing.expectEqual(at, decided.diagnostics[0].span.start);
+    // Without roots nothing types `ctx`: both casts are counted, neither a finding.
+    var plain = try run(gpa, &project, .{ .config = config });
+    defer plain.deinit();
+    try std.testing.expectEqual(@as(usize, 0), plain.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 1), plain.not_reached.len);
+    try std.testing.expectEqual(@as(usize, 2), plain.not_reached[0].sites);
+}
 test "a rule's run refuses a file AstGen refuses, though the run's roots hold its function: a rule reads no type of it" {
     const gpa = std.testing.allocator;
     const bytes = try Compiled.Dwarf.sampleForTests(gpa);
