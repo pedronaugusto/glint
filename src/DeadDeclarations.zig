@@ -7,7 +7,8 @@
 //! and a private declaration is used only where its file spells its name: an identifier, a
 //! member access or declaration literal (`.name`), or `@field` with that name. Every spelling
 //! counts as a use unless the identifier resolves lexically to another declaration (Zig
-//! rejects an ambiguous one); a use inside the declaration itself does not count. A spelling
+//! rejects an ambiguous one) or is a primitive's name written bare, which is the language's
+//! own; a use inside the declaration itself does not count. A spelling
 //! of the same name that is no use of it (an error name, an asm operand, a field or enum
 //! literal) still counts, so a miss is allowed and a wrong report is not. A file holding a
 //! `@field` whose name is not a plain string literal reports nothing: a computed name may
@@ -107,6 +108,7 @@ pub fn check(context: *Context) Context.Error!void {
     for (0..tree.tokens.len) |t| {
         const token: Ast.TokenIndex = @intCast(t);
         if (tree.tokenTag(token) != .identifier or declared[token] or labels[token] or fieldName(tree, token)) continue;
+        if (Model.languageName(tree, token)) continue;
         if (resolved[token]) |d| if (candidates.resolvedUse(d, token)) continue;
         candidates.spelled(model, try Model.identifier(a, tree.tokenSlice(token)), token);
     }

@@ -57,7 +57,7 @@ pub fn primitive(tree: *const Ast, node: Ast.Node.Index) ?Primitive {
         if (bits > std.math.maxInt(u16)) break :sized;
         return .{ .sized = .{ .signed = name[0] == 'i', .bits = @intCast(bits) } };
     }
-    const unsigned = [_][]const u8{ "usize", "c_uint", "c_ulong", "c_ulonglong", "c_ushort", "c_uchar" };
+    const unsigned = [_][]const u8{ "usize", "c_uint", "c_ulong", "c_ulonglong", "c_ushort" };
     const signed = [_][]const u8{ "isize", "c_int", "c_long", "c_longlong", "c_short", "c_char", "comptime_int" };
     const floats = [_][]const u8{ "f16", "f32", "f64", "f80", "f128", "c_longdouble", "comptime_float" };
     for (unsigned) |each| if (std.mem.eql(u8, name, each)) return .{ .integer = .{ .signed = false } };

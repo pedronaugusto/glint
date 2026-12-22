@@ -261,7 +261,7 @@ fn reachedFrom(c: *Context, tree: *const Ast, model: *const Model, out: []const 
             },
             else => continue,
         };
-        const decl = model.lookup(model.scopeOf(name), tree.tokenSlice(name), name) orelse continue;
+        const decl = model.lookup(model.scopeOf(name), try Model.identifier(c.allocator, tree.tokenSlice(name)), name) orelse continue;
         if (model.declarations[@backingInt(decl)].node != parent or !atContainerLevel(model, model.declarations[@backingInt(decl)])) continue;
         return out[@backingInt(decl)];
     }

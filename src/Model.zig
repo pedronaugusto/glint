@@ -148,9 +148,11 @@ pub fn init(file: *File) InitError!Model {
         const token = if (tag == .test_decl) tree.nodeData(node).opt_token_and_node[0].unwrap() orelse continue else tree.nodeMainToken(node);
         if (tree.tokenTag(token) != .identifier) continue;
         if (tag == .identifier and namesTag(tree, node_parents, node)) continue;
-        const name = try identifier(a, tree.tokenSlice(token));
-        if (std.mem.eql(u8, name, "_") or std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false") or std.mem.eql(u8, name, "null") or std.mem.eql(u8, name, "undefined")) continue;
-        const decl = model.lookup(token_scopes[token], name, token);
+        const raw = tree.tokenSlice(token);
+        // An enum literal is a name whatever it spells (`.null`); elsewhere these are no names.
+        if (tag != .enum_literal and languageValue(raw)) continue;
+        const languages = tag != .enum_literal and primitive(raw);
+        const decl = if (languages) null else model.lookup(token_scopes[token], try identifier(a, raw), token);
         var ref_record: Reference = .{ .token = token, .node = node, .declaration = decl };
         if (tag == .enum_literal) {
             ref_record.declaration = null;
@@ -160,8 +162,8 @@ pub fn init(file: *File) InitError!Model {
             // every use shown.
             if (decl) |d| model.declarations[@backingInt(d)].references += 1;
         } else if (decl) |d| model.declarations[@backingInt(d)].references += 1 else {
-            ref_record.unknown = if (primitive(name)) .primitive else .unresolved;
-            if (ref_record.unknown.? != .primitive) model.unknown_references += 1;
+            ref_record.unknown = if (languages) .primitive else .unresolved;
+            if (!languages) model.unknown_references += 1;
         }
         try references.append(a, ref_record);
         node_references[index] = @fromBackingInt(@intCast(references.items.len - 1));
@@ -646,8 +648,9 @@ fn assignScopes(a: std.mem.Allocator, scopes: []Scope, tokens: []Scope.Id) InitE
 
 fn addDeclaration(a: std.mem.Allocator, tree: *const Ast, scopes: []Scope, list: *std.ArrayList(Declaration), decl: Declaration) InitError!void {
     var value = decl;
-    value.name = try identifier(a, tree.tokenSlice(decl.token));
-    if (std.mem.eql(u8, value.name, "_")) return;
+    const raw = tree.tokenSlice(decl.token);
+    if (std.mem.eql(u8, raw, "_")) return;
+    value.name = try identifier(a, raw);
     try list.append(a, value);
     const id: Declaration.Id = @fromBackingInt(@intCast(list.items.len - 1));
     if (value.kind != .field) try scopes[@backingInt(value.scope)].names.put(a, value.name, id);
@@ -766,18 +769,26 @@ pub fn identifier(a: std.mem.Allocator, raw: []const u8) InitError![]const u8 {
     };
 }
 
-pub fn primitive(name: []const u8) bool {
-    if (name.len > 1 and (name[0] == 'u' or name[0] == 'i') and std.ascii.isDigit(name[1])) {
-        for (name[1..]) |c| if (!std.ascii.isDigit(c)) return false;
-        return true;
-    }
-    return std.StaticStringMap(void).initComptime(.{
-        .{ "bool", {} },      .{ "void", {} },         .{ "noreturn", {} },       .{ "type", {} },        .{ "anyerror", {} },
-        .{ "anyopaque", {} }, .{ "comptime_int", {} }, .{ "comptime_float", {} }, .{ "usize", {} },       .{ "isize", {} },
-        .{ "f16", {} },       .{ "f32", {} },          .{ "f64", {} },            .{ "f80", {} },         .{ "f128", {} },
-        .{ "c_char", {} },    .{ "c_short", {} },      .{ "c_ushort", {} },       .{ "c_int", {} },       .{ "c_uint", {} },
-        .{ "c_long", {} },    .{ "c_ulong", {} },      .{ "c_longlong", {} },     .{ "c_ulonglong", {} }, .{ "c_longdouble", {} },
-    }).has(name);
+/// Whether an identifier, by its token as written, is one of the language's own types or values
+/// (`void`, `u8`, `true`). Written bare, such a name is always the language's, and Zig refuses a
+/// declaration of it; quoted (`@"void"`) it never is, and names a declaration. An integer of a
+/// width Zig refuses (`u99999`) is the language's too: it names no declaration.
+pub fn primitive(raw: []const u8) bool {
+    return std.zig.primitives.isPrimitive(raw);
+}
+
+/// Whether the identifier at `token` is the language's own (`primitive`), and so names no
+/// declaration. After a `.` it is a member's name or an enum literal's, which may.
+pub fn languageName(tree: *const Ast, token: Ast.TokenIndex) bool {
+    if (token > 0 and tree.tokenTag(token - 1) == .period) return false;
+    return primitive(tree.tokenSlice(token));
+}
+
+/// Whether an identifier, by its token as written, stands for one of the language's values or
+/// for none (`_`): no reference is recorded of it.
+fn languageValue(raw: []const u8) bool {
+    for ([_][]const u8{ "_", "true", "false", "null", "undefined" }) |each| if (std.mem.eql(u8, raw, each)) return true;
+    return false;
 }
 
 test "a function's returns are those of its own body, in the tree's order" {
@@ -907,4 +918,56 @@ test "morning named tests retain declaration references" {
     defer file.deinit();
     const model = try init(&file);
     try std.testing.expectEqual(@as(u32, 1), model.declarations[0].references); // safe: one named test reference.
+}
+
+test "a primitive's name written bare is the language's, whatever the file declares; quoted, a declaration's" {
+    const source =
+        \\const @"void" = struct {};
+        \\const @"u8" = struct {};
+        \\const @"true" = 1;
+        \\const @"null" = 2;
+        \\pub fn f(a: u8, b: ?void) void { _ = a; _ = b; _ = true; _ = null; }
+        \\pub fn g(a: @"void") u32 { _ = a; return @"true" + @"true"; }
+        \\pub const h: @"bool" = undefined;
+        \\pub const i: @"undefined" = .null;
+        \\pub const j = u99999;
+    ;
+    var file = try File.init(std.testing.allocator, source, .{});
+    defer file.deinit();
+    const model = try init(&file);
+    const tree = &file.tree;
+    const Expected = struct { name: []const u8, references: u32 };
+    for ([_]Expected{
+        .{ .name = "void", .references = 1 },
+        .{ .name = "u8", .references = 0 },
+        .{ .name = "true", .references = 2 },
+        // The enum literal's: it may name that declaration.
+        .{ .name = "null", .references = 1 },
+    }) |expected| {
+        const decl = for (model.declarations) |decl| {
+            if (std.mem.eql(u8, decl.name, expected.name)) break decl;
+        } else return error.TestUnexpectedResult;
+        try std.testing.expectEqual(expected.references, decl.references);
+    }
+    var primitives: usize = 0;
+    var unresolved: usize = 0;
+    for (model.references) |each| {
+        const raw = tree.tokenSlice(each.token);
+        switch (each.unknown orelse continue) {
+            .primitive => {
+                primitives += 1;
+                try std.testing.expect(raw[0] != '@');
+            },
+            // `@"bool"` and `@"undefined"`, which nothing declares.
+            .unresolved => {
+                unresolved += 1;
+                try std.testing.expect(raw[0] == '@');
+            },
+            .literal_context => try std.testing.expectEqualStrings("null", raw),
+            .invalid_lowering, .before_declaration => return error.TestUnexpectedResult,
+        }
+    }
+    // `u8`, `void` twice, `u32` and `u99999`.
+    try std.testing.expectEqual(5, primitives);
+    try std.testing.expectEqual(2, unresolved);
 }

@@ -46,6 +46,9 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `--fix` replaces a file whole or not at all: a write that fails (a full disk) leaves it as it was, its permissions kept. A file that changed since the run read it is left as it is, named, and the run ends as an input failure (exit 2).
 - A compiled root whose DWARF states a line past every one an integer holds is read as any other: the entry that states it has no line, and a line program that reaches one gives no positions.
 - The token reading counts an import whose name is used in a length or a bound before its sentinel (`[16 + extra:0]u8`), or as a literal right after a condition (`if (c) .small else .{}`), as used, never as dead.
+- A primitive's name written bare (`void`, `u8`, `type`) is the language's, and quoted (`@"void"`) a declaration's: a declaration named `@"void"` counted as used by every `void` in its file, so D001 and Z013 passed an unused one, and a type written `void` was read as that declaration. `@"true"`, `@"null"` and `@"undefined"` are names as any other, and a quoted name nothing declares is `unresolved` in `Project.references`, no `primitive`.
+- P008 takes a private container named by a quoted identifier (`const @"a-link" = struct { ... };`) for private: it reported its fields as if code outside the file reached them.
+- `c_uchar` is no type of Zig's: a declaration of that name was read as an unsigned integer by the rules that read a written type (Z037, Z039, Z051 among them).
 
 ## [0.10.0] - 2026-12-21
 

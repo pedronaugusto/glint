@@ -235,6 +235,9 @@ test "Z013 counts any spelling of a private import's name as a use" {
     try check(.Z013, "const dep = @import(\"dep\"); const alias = dep;", 0);
     try check(.Z013, "const alias = @as(type, @import(\"dep\"));", 0);
     try check(.Z013, "pub const dep = @import(\"dep\");", 0);
+    // The bare `type` is the language's, no use of an import named `@"type"`.
+    try check(.Z013, "const @\"type\" = @import(\"dep\"); pub fn f(comptime T: type) type { return T; }", 1);
+    try check(.Z013, "const @\"type\" = @import(\"dep\"); pub const exposed = @\"type\";", 0);
 }
 
 test "Z034 finds operators Zig 0.18 refuses to order without parentheses, and leaves the orders it keeps" {
@@ -436,6 +439,15 @@ test "G2 amended policies are explicit family choices and count suppressed sites
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len); // safe: expected count fits usize.
 }
 
+test "P008 takes a private container named by a quoted identifier for private" {
+    const fields = "struct { node_id: u32, edge_id: u32 };";
+    try check(.P008, "const @\"a-link\" = " ++ fields, 0);
+    try check(.P008, "pub const @\"a-link\" = " ++ fields, 1);
+    try check(.P008, "const @\"a-link\" = " ++ fields ++ " pub const Link = @\"a-link\";", 1);
+    // The bare `void` of a public signature is no use of a container named `@"void"`.
+    try check(.P008, "const @\"void\" = " ++ fields ++ " pub fn f() void {}", 0);
+}
+
 test "D001 counts every spelling of a private name in its file as a use" {
     try check(.D001, "fn unused() void {} pub fn live() void {}", 1);
     try check(.D001, "const S = struct { fn read(self: S) u8 { _ = self; return 1; } }; pub fn live(s: S) u8 { return s.read(); }", 0);
@@ -461,6 +473,11 @@ test "D001 reports what only the declaration itself or a field of that name name
     try check(.D001, "pub const Outer = struct { const Inner = struct { fn format() void {} const x = 1; }; };", 1);
     // A lexical reference resolves to its own declaration, so a same-named one elsewhere stays dead.
     try check(.D001, "fn helper() u8 { return 1; } const S = struct { fn helper() u8 { return 2; } }; pub fn live() u8 { return helper(); }", 1);
+    // The bare `void` is the language's; quoted, or after a `.`, it is the declaration's name.
+    try check(.D001, "const @\"void\" = 1; pub fn live() void {}", 1);
+    try check(.D001, "const @\"void\" = 1; pub fn live() u8 { return @\"void\"; }", 0);
+    try check(.D001, "pub const S = struct { x: u8, const @\"null\": S = .{ .x = 0 }; }; pub fn live() u8 { const s: S = .null; return s.x; }", 0);
+    try check(.D001, "const S = struct { const @\"void\" = 1; }; pub fn live() u8 { return S.void; }", 0);
 }
 
 test "D001 withholds a file with a computed @field name, and writes no coverage" {

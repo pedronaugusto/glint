@@ -246,7 +246,7 @@ fn unusedImports(self: *Context) RunError!void {
     if (candidates.items.len == 0) return;
     // An identifier is every spelling but `@field`'s: a name, a member, a literal `.X`.
     for (tree.tokens.items(.tag), 0..) |tag, t| {
-        if (tag != .identifier) continue;
+        if (tag != .identifier or Model.languageName(tree, @intCast(t))) continue;
         const name = try Model.identifier(self.allocator, tree.tokenSlice(@intCast(t)));
         if (spelled.getPtr(name)) |count| count.* += 1;
     }
