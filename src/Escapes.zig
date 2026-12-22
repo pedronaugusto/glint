@@ -211,7 +211,7 @@ const Walk = struct {
                 },
                 else => {},
             }
-            if (tree.fullVarDecl(parent)) |variable| if (variable.comptime_token != null) return true;
+            if (tree.fullVarDecl(parent)) |made| if (made.comptime_token != null) return true;
             var members: [2]Ast.Node.Index = undefined;
             if (tree.fullContainerDecl(&members, parent) != null) return true;
         }
@@ -473,14 +473,14 @@ const Walk = struct {
             var buffer: [2]Ast.Node.Index = undefined;
             if (tree.blockStatements(&buffer, block) == null or !self.within(store, block) or self.enclosing(node) != function) continue;
             if (try self.c.samePlace(self.c.file, again.place, target) != .yes) continue;
-            if (!self.leaves(function, block, store, node, caught)) return true;
+            if (!self.leftBetween(function, block, store, node, caught)) return true;
         }
         return false;
     }
 
     /// Whether a `return`, a `try` (none where its error is `caught`) or a jump out of `block` is
     /// written between the statements `from` and `to`.
-    fn leaves(self: Walk, function: Ast.Node.Index, block: Ast.Node.Index, from: Ast.Node.Index, to: Ast.Node.Index, caught: bool) bool {
+    fn leftBetween(self: Walk, function: Ast.Node.Index, block: Ast.Node.Index, from: Ast.Node.Index, to: Ast.Node.Index, caught: bool) bool {
         const tree = self.tree;
         for (tree.nodes.items(.tag), 0..) |tag, i| {
             const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
