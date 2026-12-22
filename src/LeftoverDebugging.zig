@@ -36,8 +36,9 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
     // std's formatted panic, `std.debug.panic(format, args)`: the same panic, its message the
     // format. The callee is asked only where the first argument marks one, or may: a call glint
-    // cannot name is no pass only where it is written so (`Context.unknownAt`), and a message
-    // glint cannot read is none where the callee is another function.
+    // cannot name is no pass only where it is written so (`Context.unknownAt`), for the callee's
+    // reason whether or not the message reads, and a message glint cannot read is none where the
+    // callee is another function.
     for (try c.callsIn(c.file)) |call| {
         var buffer: [1]Ast.Node.Index = undefined;
         const written = tree.fullCall(&buffer, call.node) orelse continue;
@@ -51,7 +52,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                 try c.unknownAt(rule, token, marks.unknown)
             else
                 try c.at(rule, token, "a panic that marks work not done: finish it, or return an error"),
-            .unknown => |why| try c.unknownAt(rule, token, if (marks == .unknown) marks.unknown else why),
+            .unknown => |why| try c.unknownAt(rule, token, why),
         }
     }
 }
@@ -165,5 +166,10 @@ test "breadth: leftover debugging: a const that holds a member of a value is no 
     // the run cannot read of one that is.
     const unmapped = "const gone = @import(\"gone\").text; fn g(a: []const u8, b: u32) void { _ = a; _ = b; } ";
     try breadth.expectUnknowns(check, unmapped ++ "pub fn f() void { g(gone, 1); }", 0, 0, 0);
-    try breadth.expectUnknowns(check, "const std = @import(\"std\"); " ++ unmapped ++ "pub fn f() void { std.debug.panic(gone, .{}); }", 0, 1, 0);
+    const imported = "const std = @import(\"std\"); " ++ unmapped;
+    try breadth.expectUnknowns(check, imported ++ "pub fn f() void { std.debug.panic(gone, .{}); }", 0, 1, 0);
+    // A callee a parameter holds may be the panic: outside the ban, as with a message that reads.
+    const held = "pub fn f(cb: *const fn ([]const u8, u32) void) void ";
+    try breadth.expectUnknowns(check, imported ++ held ++ "{ cb(gone, 1); }", 0, 0, 1);
+    try breadth.expectUnknowns(check, imported ++ held ++ "{ cb(\"todo\", 1); }", 0, 0, 1);
 }
