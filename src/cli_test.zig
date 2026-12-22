@@ -615,3 +615,77 @@ test "a run reaching aegis reads its exits' names over a file whose local takes 
     try std.testing.expectEqual(@as(u8, 2), status);
     try std.testing.expect(std.mem.find(u8, output, "not reached: sites in code no compiled root holds:") != null);
 }
+
+/// A file Z034 finds one site in, and the file its fix makes.
+const unfixed = "pub fn f(a: u8, b: u8) u8 {\n    return a * b % 3;\n}\n";
+const once_fixed = "pub fn f(a: u8, b: u8) u8 {\n    return (a * b) % 3;\n}\n";
+
+test "--fix replaces a file whole, and keeps its permissions" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "input.zig", .data = unfixed });
+    try tmp.dir.setFilePermissions(io, "input.zig", .executable_file, .{});
+    const before = try tmp.dir.statFile(io, "input.zig", .{});
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    try std.testing.expectEqual(@as(u8, 1), try cli.execute(a, io, &.{ "glint", "--only", "Z034", "--fix", input }, &quiet.writer, &quiet.writer, .{}));
+    const bytes = try tmp.dir.readFileAlloc(io, "input.zig", a, .limited(1024));
+    defer a.free(bytes);
+    try std.testing.expectEqualStrings(once_fixed, bytes);
+    try std.testing.expectEqual(before.permissions, (try tmp.dir.statFile(io, "input.zig", .{})).permissions);
+}
+
+test "--fix leaves a file as it was where its write fails" {
+    const shakedown = @import("shakedown");
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = unfixed });
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    const fault = try shakedown.FaultIo.init(a, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .file_write_streaming, .n = 1 } }, .fault = .{ .fail = error.NoSpaceLeft } }} });
+    defer fault.deinit();
+    try std.testing.expectError(error.NoSpaceLeft, cli.execute(a, fault.io(), &.{ "glint", "--only", "Z034", "--fix", input }, &quiet.writer, &quiet.writer, .{}));
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "input.zig", a, .limited(1024));
+    defer a.free(bytes);
+    try std.testing.expectEqualStrings(unfixed, bytes);
+    // Nothing of the write is left beside it.
+    var dir = try tmp.dir.openDir(std.testing.io, ".", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var each = dir.iterate();
+    while (try each.next(std.testing.io)) |entry| try std.testing.expectEqualStrings("input.zig", entry.name);
+}
+
+test "--fix leaves a file that changed since the run read it, says so and ends as an input failure" {
+    const newer = "pub fn f(a: u8) u8 {\n    return a;\n}\n";
+    // The report is written after the files are read and before one is fixed: an editor saves then.
+    const Saving = struct {
+        writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+        dir: std.Io.Dir,
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @alignCast(@fieldParentPtr("writer", w));
+            self.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = newer }) catch return error.WriteFailed;
+            return std.Io.Writer.countSplat(data, splat);
+        }
+    };
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = unfixed });
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    const result = try resultPath(a, &tmp, "result.json");
+    defer a.free(result);
+    var saving: Saving = .{ .dir = tmp.dir };
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    try std.testing.expectEqual(@as(u8, 2), try cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "changed", "--only", "Z034", "--fix", input }, &saving.writer, &problems.writer, .{}));
+    try expectOutcome(&tmp, "input_failure");
+    const bytes = try tmp.dir.readFileAlloc(std.testing.io, "input.zig", a, .limited(1024));
+    defer a.free(bytes);
+    try std.testing.expectEqualStrings(newer, bytes);
+    try std.testing.expect(std.mem.find(u8, problems.written(), "changed since this run read it") != null);
+    try std.testing.expect(std.mem.find(u8, problems.written(), "fixed 0 sites in 0 files") != null);
+}

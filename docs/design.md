@@ -282,6 +282,8 @@ from tests is production code.
 
 **Fixes.** `--fix` applies only a fix that follows from the site alone: Z034's parentheses, a package
 replacement's `.drop_in` call, and a suppression's rule that met no site dropped. No fix proves anything.
+A fixed file is replaced whole, by a rename, and only while it holds the bytes the run read: one changed
+under the run is left as it is, and the run ends as an input failure (exit 2).
 
 **Speed.** No numeric target: `bench/` is compiled by CI and run by hand, and no timing is gated.
 

@@ -45,6 +45,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z035 and Z036 say nothing of an operand or a condition read through a pointer to volatile memory: `regs.status = regs.status` acknowledges a register's flags, and a register read twice may give two values. One read through a pointer whose type is not known (a field's, in a run without compiled roots) is counted not reached. A member of a type or of `@import("builtin")` is no memory, and is read as before.
 - Reading what a type function returns costs what its source is long: each function, constant and holder a question reaches is read once, however many branches lead there. A function that calls itself in a branch (`.optional => |o| Node(o.child)`), or through another, gives each container once, and a member of its result is found where one container is all it gives.
 - With compiled roots, a type function's instance made with an error union (`Cell(anyerror!u32)`, `Queue(*const fn () anyerror!void)`) is typed as the instance it is, its members and methods with it: an error union is one by its own name, never by an argument's.
+- `--fix` replaces a file whole or not at all: a write that fails (a full disk) leaves it as it was, its permissions kept. A file that changed since the run read it is left as it is, named, and the run ends as an input failure (exit 2).
 
 ## [0.10.0] - 2026-12-21
 
