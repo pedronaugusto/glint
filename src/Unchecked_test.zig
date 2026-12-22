@@ -656,6 +656,7 @@ test "P009 leaves a store a later statement replaces on every way out, and one i
     try expect(.P009, head ++ "pub fn main() void { var x: u32 = 1; x += 1; g = &x; _ = done(); }", 0);
     try expect(.P009, head ++ "pub fn f() !void { var x: u32 = 1; x += 1; g = &x; try work(); g = null; }", 1);
     try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; g = &x; if (done()) return; g = null; }", 1);
+    try expect(.P009, head ++ "fn next() !?*u32 { return null; } pub fn f() !void { var x: u32 = 1; x += 1; g = &x; g = try next(); }", 1);
     try expect(.P009, head ++ "pub fn f() void { var x: u32 = 1; x += 1; g = &x; if (done()) g = null; }", 1);
     try expect(.P009, head ++ "pub fn f() void { while (done()) { var x: u32 = 1; x += 1; g = &x; if (done()) break; g = null; } }", 1);
 }

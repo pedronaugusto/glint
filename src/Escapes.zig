@@ -485,7 +485,7 @@ const Walk = struct {
         for (tree.nodes.items(.tag), 0..) |tag, i| {
             const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
             const at = tree.nodeMainToken(node);
-            if (at <= tree.nodeMainToken(from) or at >= tree.nodeMainToken(to)) continue;
+            if (at <= tree.nodeMainToken(from) or at > tree.lastToken(to)) continue;
             const out = switch (tag) {
                 .@"return" => true,
                 .@"try" => !caught,
