@@ -31,6 +31,9 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `--fix` of an alias a `.drop_in` answers (`const assert = std.debug.assert;`) writes the calls made through the container that declares it too (`check.assert(ok)`, `Self.assert(ok)`), each with its message; where a member or a `@field` that may be the alias is no call it can write, it leaves the alias.
 - A ban on a type held by value (`.held = .field`) counts a field whose type is another in each build, where a part's members do not read and no other part holds the type: it passed the field without a word.
 - A rule id declared twice in the program, by two packages or by two copies of one (a dependency pins another commit of aegis), is refused with the id and both files named: the command line said only `InvalidSelection`.
+### Fixed
+
+- A `**/` in a seam's or a test input's glob stands for whole parts of the path, none among them, so what follows it is matched from the start of a part: `src/**/c.zig` names `src/c.zig` and `src/net/c.zig`, never `src/sync.zig`. A `**` that is not a part of its own (`src/a**`) is any run of characters.
 
 ## [0.10.0] - 2026-12-21
 

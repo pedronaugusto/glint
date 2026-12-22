@@ -344,27 +344,58 @@ fn covers(file: ?[]const u8, module: ?[]const u8, name: []const u8) bool {
     return name.len > dir.len and std.mem.startsWith(u8, name, dir) and name[dir.len] == '/';
 }
 
-/// A path glob: `**` matches any run of characters, `*` any within one path part, `?` one
-/// character other than `/`; anything else itself.
+/// A path glob: a `**/` that opens a part matches any run of whole parts, none among them, any
+/// other `**` any run of characters, `*` any within one path part, `?` one character other than
+/// `/`; anything else itself.
 pub fn glob(pattern: []const u8, name: []const u8) bool {
-    if (pattern.len == 0) return name.len == 0;
-    if (std.mem.startsWith(u8, pattern, "**")) {
-        var rest = pattern[2..];
-        if (std.mem.startsWith(u8, rest, "/")) rest = rest[1..];
-        for (0..name.len + 1) |i| if (glob(rest, name[i..])) return true;
+    return globFrom(pattern, 0, name);
+}
+
+/// Whether `pattern` from `at` on matches `name`, what the pattern before `at` left of it.
+fn globFrom(pattern: []const u8, at: usize, name: []const u8) bool {
+    const rest = pattern[at..];
+    if (rest.len == 0) return name.len == 0;
+    if (std.mem.startsWith(u8, rest, "**")) {
+        // Where the pattern's part opens, so does the name's.
+        const parts = std.mem.startsWith(u8, rest, "**/") and (at == 0 or pattern[at - 1] == '/');
+        const next = if (parts) at + 3 else at + 2;
+        for (0..name.len + 1) |i| {
+            if (parts and i != 0 and name[i - 1] != '/') continue;
+            if (globFrom(pattern, next, name[i..])) return true;
+        }
         return false;
     }
-    switch (pattern[0]) {
+    switch (rest[0]) {
         '*' => {
             for (0..name.len + 1) |i| {
-                if (glob(pattern[1..], name[i..])) return true;
+                if (globFrom(pattern, at + 1, name[i..])) return true;
                 if (i < name.len and name[i] == '/') return false;
             }
             return false;
         },
-        '?' => return name.len != 0 and name[0] != '/' and glob(pattern[1..], name[1..]),
-        else => return name.len != 0 and name[0] == pattern[0] and glob(pattern[1..], name[1..]),
+        '?' => return name.len != 0 and name[0] != '/' and globFrom(pattern, at + 1, name[1..]),
+        else => return name.len != 0 and name[0] == rest[0] and globFrom(pattern, at + 1, name[1..]),
     }
+}
+
+test "a glob's `**/` stands for whole parts, so the name after it is a whole part's" {
+    for ([_][]const u8{ "src/c.zig", "src/a/c.zig", "src/a/b/c.zig" }) |name| try std.testing.expect(glob("src/**/c.zig", name));
+    for ([_][]const u8{ "src/sync.zig", "src/arc.zig", "src/net/async.zig", "src/c.zig/d.zig", "c.zig" }) |name| try std.testing.expect(!glob("src/**/c.zig", name));
+    // From the start, twice, and before another wildcard.
+    try std.testing.expect(glob("**/c.zig", "c.zig") and glob("**/c.zig", "src/c.zig") and !glob("**/c.zig", "sync.zig"));
+    try std.testing.expect(glob("**/net/**/c.zig", "src/net/tls/c.zig") and !glob("**/net/**/c.zig", "src/subnet/c.zig"));
+    try std.testing.expect(glob("src/**/*_test.zig", "src/a_test.zig") and glob("src/**/?.zig", "src/a/b.zig") and !glob("src/**/?.zig", "src/ab.zig"));
+    // A `**` that is not a whole part is any run of characters, and the slash after it itself.
+    try std.testing.expect(glob("src/**", "src/a/b.zig") and glob("src/a**/c.zig", "src/ab/d/c.zig") and !glob("src/a**/c.zig", "src/ac.zig"));
+    // A seam and a test input are matched by it.
+    const config: Config = .{
+        .seams = &.{.{ .file = "src/**/c.zig", .rules = &.{"P007"}, .reason = "the C bindings" }},
+        .test_inputs = &.{.{ .path = "src/**/test.zig" }},
+    };
+    try std.testing.expectEqual(@as(?usize, 0), config.seamOf("src/net/c.zig", "P007"));
+    try std.testing.expectEqual(@as(?usize, null), config.seamOf("src/sync.zig", "P007"));
+    try std.testing.expectEqual(@as(?usize, 0), config.testInput("src/net/test.zig"));
+    try std.testing.expectEqual(@as(?usize, null), config.testInput("src/latest.zig"));
 }
 
 test "a seam holds a file, a glob of files or a directory for the rules it names, and a test input entry a path glob or a directory" {
