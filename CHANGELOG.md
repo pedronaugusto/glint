@@ -7,7 +7,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
-- `packageClash`: the rule id a project's packages declare twice and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
+- `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
 
 ### Fixed
 
@@ -30,7 +30,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z037 and Z051 leave what the compiler computes, where it refuses the overflow itself: a product of `comptime` parameters, `comptime` variables or a container's constants (`pub const cells: u64 = rows * cols;` in a type function), and a counter in an `inline while`, under `comptime` or in a type function.
 - `--fix` of an alias a `.drop_in` answers (`const assert = std.debug.assert;`) writes the calls made through the container that declares it too (`check.assert(ok)`, `Self.assert(ok)`), each with its message; where a member or a `@field` that may be the alias is no call it can write, it leaves the alias.
 - A ban on a type held by value (`.held = .field`) counts a field whose type is another in each build, where a part's members do not read and no other part holds the type: it passed the field without a word.
-- A rule id declared twice in the program, by two packages or by two copies of one (a dependency pins another commit of aegis), is refused with the id and both files named: the command line said only `InvalidSelection`.
+- A program that holds two revisions of one package (its own aegis, and the one a dependency pins) is linted, not refused as `InvalidSelection`: an id both declare is one rule, with the name, kind, purpose and default of the revision nearest the linted files, counted in modules imported by name. A file is held to what the revisions it reaches declare, a site both name is one finding, and either's answer answers it. `RuleDefinition.Declared.also` lists the other revisions.
+- A rule id two packages of the program declare is refused with the id and both files named: the command line said only `InvalidSelection`.
 - A `**/` in a seam's or a test input's glob stands for whole parts of the path, none among them, so what follows it is matched from the start of a part: `src/**/c.zig` names `src/c.zig` and `src/net/c.zig`, never `src/sync.zig`. A `**` that is not a part of its own (`src/a**`) is any run of characters.
 - `--fix` keeps every suppression of a file the rules did not read (one Zig's parser or lowering rejects, or whose lowering ran out of budget): only a rule that ran shows that a suppression of it suppresses nothing. A seam over such a file is not reported stale either.
 - P007 reports a `@ptrCast` written around another pointer cast (`@ptrCast(@constCast(p))`, `@ptrCast(@alignCast(@volatileCast(p)))`) by its syntax, in a plain run as in a compiled one: the owner recovery it does not read is a cast of the `*anyopaque` itself, with at most an `@alignCast` between.

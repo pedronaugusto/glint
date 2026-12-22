@@ -520,8 +520,14 @@ pub const Definition = struct {
         /// Whether a run selects it unasked.
         default: bool,
         /// The module root that declares it, by its position among the project's files: the
-        /// rule applies to the files whose module graph reaches it (RuleReach).
+        /// rule applies to the files whose module graph reaches it (RuleReach), or one of `also`.
         root: u32,
+        /// Where the package's other revisions in the program declare it, the nearest to the
+        /// linted files first (`PackageRules.table`).
+        also: []const Revision = &.{},
+
+        /// One revision's declaration of the rule: its module root, and what the rule reads there.
+        pub const Revision = struct { root: u32, reads: Reads };
     };
 };
 /// Metadata is shared by suppression, reporting and project rule registration.

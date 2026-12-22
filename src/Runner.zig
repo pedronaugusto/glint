@@ -166,14 +166,17 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         if (file.status == .parsed) for (definitions) |definition| {
             const declared_by = definition.declared orelse continue;
             if (!runner.config.has(definition.id)) continue;
-            // A package's rules bind the files whose module graph has the package.
-            if (!try reach.reaches(runner.file, @fromBackingInt(declared_by.root))) continue;
-            switch (declared_by.reads) {
-                .replaces => try Replaced.check(&context, definition),
-                .governed => try GovernedState.check(&context, definition),
-                .exits => try GovernedState.exits(&context, definition),
+            // A package's rules bind the files whose module graph has the package, each revision
+            // of it read as that revision declares the rule.
+            for (std.meta.tags(rules.Reads)) |reads| {
+                const here = (try reach.within(scratch.allocator(), runner.file, definition, declared_by, reads)) orelse continue;
+                switch (reads) {
+                    .replaces => try Replaced.check(&context, here),
+                    .governed => try GovernedState.check(&context, here),
+                    .exits => try GovernedState.exits(&context, here),
+                }
+                _ = scratch.reset(.free_all);
             }
-            _ = scratch.reset(.free_all);
         };
         if (file.status == .parsed) for (options.project_rules) |rule| {
             if (!runner.config.has(rule.definition.id)) continue;
@@ -262,8 +265,8 @@ pub fn packageRules(a: std.mem.Allocator, project: *const Project) RunError![]co
     return declaredRules(&typed);
 }
 
-/// The rule id the project's packages declare twice (`PackageRules.clash`), for a caller to name
-/// where `packageRules` or a run refuses the project; null where they declare each once.
+/// The rule id two of the project's packages declare (`PackageRules.clash`), for a caller to name
+/// where `packageRules` or a run refuses the project; null where no two do.
 pub fn packageClash(a: std.mem.Allocator, project: *const Project) RunError!?PackageRules.Clash {
     var typed: Typed = .{ .project = project, .gpa = a };
     defer typed.deinit();
@@ -289,7 +292,7 @@ fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
     };
 }
 
-/// One rule id declared twice (`packageClash`), or more rules than ids, is no selection a run can
+/// One rule id two packages declare (`packageClash`), or more rules than ids, is no selection a run can
 /// make.
 fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
     return PackageRules.table(typed.gpa, typed.project, try typed.memo(PackageRules.Memo)) catch |err| switch (err) {

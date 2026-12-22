@@ -1167,6 +1167,67 @@ test "a governed value given to a std reader A001 names is counted not reached i
     try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
+test "two revisions of one package in a program: a file is held to the entries of those it reaches, each site found once, and either's answer answers it" {
+    // `old` is what a dependency pins, `new` what the program imports. Both replace std's assert
+    // and its Raw; `new` alone replaces std's extra.
+    const P = glint.Project;
+    const calls = "pub fn f(x: u8) void { std.debug.assert(x != 0); std.debug.extra(); }\n";
+    const pack = struct {
+        fn source(comptime purpose: []const u8, comptime more: []const u8) []const u8 {
+            return "const std = @import(\"std\");\npub fn check(ok: bool) void { if (!ok) @panic(\"check\"); }\npub fn Own(comptime T: type) type { return struct { held: T }; }\n" ++
+                "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = \"checks\", .kind = .ban, .reads = .replaces, .default = true, .purpose = \"" ++ purpose ++ "\" }}, .replaces = .{\n" ++
+                "    .{ .rule = .X002, .decl = std.debug.assert, .with = .{check}, .why = \"" ++ purpose ++ "\" },\n    .{ .rule = .X002, .decl = std.debug.Raw, .with = .{Own}, .why = \"" ++ purpose ++ "\" },\n" ++ more ++ "} };\n";
+        }
+    }.source;
+    const inputs = [_]P.Input{
+        .{ .name = "app.zig", .bytes = "const std = @import(\"std\");\nconst pkg = @import(\"pkg\");\n" ++ calls },
+        .{ .name = "through.zig", .bytes = "const std = @import(\"std\");\nconst dep = @import(\"dep\");\n" ++ calls },
+        .{ .name = "both.zig", .bytes = "const std = @import(\"std\");\nconst pkg = @import(\"pkg\");\nconst dep = @import(\"dep\");\n" ++ calls ++ "pub fn g(a: *dep.pkg.Own(std.debug.Raw), b: *pkg.Own(std.debug.Raw)) void { _ = a; _ = b; }\npub fn h(c: *std.debug.Raw) void { _ = c; }\n" },
+        .{ .name = "neither.zig", .bytes = "const std = @import(\"std\");\n" ++ calls },
+        .{ .name = "dep.zig", .bytes = "pub const pkg = @import(\"pkg\");\n", .selected = false, .package = "dep", .fingerprint = 3 },
+        .{ .name = "old.zig", .bytes = pack("old", ""), .selected = false, .package = "pkg", .fingerprint = 9 },
+        .{ .name = "new.zig", .bytes = pack("new", "    .{ .rule = .X002, .decl = std.debug.extra, .with = .{check}, .why = \"new\" },\n"), .selected = false, .package = "pkg", .fingerprint = 9 },
+        .{ .name = "std.zig", .bytes = "pub const debug = @import(\"debug.zig\");", .selected = false },
+        .{ .name = "debug.zig", .bytes = "pub fn assert(ok: bool) void { if (!ok) unreachable; }\npub fn extra() void {}\npub const Raw = struct { n: u8 };", .selected = false },
+    };
+    const imports = [_]P.Import{
+        .{ .from = 0, .spelling = "std", .target = 7 },
+        .{ .from = 1, .spelling = "std", .target = 7 },
+        .{ .from = 2, .spelling = "std", .target = 7 },
+        .{ .from = 3, .spelling = "std", .target = 7 },
+        .{ .from = 5, .spelling = "std", .target = 7 },
+        .{ .from = 6, .spelling = "std", .target = 7 },
+        .{ .from = 7, .spelling = "debug.zig", .target = 8 },
+        .{ .from = 0, .spelling = "pkg", .target = 6 },
+        .{ .from = 1, .spelling = "dep", .target = 4 },
+        .{ .from = 2, .spelling = "pkg", .target = 6 },
+        .{ .from = 2, .spelling = "dep", .target = 4 },
+        .{ .from = 4, .spelling = "pkg", .target = 5 },
+    };
+    var project = try P.init(std.testing.allocator, &inputs, &imports, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.package_defaults = true;
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expect(report.complete);
+    const said = struct {
+        fn count(all: []const glint.Report.Diagnostic, file: usize, why: []const u8) usize {
+            var n: usize = 0;
+            for (all) |diagnostic| n += @intFromBool(@backingInt(diagnostic.span.file) == file and std.mem.find(u8, diagnostic.message, why) != null);
+            return n;
+        }
+    }.count;
+    // app.zig: the newer's assert and extra. through.zig: the older's assert alone. both.zig: assert,
+    // extra and the bare Raw, each once and as the nearer says.
+    try std.testing.expectEqual([4][2]usize{ .{ 0, 2 }, .{ 1, 0 }, .{ 0, 3 }, .{ 0, 0 } }, [4][2]usize{
+        .{ said(report.diagnostics, 0, ": old;"), said(report.diagnostics, 0, ": new;") },
+        .{ said(report.diagnostics, 1, ": old;"), said(report.diagnostics, 1, ": new;") },
+        .{ said(report.diagnostics, 2, ": old;"), said(report.diagnostics, 2, ": new;") },
+        .{ said(report.diagnostics, 3, ": old;"), said(report.diagnostics, 3, ": new;") },
+    });
+}
+
 test "a package's declared rule binds the files whose module graph reaches the package, and no other" {
     // `pkg` declares that std.debug.assert is replaced. The library's root imports it, so the
     // root and the helper its root compiles are bound; a tool that imports only std is not, nor

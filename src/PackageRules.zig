@@ -222,32 +222,44 @@ pub const first_package_id: u16 = 2000;
 /// The rules the run's packages declare (`.rules`), as the run's rule table holds them: each
 /// root-level `lint_rules` in the project read once (`of`, its includes merged), a rule its
 /// includes reach from two roots counted once, ordered by id and given ids from
-/// `first_package_id`. One id declared twice, by two packages or by two copies of one, is
-/// `DuplicateRule` (`clash` says which): a run reads one rule under a name; more rules than ids
-/// are left is `TooManyRules`.
+/// `first_package_id`.
+///
+/// A program may hold several revisions of one package (its own, and the one a dependency pins),
+/// and an id each declares is one rule: its name, kind, purpose and default are the revision's
+/// nearest to the linted files, by the modules imported by name on the way (`modulesCrossed`), and
+/// of two as near the first in the project's order. No input says which revision is the newer. The
+/// others are `Declared.also`, and a file is held to the entries of the revisions it reaches
+/// (`rank`).
+///
+/// One id two packages declare is `DuplicateRule` (`clash` says which): a run reads one rule under
+/// a name; more rules than ids are left is `TooManyRules`.
 pub fn table(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) (binding.Error || error{ DuplicateRule, TooManyRules })![]const Inventory.Definition {
     const found = switch (try declaredOnce(gpa, project, memo)) {
         .rules => |found| found,
         .clash => return error.DuplicateRule,
     };
-    std.mem.sort(Declared, found, {}, idLess);
     if (found.len > std.math.maxInt(u16) - first_package_id) return error.TooManyRules;
     const definitions = try gpa.alloc(Inventory.Definition, found.len);
-    for (found, definitions, 0..) |declared, *definition, i| definition.* = .{
-        .id = @fromBackingInt(first_package_id + @as(u16, @intCast(i))),
-        .name = declared.id,
-        .group = .family_policy,
-        .purpose = declared.purpose,
-        .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default, .root = @backingInt(declared.file) },
-    };
+    for (found, definitions, 0..) |rule, *definition, i| {
+        const declared = rule.items[0];
+        const also = try gpa.alloc(Inventory.Definition.Declared.Revision, rule.items.len - 1);
+        for (rule.items[1..], also) |other, *revision| revision.* = .{ .root = @backingInt(other.file), .reads = other.reads };
+        definition.* = .{
+            .id = @fromBackingInt(first_package_id + @as(u16, @intCast(i))),
+            .name = declared.id,
+            .group = .family_policy,
+            .purpose = declared.purpose,
+            .declared = .{ .package = project.at(declared.file).input.package, .kind = declared.kind, .reads = declared.reads, .default = declared.default, .root = @backingInt(declared.file), .also = also },
+        };
+    }
     return definitions;
 }
 
-/// One rule id declared twice in a project, and the files that declare it.
+/// One rule id two packages of a project declare, and the files that declare it.
 pub const Clash = struct { id: []const u8, files: [2]Project.FileId };
 
-/// The first rule id the project declares twice, which `table` refuses; null where it declares
-/// each once.
+/// The first rule id two of the project's packages declare, which `table` refuses; null where no
+/// two do.
 pub fn clash(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) binding.Error!?Clash {
     return switch (try declaredOnce(gpa, project, memo)) {
         .rules => null,
@@ -255,26 +267,94 @@ pub fn clash(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) bindi
     };
 }
 
-/// Every rule the project's roots declare, one two roots reach counted once; or the first id
-/// two declarations give.
-fn declaredOnce(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) binding.Error!union(enum) { rules: []Declared, clash: Clash } {
-    var found: std.ArrayList(Declared) = .empty;
+/// Every rule the project's roots declare, ordered by id, each with its declarations: one, or
+/// each revision's of its package, the nearest first. Or the first id two packages declare.
+fn declaredOnce(gpa: std.mem.Allocator, project: *const Project, memo: *Memo) binding.Error!union(enum) { rules: []std.ArrayList(Declared), clash: Clash } {
+    var found: std.ArrayList(std.ArrayList(Declared)) = .empty;
+    var several = false;
     for (project.sources) |*source| {
         if (source.input.kind == .zon) continue;
         if (binding.member(project, binding.rootOf(project, source.id), "lint_rules") == null) continue;
         for ((try of(gpa, project, memo, source.id)).rule_table) |declared| {
-            const same = for (found.items) |known| {
-                if (known.file == declared.file and known.node == declared.node) break true;
+            const known = for (found.items) |*rule| {
+                if (std.mem.eql(u8, rule.items[0].id, declared.id)) break rule;
+            } else {
+                var rule: std.ArrayList(Declared) = .empty;
+                try rule.append(gpa, declared);
+                try found.append(gpa, rule);
+                continue;
+            };
+            const same = for (known.items) |one| {
+                if (one.file == declared.file and one.node == declared.node) break true;
             } else false;
             if (same) continue;
-            for (found.items) |known| if (std.mem.eql(u8, known.id, declared.id)) return .{ .clash = .{ .id = known.id, .files = .{ known.file, declared.file } } };
-            try found.append(gpa, declared);
+            const first = known.items[0].file;
+            // Files of no stated package are not known to be one package's.
+            const package: Identity = .of(project, first);
+            if (package.name.len == 0 or !package.eql(.of(project, declared.file))) return .{ .clash = .{ .id = known.items[0].id, .files = .{ first, declared.file } } };
+            try known.append(gpa, declared);
+            several = true;
         }
     }
+    if (several) {
+        const crossed = try modulesCrossed(gpa, project);
+        for (found.items) |rule| std.mem.sort(Declared, rule.items, crossed, nearer);
+    }
+    std.mem.sort(std.ArrayList(Declared), found.items, {}, idLess);
     return .{ .rules = found.items };
 }
-fn idLess(_: void, a: Declared, b: Declared) bool {
-    return std.mem.lessThan(u8, a.id, b.id);
+fn idLess(_: void, a: std.ArrayList(Declared), b: std.ArrayList(Declared)) bool {
+    return std.mem.lessThan(u8, a.items[0].id, b.items[0].id);
+}
+fn nearer(crossed: []const u32, a: Declared, b: Declared) bool {
+    return crossed[@backingInt(a.file)] < crossed[@backingInt(b.file)];
+}
+
+/// How many modules an import names on the way from a linted file to each file: none for a linted
+/// file and what it reaches by paths, one for a module those name, and the greatest `u32` where no
+/// linted file reaches it.
+fn modulesCrossed(gpa: std.mem.Allocator, project: *const Project) error{OutOfMemory}![]const u32 {
+    const crossed = try gpa.alloc(u32, project.count());
+    @memset(crossed, std.math.maxInt(u32));
+    var near: std.ArrayList(Project.FileId) = .empty;
+    var far: std.ArrayList(Project.FileId) = .empty;
+    for (project.sources) |*source| if (source.input.selected) {
+        crossed[@backingInt(source.id)] = 0;
+        try near.append(gpa, source.id);
+    };
+    for (0..project.count() + 1) |distance| {
+        if (near.items.len == 0) break;
+        while (near.pop()) |at| for (project.importsOf(at)) |edge| {
+            const named = !std.mem.endsWith(u8, edge.spelling, ".zig") and !std.mem.endsWith(u8, edge.spelling, ".zon");
+            const to: u32 = @intCast(distance + @intFromBool(named));
+            const target = &crossed[@backingInt(edge.target)];
+            if (target.* <= to) continue;
+            target.* = to;
+            try (if (named) &far else &near).append(gpa, edge.target);
+        };
+        std.mem.swap(std.ArrayList(Project.FileId), &near, &far);
+    }
+    return crossed;
+}
+
+/// Where an entry of a package's `lint_rules`, read from the roots `from`, stands under
+/// `definition`: 0 with the revision at its `root`, 1 and on with those of its `also`, in order,
+/// and null where only a revision `definition` does not name declares both. An entry no root
+/// declares the rule beside is no revision's, and stands with the first.
+pub fn rank(gpa: std.mem.Allocator, project: *const Project, memo: *Memo, from: []const Project.FileId, definition: Inventory.Definition) binding.Error!?usize {
+    const named = definition.declared orelse return null;
+    var beside = false;
+    var least: ?usize = null;
+    for (from) |root| for ((try of(gpa, project, memo, root)).rule_table) |rule| {
+        if (!std.mem.eql(u8, rule.id, definition.name)) continue;
+        beside = true;
+        const file = @backingInt(rule.file);
+        const at = if (file == named.root) 0 else for (named.also, 1..) |revision, i| {
+            if (file == revision.root) break i;
+        } else continue;
+        least = @min(least orelse at, at);
+    };
+    return if (beside) least else 0;
 }
 
 /// The module roots the program imports by a module's name (not a file's path), each once.
@@ -1237,4 +1317,41 @@ test "the run's rule table: every package's declared rules once, ordered by id, 
     try std.testing.expectEqualStrings("ID", both.id);
     try std.testing.expectEqual(@as([2]Project.FileId, .{ twice.project.sources[0].id, twice.project.sources[1].id }), both.files);
     try std.testing.expectEqual(null, try clash(f.arena.allocator(), &f.project, &f.memo));
+}
+
+test "the run's rule table: an id two revisions of one package declare is one rule, as the revision nearest the linted files declares it; two files of no stated package are no revisions" {
+    const old = "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = \"n\", .kind = .hygiene, .reads = .exits, .default = false, .purpose = \"old\" }} };\n";
+    const new = "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = \"n\", .kind = .ban, .reads = .replaces, .default = true, .purpose = \"new\" }} };\n";
+    const imports: []const Project.Import = &.{
+        .{ .from = 0, .spelling = "dep", .target = 1 },
+        .{ .from = 0, .spelling = "part.zig", .target = 4 },
+        .{ .from = 1, .spelling = "pkg", .target = 2 },
+        .{ .from = 4, .spelling = "pkg", .target = 3 },
+    };
+    const app: Project.Input = .{ .name = "app.zig", .bytes = "pub const dep = @import(\"dep\");\npub const part = @import(\"part.zig\");\n" };
+    const dep: Project.Input = .{ .name = "dep/root.zig", .package = "dep", .fingerprint = 3, .selected = false, .bytes = "pub const pkg = @import(\"pkg\");\n" };
+    const part: Project.Input = .{ .name = "part.zig", .selected = false, .bytes = "pub const pkg = @import(\"pkg\");\n" };
+    var f: Fixture = undefined;
+    try f.init(&.{
+        app,
+        dep,
+        .{ .name = "old/root.zig", .package = "pkg", .fingerprint = 7, .selected = false, .bytes = old },
+        .{ .name = "new/root.zig", .package = "pkg", .fingerprint = 7, .selected = false, .bytes = new },
+        part,
+    }, imports);
+    defer f.deinit();
+    const found = try table(f.arena.allocator(), &f.project, &f.memo);
+    try std.testing.expectEqual(@as(usize, 1), found.len);
+    try std.testing.expectEqualStrings("new", found[0].purpose);
+    const declared = found[0].declared.?;
+    try std.testing.expectEqual(Inventory.Kind.ban, declared.kind);
+    try std.testing.expect(declared.default);
+    try std.testing.expectEqual(@as(u32, 3), declared.root);
+    try std.testing.expectEqualDeep(@as([]const Inventory.Definition.Declared.Revision, &.{.{ .root = 2, .reads = .exits }}), declared.also);
+    try std.testing.expectEqual(null, try clash(f.arena.allocator(), &f.project, &f.memo));
+
+    var unnamed: Fixture = undefined;
+    try unnamed.init(&.{ app, dep, .{ .name = "old/root.zig", .selected = false, .bytes = old }, .{ .name = "new/root.zig", .selected = false, .bytes = new }, part }, imports);
+    defer unnamed.deinit();
+    try std.testing.expectError(error.DuplicateRule, table(unnamed.arena.allocator(), &unnamed.project, &unnamed.memo));
 }

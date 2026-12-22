@@ -22,38 +22,107 @@ const Rule = @import("Rule.zig");
 const Spelling = @import("Spelling.zig");
 
 /// One entry as the run reads it, with the package that declares it.
-pub const Entry = struct { replacement: PackageRules.Replacement, package: PackageRules.Identity };
+pub const Entry = struct {
+    replacement: PackageRules.Replacement,
+    package: PackageRules.Identity,
+    /// The roots whose `lint_rules` hold it.
+    from: std.ArrayList(Project.FileId),
+    /// What answers its target: its own `.with`, and that of another revision's entry which
+    /// names the same target.
+    answers: []const PackageRules.Reference,
+    /// Which of the rule's revisions declares it (`PackageRules.rank`).
+    revision: usize = 0,
+
+    fn less(_: void, a: Entry, b: Entry) bool {
+        return a.revision < b.revision;
+    }
+};
 
 /// Every `.replaces` entry of the run's packages, each once, for the run.
 const Entries = struct { built: bool = false, all: std.ArrayList(Entry) = .empty };
 
-/// The entries naming `rule`, by its id.
-pub fn entries(c: *Context, rule: []const u8) Context.Error![]const Entry {
+fn gathered(c: *Context) Context.Error![]const Entry {
+    const found = try c.memo(Entries);
+    if (found.built) return found.all.items;
     const rule_memory = c.keep();
     defer c.allocator = rule_memory;
-    const found = try c.memo(Entries);
-    if (!found.built) {
-        found.built = true;
-        for (c.project.sources) |*source| {
-            if (source.input.kind == .zon) continue;
-            if (c.member(c.rootOf(source.id), "lint_rules") == null) continue;
-            const rules = try c.packageRules(source.id);
-            for (rules.replacements) |replacement| {
-                const same = for (found.all.items) |known| {
-                    if (known.replacement.file == replacement.file and known.replacement.node == replacement.node) break true;
-                } else false;
-                if (!same) try found.all.append(c.runAllocator(), .{ .replacement = replacement, .package = rules.package });
-            }
+    found.built = true;
+    for (c.project.sources) |*source| {
+        if (source.input.kind == .zon) continue;
+        if (c.member(c.rootOf(source.id), "lint_rules") == null) continue;
+        const rules = try c.packageRules(source.id);
+        for (rules.replacements) |replacement| {
+            const known = for (found.all.items) |*known| {
+                if (known.replacement.file == replacement.file and known.replacement.node == replacement.node) break known;
+            } else known: {
+                try found.all.append(c.runAllocator(), .{ .replacement = replacement, .package = rules.package, .from = .empty, .answers = replacement.with });
+                break :known &found.all.items[found.all.items.len - 1];
+            };
+            try known.from.append(c.runAllocator(), source.id);
         }
     }
+    return found.all.items;
+}
+
+/// The entries naming `definition`'s rule, by its id, of the revisions `definition` names. A
+/// target two revisions name is the first one's alone, and either's answer answers it.
+pub fn entries(c: *Context, definition: Rule.Definition) Context.Error![]const Entry {
     var named: std.ArrayList(Entry) = .empty;
-    for (found.all.items) |entry| if (std.mem.eql(u8, entry.replacement.rule, rule)) try named.append(c.allocator, entry);
-    return named.items;
+    for (try gathered(c)) |entry| {
+        if (!std.mem.eql(u8, entry.replacement.rule, definition.name)) continue;
+        var here = entry;
+        here.revision = (try c.packageRank(entry.from.items, definition)) orelse continue;
+        try named.append(c.allocator, here);
+    }
+    const declared = definition.declared orelse return named.items;
+    if (declared.also.len == 0) return named.items;
+    std.mem.sort(Entry, named.items, {}, Entry.less);
+    var kept: std.ArrayList(Entry) = .empty;
+    for (named.items) |entry| {
+        var here = entry;
+        var shared = false;
+        for (kept.items) |*earlier| {
+            if (earlier.revision == here.revision or earlier.replacement.held != here.replacement.held) continue;
+            const left = (try without(c.allocator, here.replacement.target, earlier.replacement)) orelse continue;
+            const answers = try std.mem.concat(c.allocator, PackageRules.Reference, &.{ earlier.answers, here.answers });
+            earlier.answers = answers;
+            here.answers = answers;
+            here.replacement.target = left;
+            shared = true;
+        }
+        if (shared and here.replacement.target == .decl and here.replacement.declarations().len == 0) continue;
+        try kept.append(c.allocator, here);
+    }
+    return kept.items;
+}
+
+/// `target` less what `earlier` names of it, no declaration where that is all of it; null where
+/// `earlier` names none of it.
+fn without(a: std.mem.Allocator, target: PackageRules.Replacement.Form, earlier: PackageRules.Replacement) error{OutOfMemory}!?PackageRules.Replacement.Form {
+    const none: PackageRules.Replacement.Form = .{ .decl = &.{} };
+    switch (target) {
+        .builtin => |name| return if (earlier.target == .builtin and std.mem.eql(u8, earlier.target.builtin, name)) none else null,
+        .symbol => |name| return if (earlier.target == .symbol and std.mem.eql(u8, earlier.target.symbol, name)) none else null,
+        .field => |field| return for (earlier.declarations()) |decl| {
+            if (std.meta.eql(decl, field)) break none;
+        } else null,
+        .decl, .members => |decls| {
+            var left: std.ArrayList(binding.Decl) = .empty;
+            for (decls) |decl| {
+                const taken = for (earlier.declarations()) |other| {
+                    if (std.meta.eql(decl, other)) break true;
+                } else false;
+                if (!taken) try left.append(a, decl);
+            }
+            return if (left.items.len == decls.len) null else .{ .decl = left.items };
+        },
+        .unresolved => return null,
+    }
 }
 
 pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     const declared = definition.declared orelse return;
-    const all = try entries(c, definition.name);
+    const all = try entries(c, definition);
     if (all.len == 0) return;
     const here = PackageRules.Identity.of(c.project, c.file);
     // The entries that govern this file: the declaring package's own only where a door narrows them.
@@ -226,7 +295,7 @@ fn answerArgument(c: *Context, entry: Entry, node: Ast.Node.Index) Context.Error
 
 /// Whether `decl` is one of `entry`'s answers.
 fn isAnswer(entry: Entry, decl: binding.Decl) bool {
-    for (entry.replacement.with) |answer| for (answer.declarations()) |each| {
+    for (entry.answers) |answer| for (answer.declarations()) |each| {
         if (std.meta.eql(each, decl)) return true;
     };
     return false;
@@ -497,7 +566,7 @@ fn builtDeclaration(tree: *const Ast, model: *const Model, node: Ast.Node.Index)
 /// is held as the ban means it to be.
 fn answerContainers(c: *Context, entry: Entry) Context.Error![]const Typed.Container {
     var out: std.ArrayList(Typed.Container) = .empty;
-    for (entry.replacement.with) |answer| for (answer.declarations()) |decl| {
+    for (entry.answers) |answer| for (answer.declarations()) |decl| {
         var value = try c.declaration(decl);
         if (value == .function) value = (try c.template(decl)) orelse continue;
         switch (value) {
@@ -784,10 +853,8 @@ pub fn debugPrints(c: *Context) Context.Error!void {
 /// Each declaration a package names in place of std's `debug.assert`: every `.with` of an entry,
 /// under any rule, whose target is it. Assertion metrics count calls of them (Metrics.zig).
 pub fn assertions(c: *Context) Context.Error![]const binding.Decl {
-    _ = try entries(c, "");
-    const all = try c.memo(Entries);
     var found: std.ArrayList(binding.Decl) = .empty;
-    for (all.all.items) |entry| {
+    for (try gathered(c)) |entry| {
         const replaced = for (entry.replacement.declarations()) |decl| {
             if (try Governed.isStd(c, decl, "debug.assert") == .yes) break true;
         } else false;

@@ -892,13 +892,10 @@ fn replaceFile(a: std.mem.Allocator, io: std.Io, name: []const u8, source: []con
     return true;
 }
 
-/// Names a rule id declared twice, and the files that declare it.
+/// Names a rule id two packages declare, and the files that declare it.
 fn clashing(problems: *std.Io.Writer, project: *const Project, clash: PackageRules.Clash) std.Io.Writer.Error!void {
     const first, const second = clash.files;
-    const package: PackageRules.Identity = .of(project, first);
-    try problems.print("glint: `{s}` is declared ", .{clash.id});
-    if (package.name.len != 0 and package.eql(.of(project, second))) try problems.print("by two copies of {s}", .{package.name}) else try problems.writeAll("twice");
-    try problems.print(", in {s} and in {s}: a run reads one rule under an id\n", .{ project.at(first).input.name, project.at(second).input.name });
+    try problems.print("glint: `{s}` is declared by two packages, in {s} and in {s}: a run reads one rule under an id\n", .{ clash.id, project.at(first).input.name, project.at(second).input.name });
     try problems.flush();
 }
 

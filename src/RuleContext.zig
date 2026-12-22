@@ -280,6 +280,12 @@ pub fn packageRules(self: *const RuleContext, root: Project.FileId) Error!*const
     const run = self.typed();
     return PackageRules.of(run.gpa, self.project, try run.memo(PackageRules.Memo), root);
 }
+/// Where an entry of `lint_rules` read from the roots `from` stands under `rule`
+/// (`PackageRules.rank`).
+pub fn packageRank(self: *const RuleContext, from: []const Project.FileId, rule: rules.Definition) Error!?usize {
+    const run = self.typed();
+    return PackageRules.rank(run.gpa, self.project, try run.memo(PackageRules.Memo), from, rule);
+}
 /// Whether `decl`'s parameters, past the first `skip` (a method's receiver), can take the
 /// arguments of `call` (written in the checked file), by what Zig allows: as many, none a
 /// literal where a struct is taken (but an enum literal naming a declaration of it, `.default`),

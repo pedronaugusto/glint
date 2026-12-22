@@ -128,8 +128,11 @@ is a struct literal in a module root. glint reads it from its syntax, and resolv
 declaration.
 
 - `.rules`: `.{ .id, .name, .kind = .ban | .hygiene, .reads = .governed | .exits | .replaces, .default, .purpose }`.
-  The package names its own ids. A run refuses one id declared twice, by two packages or by two copies of one,
-  and names the id and both files.
+  The package names its own ids. A run refuses one id two packages declare, and names the id and both files.
+  Two revisions of one package in a program (its name and fingerprint the same) are one package: an id both
+  declare is one rule. A file is held to the entries of the revisions it reaches. The rule's name, kind,
+  purpose and default are those of the revision nearest the linted files, by the modules imported by name on
+  the way: nothing glint is given says which revision is the newer, and the nearest is the one the project chose.
 - `.governed`: `.{ .type = T, .internal = .{ .field, ... }, .exits = .{ .member, ... } }`. `T` is a declaration,
   or `.{ .generic = F, .member = .Name }` for every instance of a type function's member. Every internal field
   is named `<package>_<name>` (aegis's `aegis_state`), so a reference glint cannot resolve still names the field;

@@ -11,6 +11,7 @@
 //! test's), and a file of the build runner's alone, none of the program's.
 const std = @import("std");
 const Project = @import("Project.zig");
+const Rule = @import("Rule.zig");
 
 const RuleReach = @This();
 
@@ -34,6 +35,26 @@ pub fn deinit(self: *RuleReach) void {
 pub fn reaches(self: *RuleReach, file: Project.FileId, root: Project.FileId) error{OutOfMemory}!bool {
     if (self.file != file) try self.walk(file);
     return self.reached.isSet(@backingInt(root));
+}
+
+/// `definition` as it stands in `file`: declared by the revisions of its package that the file
+/// reaches and that read `reads` for it, in their order; null where the file reaches none.
+pub fn within(self: *RuleReach, a: std.mem.Allocator, file: Project.FileId, definition: Rule.Definition, declared: Rule.Definition.Declared, reads: Rule.Reads) error{OutOfMemory}!?Rule.Definition {
+    const first = declared.reads == reads and try self.reaches(file, @fromBackingInt(declared.root));
+    if (declared.also.len == 0) return if (first) definition else null;
+    var reached: std.ArrayList(Rule.Definition.Declared.Revision) = .empty;
+    if (first) try reached.append(a, .{ .root = declared.root, .reads = reads });
+    for (declared.also) |revision| {
+        if (revision.reads == reads and try self.reaches(file, @fromBackingInt(revision.root))) try reached.append(a, revision);
+    }
+    if (reached.items.len == 0) return null;
+    var here = declared;
+    here.root = reached.items[0].root;
+    here.reads = reads;
+    here.also = reached.items[1..];
+    var out = definition;
+    out.declared = here;
+    return out;
 }
 
 fn walk(self: *RuleReach, file: Project.FileId) error{OutOfMemory}!void {

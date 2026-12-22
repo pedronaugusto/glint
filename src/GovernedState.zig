@@ -29,13 +29,18 @@ const Project = @import("Project.zig");
 const Rule = @import("Rule.zig");
 
 /// One `.governed` entry as the run reads it, with the package that declares it.
-pub const Entry = struct { governance: PackageRules.Governance, package: PackageRules.Identity };
+pub const Entry = struct {
+    governance: PackageRules.Governance,
+    package: PackageRules.Identity,
+    /// The roots whose `lint_rules` hold it.
+    from: std.ArrayList(Project.FileId),
+};
 
 /// Every `.governed` entry of the run's packages, each once, for the run.
 const Entries = struct { built: bool = false, all: std.ArrayList(Entry) = .empty };
 
-/// The entries the package named `package` declares.
-pub fn entries(c: *Context, package: []const u8) Context.Error![]const Entry {
+/// The entries `definition`'s package declares, of the revisions `definition` names.
+pub fn entries(c: *Context, definition: Rule.Definition, package: []const u8) Context.Error![]const Entry {
     const rule_memory = c.keep();
     defer c.allocator = rule_memory;
     const found = try c.memo(Entries);
@@ -46,22 +51,28 @@ pub fn entries(c: *Context, package: []const u8) Context.Error![]const Entry {
             if (c.member(c.rootOf(source.id), "lint_rules") == null) continue;
             const rules = try c.packageRules(source.id);
             for (rules.governance) |governance| {
-                const same = for (found.all.items) |known| {
-                    if (known.governance.file == governance.file and known.governance.node == governance.node) break true;
-                } else false;
-                if (!same) try found.all.append(c.runAllocator(), .{ .governance = governance, .package = rules.package });
+                const known = for (found.all.items) |*known| {
+                    if (known.governance.file == governance.file and known.governance.node == governance.node) break known;
+                } else known: {
+                    try found.all.append(c.runAllocator(), .{ .governance = governance, .package = rules.package, .from = .empty });
+                    break :known &found.all.items[found.all.items.len - 1];
+                };
+                try known.from.append(c.runAllocator(), source.id);
             }
         }
     }
     var named: std.ArrayList(Entry) = .empty;
-    for (found.all.items) |entry| if (std.mem.eql(u8, entry.package.name, package)) try named.append(c.allocator, entry);
+    for (found.all.items) |entry| {
+        if (!std.mem.eql(u8, entry.package.name, package)) continue;
+        if (try c.packageRank(entry.from.items, definition) != null) try named.append(c.allocator, entry);
+    }
     return named.items;
 }
 
 /// A rule that reads `.governed`.
 pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     const declared = definition.declared orelse return;
-    const all = try entries(c, declared.package);
+    const all = try entries(c, definition, declared.package);
     if (all.len == 0) return;
     // The declaring package's own files are its types' internals.
     if (all[0].package.eql(PackageRules.Identity.of(c.project, c.file))) return;
@@ -275,7 +286,7 @@ fn leaveUnread(c: *Context, definition: Rule.Definition, ban: bool, reported: *s
 /// line (`Context.undecidedAt`).
 pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
     const declared = definition.declared orelse return;
-    const all = try entries(c, declared.package);
+    const all = try entries(c, definition, declared.package);
     if (all.len == 0) return;
     if (all[0].package.eql(PackageRules.Identity.of(c.project, c.file))) return;
     var any = false;
