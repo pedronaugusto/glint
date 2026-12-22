@@ -35,6 +35,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - A `**/` in a seam's or a test input's glob stands for whole parts of the path, none among them, so what follows it is matched from the start of a part: `src/**/c.zig` names `src/c.zig` and `src/net/c.zig`, never `src/sync.zig`. A `**` that is not a part of its own (`src/a**`) is any run of characters.
 - `--fix` keeps every suppression of a file the rules did not read (one Zig's parser or lowering rejects, or whose lowering ran out of budget): only a rule that ran shows that a suppression of it suppresses nothing. A seam over such a file is not reported stale either.
+- P007 reports a `@ptrCast` written around another pointer cast (`@ptrCast(@constCast(p))`, `@ptrCast(@alignCast(@volatileCast(p)))`) by its syntax, in a plain run as in a compiled one: the owner recovery it does not read is a cast of the `*anyopaque` itself, with at most an `@alignCast` between.
 
 ## [0.10.0] - 2026-12-21
 

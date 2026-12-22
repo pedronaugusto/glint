@@ -958,6 +958,16 @@ test "P007 counts each pointer cast a plain run cannot type not reached: the own
     // each is counted not reached, neither a finding nor a pass. Only a compiled run types them.
 }
 
+test "P007 reports a @ptrCast holding another pointer cast than its one @alignCast, whatever the types: one site, the outermost" {
+    // The owner recovery is a cast of the pointer itself, so no type decides these: a plain run
+    // reports each, where it is written.
+    try unknowns("pub fn f(p: *const u32) *u8 {\n    return @ptrCast(@constCast(p));\n}\n", 1, 0, 0, true);
+    try unknowns("pub fn f(p: *volatile u32) *u8 {\n    return @ptrCast(@volatileCast(p));\n}\n", 1, 0, 0, true);
+    try unknowns("pub fn f(p: *addrspace(.generic) u32) *u8 {\n    return @ptrCast((@addrSpaceCast(p)));\n}\n", 1, 0, 0, true);
+    try unknowns("pub fn f(a: usize) *u8 {\n    return @ptrCast(@ptrFromInt(a));\n}\n", 1, 0, 0, true);
+    try unknowns("const Owner = struct { n: u32 };\npub fn f(ctx: *const anyopaque) *Owner {\n    return @ptrCast(@alignCast(@constCast(ctx)));\n}\n", 1, 0, 0, true);
+}
+
 test "P007 reads @setRuntimeSafety on the build mode in each mode: off where the build keeps the checks, a finding on anything it cannot decide" {
     // fiat-crypto's form: checked only in debug, so off in safe builds.
     try expect(.P007,

@@ -180,6 +180,9 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
     if (!std.mem.eql(u8, name, "@ptrCast")) return .no;
     var operand = only(tree, node) orelse return .no;
     if (std.mem.eql(u8, syntax.builtinName(tree, operand) orelse "", "@alignCast")) operand = only(tree, operand) orelse return .no;
+    // The idiom casts the pointer itself: another cast inside it (`@ptrCast(@constCast(ctx))`) is
+    // one more conversion, whatever the types.
+    if (syntax.builtinName(tree, operand)) |inner| if (pointerCast(inner)) return .no;
     var from = try c.resolveIn(c.file, operand);
     if (from == .optional) from = from.optional.*;
     if (from == .unknown) return .{ .unknown = from.unknown };
