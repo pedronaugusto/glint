@@ -205,8 +205,14 @@ test "completion lexical resource budget refuses a completed run" {
     defer a.free(result);
     var output: std.Io.Writer.Allocating = .init(a);
     defer output.deinit();
-    try std.testing.expectError(error.SourceTooComplex, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "budget", input }, &output.writer, &quiet.writer, .{}));
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    try std.testing.expectError(error.SourceTooComplex, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "budget", input }, &output.writer, &problems.writer, .{}));
     try expectOutcome(&tmp, "analysis_incomplete");
+    // The file is named, with what to do.
+    const said = try a.print("{s}: brackets nested over 256 deep, or an expression of over 1024 tokens, which glint does not read: split it\n", .{input});
+    defer a.free(said);
+    try std.testing.expectEqualStrings(said, problems.written());
 }
 
 test "completion help write failure is an output failure" {

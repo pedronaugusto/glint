@@ -76,7 +76,13 @@ const Loader = struct {
             };
             if (!permitted) return error.ImportOutsideRoots;
         }
-        const read = try aegis.own.readFileSentinel(self.io, std.Io.Dir.cwd(), canonical, self.a, .fromRaw(16 * 1024 * 1024), 0);
+        const read = aegis.own.readFileSentinel(self.io, std.Io.Dir.cwd(), canonical, self.a, .fromRaw(file_bytes), 0) catch |err| {
+            if (err == error.StreamTooLong) {
+                try tooLarge(self.problems, path);
+                try self.problems.flush();
+            }
+            return err;
+        };
         // A file's bytes are input until the project's budget has taken them.
         const source = try aegis.input.Untrusted([:0]const u8).init(read).parse(self, Loader.take);
         const bytes = source.bytes;
@@ -775,7 +781,19 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         if (loader.paths.get(canonical)) |position| loader.inputs.items[position].exported = true;
     }
     record.outcome = .tool_failure;
-    var project = try Project.init(gpa, loader.inputs.items, loader.mappings.items, .{ .io = io, .store = setup.store });
+    var over: ?usize = null;
+    const reading: Project.Options = .{ .io = io, .store = setup.store, .refused = &over };
+    var project = Project.init(gpa, loader.inputs.items, loader.mappings.items, reading) catch |err| {
+        if (over) |position| {
+            const name = loader.inputs.items[position].name;
+            if (err == error.SourceTooComplex)
+                try problems.print("{s}: brackets nested over {d} deep, or an expression of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
+            else
+                try tooLarge(problems, name);
+            try problems.flush();
+        }
+        return err;
+    };
     defer project.deinit();
     // The rules the project's packages declare, then every name asked, now resolvable.
     const declared = try Runner.packageRules(a, &project);
@@ -831,6 +849,14 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     record.completed = report.complete;
     record.outcome = if (!report.complete) .analysis_incomplete else if (report.diagnostics.len != 0) .findings else .clean;
     return if (!report.complete) 2 else if (report.diagnostics.len != 0) 1 else 0;
+}
+
+/// The most bytes of one file glint reads.
+const file_bytes = 16 * 1024 * 1024;
+
+/// Names a file over `file_bytes`, and what to do.
+fn tooLarge(problems: *std.Io.Writer, name: []const u8) std.Io.Writer.Error!void {
+    try problems.print("{s}: over the {d} bytes glint reads of one file: split it\n", .{ name, file_bytes });
 }
 
 /// The width help and messages wrap to.

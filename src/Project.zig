@@ -144,6 +144,9 @@ pub const Options = struct {
     /// pointer, so that nothing is written to it; what it lacks the project's own store reads.
     /// Several projects, one after another or at once, share it.
     base: ?*const Store = null,
+    /// Where `init` writes the position in its inputs of one whose bytes the limits refuse
+    /// (`SourceTooLarge`, `SourceTooComplex`), so the caller can name it. Null: not told.
+    refused: ?*?usize = null,
 };
 
 /// Files read once and shared by every project made with this store: what a file means on its
@@ -276,7 +279,13 @@ pub fn init(gpa: std.mem.Allocator, inputs: []const Input, imports: []const Impo
     for (sources, inputs, 0..) |*each, input, index| {
         if (options.io) |io| try io.checkCancel();
         each.id = @fromBackingInt(@intCast(index));
-        const entry = try store.read(input.bytes, options.limits, options.lowering, input.kind);
+        const entry = store.read(input.bytes, options.limits, options.lowering, input.kind) catch |err| {
+            if (options.refused) |refused| switch (err) {
+                error.SourceTooLarge, error.SourceTooComplex => refused.* = index,
+                else => {},
+            };
+            return err;
+        };
         each.file = &entry.file;
         each.model = entry.model;
         each.input = input;

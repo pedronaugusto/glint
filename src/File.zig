@@ -301,9 +301,13 @@ fn sourceComplexity(source: [:0]const u8, limits: Limits) InitError!void {
     var lexer: std.zig.Tokenizer = .init(source);
     var depth: usize = 0;
     var expression: usize = 0;
+    var last: std.zig.Token.Tag = .invalid;
     while (true) {
         const token = lexer.next();
         if (token.tag == .eof) return;
+        defer last = token.tag;
+        // One literal, however many lines it is written on: std reads them in a loop.
+        if (token.tag == .multiline_string_literal_line and last == .multiline_string_literal_line) continue;
         switch (token.tag) {
             .l_paren, .l_bracket, .l_brace => {
                 depth += 1;
@@ -432,6 +436,18 @@ test "front end rejects excessive nesting and expression work before std recursi
     defer a.free(chain);
     @memset(chain, '!');
     try std.testing.expectError(error.SourceTooComplex, init(a, chain, .{}));
+}
+
+test "a multiline string is one operand of its expression, however many lines it has" {
+    const a = std.testing.allocator;
+    var text: std.Io.Writer.Allocating = .init(a);
+    defer text.deinit();
+    try text.writer.writeAll("const s =\n");
+    for (0..1100) |_| try text.writer.writeAll("    \\\\x\n");
+    try text.writer.writeAll(";\n");
+    var file = try init(a, text.written(), .{});
+    defer file.deinit();
+    try std.testing.expectEqual(Status.parsed, file.status);
 }
 
 test "morning cut UTF8 character literal never reaches unsafe std lowering" {

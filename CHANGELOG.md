@@ -4,6 +4,14 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
+
+### Fixed
+
+- A file with a multiline string of over 1,024 lines is read: the budget on an expression's length counts the string once, not its lines. A file that is over a budget (16 MiB, brackets 256 deep, 1,024 tokens in one expression) still stops the run, which now names it and says to split it.
+
 ## [0.10.0] - 2026-12-21
 
 ### Breaking
