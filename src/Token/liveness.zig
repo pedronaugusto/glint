@@ -477,8 +477,24 @@ fn reference(ts: []const Token, i: usize, names: *const Names) bool {
     }
     // The label of `break :name` or `continue :name`.
     if (prev.is(":") and i >= 2 and (ts[i - 2].is("break") or ts[i - 2].is("continue"))) return false;
-    // A field, parameter or label name, but not a sentinel `[n:0]` or `[a..n :0]`.
-    return !next_colon or prev.is("[") or prev.is(".");
+    // A field, parameter or label name, but not the length or the bound a sentinel follows:
+    // `[n:0]`, `[16 + n:0]`, `[a..n :0]`.
+    return !next_colon or inBrackets(ts, i);
+}
+
+/// Whether the innermost bracket open at token `i` is a `[`.
+fn inBrackets(ts: []const Token, i: usize) bool {
+    var k = i;
+    while (k > 0) {
+        k -= 1;
+        const t = ts[k];
+        // No statement or declaration ends inside a `[`.
+        if (t.is(";")) return false;
+        if (opener(t)) return t.is("[");
+        // Past what a closer closes; a stray one is its own partner.
+        if (closer(t)) k = t.partner();
+    }
+    return false;
 }
 
 /// Whether the expression ending at `k` is `@This()` or a name bound to it.
@@ -498,13 +514,21 @@ fn fieldOfThis(ts: []const Token, k: usize, names: *const Names) bool {
 }
 /// Whether token `k` ends an operand, so a `.name` after it is a member:
 /// a name that is no keyword (`error` is one), a literal, a closer, or the
-/// `?` and `*` of `x.?` and `x.*`. A label (`break :blk .x`) is none.
+/// `?` and `*` of `x.?` and `x.*`. A label (`break :blk .x`) is none, nor is
+/// the condition a branch follows (`if (c) .x`).
 fn operand(ts: []const Token, k: usize) bool {
     const t = ts[k];
     return switch (t.kind()) {
         .word => !(k >= 2 and ts[k - 1].is(":") and (ts[k - 2].is("break") or ts[k - 2].is("continue"))),
         .string, .literal => true,
         .keyword => t.is("error"),
-        .punctuation => closer(t) or ((t.is("?") or t.is("*")) and k >= 1 and ts[k - 1].is(".")),
+        .punctuation => (closer(t) and !condition(ts, k)) or ((t.is("?") or t.is("*")) and k >= 1 and ts[k - 1].is(".")),
     };
+}
+/// Whether the closer `k` ends the condition of an `if` or a `while`, or what a `for` walks.
+fn condition(ts: []const Token, k: usize) bool {
+    const open = ts[k].partner();
+    if (open == 0 or !ts[open].is("(")) return false;
+    const before = ts[open - 1];
+    return before.is("if") or before.is("while") or before.is("for");
 }

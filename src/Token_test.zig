@@ -95,6 +95,33 @@ test "pointer dereference does not become a second range dot" {
     try std.testing.expect(facts.imports[0].dead);
 }
 
+test "a name in a length or a bound before its sentinel, and a literal a condition precedes, keep their imports live" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{
+        "const extra = @import(\"sizes.zig\").extra; pub fn f() void { var buf: [16 + extra:0]u8 = undefined; _ = &buf; }",
+        "const extra = @import(\"sizes.zig\").extra; pub fn f() void { var buf: [@as(usize, 1) + extra:0]u8 = undefined; _ = &buf; }",
+        "const extra = @import(\"sizes.zig\").extra; pub fn f(x: [:0]u8) void { _ = x[0..extra :0]; _ = x[0 .. x[0] + extra :0]; }",
+        "const small: @This() = @import(\"small.zig\").value; pub fn pick(c: bool) @This() { return if (c) .small else .{}; }",
+    }) |text| {
+        const facts = try token.scan(arena.allocator(), text, null);
+        try std.testing.expect(facts.imports.len > 0);
+        for (facts.imports) |imp| try std.testing.expect(!imp.dead);
+    }
+    // A parameter's, a label's and a field's own name, the last within a length, and a member of a
+    // call's result, name something else.
+    for ([_][]const u8{
+        "const extra = @import(\"sizes.zig\").extra; pub fn f(a: [2]u8, extra: u8) void { _ = a; }",
+        "const extra = @import(\"sizes.zig\").extra; pub fn f() void { extra: while (true) break :extra; }",
+        "const extra = @import(\"sizes.zig\").extra; pub fn f() void { var buf: [@sizeOf(struct { extra: u8 })]u8 = undefined; _ = &buf; }",
+        "const extra = @import(\"sizes.zig\").extra; pub fn f() void { _ = g(1).extra; }",
+    }) |text| {
+        const facts = try token.scan(arena.allocator(), text, null);
+        try std.testing.expect(facts.imports.len > 0);
+        for (facts.imports) |imp| try std.testing.expect(imp.dead);
+    }
+}
+
 test "escaped builtin test member spelling keeps test-only imports" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
