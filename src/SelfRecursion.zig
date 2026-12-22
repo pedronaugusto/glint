@@ -3,7 +3,8 @@
 //! the first one that calls itself by its own name; each before it may hold no call, no branch,
 //! no loop and no exit (a `try`, `catch`, `orelse`, `if`, `switch`, `while`, `for`, `return`,
 //! `break`, `continue`, `unreachable` or a block), so nothing before can leave or diverge. The
-//! call itself is a statement, a `return`, a `try`, a discard, or a declaration's value.
+//! call itself is a statement, a `return`, a `try`, a discard, or a declaration's value, and its
+//! arguments, evaluated before it, hold no call, no branch and no exit either.
 //! Zig compiles such a function; the program aborts on the overflow.
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -32,7 +33,8 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 }
 
 /// Whether `statement` is a direct call of the function `self` by its name: alone, returned,
-/// tried, discarded, or a declaration's value.
+/// tried, discarded, or a declaration's value, with no argument that may leave, branch or run
+/// code before the call is made.
 fn callsSelf(tree: *const Ast, model: *const @import("Model.zig"), statement: Ast.Node.Index, self: @import("Model.zig").Declaration.Id) bool {
     var at = Written.ungrouped(tree, statement);
     if (syntax.discarded(tree, at)) |value| {
@@ -50,15 +52,26 @@ fn callsSelf(tree: *const Ast, model: *const @import("Model.zig"), statement: As
     const callee = call.ast.fn_expr;
     if (tree.nodeTag(callee) != .identifier) return false;
     const reference = model.reference(callee) orelse return false;
-    return reference.declaration == self;
+    if (reference.declaration != self) return false;
+    for (call.ast.params) |argument| if (Written.mayRun(tree, argument) or branches(tree, argument)) return false;
+    return true;
 }
 
 /// Whether a statement may leave, branch or diverge, by the keywords and forms it holds.
 fn stops(tree: *const Ast, statement: Ast.Node.Index) bool {
+    if (branches(tree, statement)) return true;
     var token = tree.firstToken(statement);
-    while (token <= tree.lastToken(statement)) : (token += 1) {
+    while (token <= tree.lastToken(statement)) : (token += 1) if (tree.tokenTag(token) == .l_brace) return true;
+    return false;
+}
+
+/// Whether what `node` holds may leave or branch as it is evaluated, by the keywords it is
+/// written with.
+fn branches(tree: *const Ast, node: Ast.Node.Index) bool {
+    var token = tree.firstToken(node);
+    while (token <= tree.lastToken(node)) : (token += 1) {
         switch (tree.tokenTag(token)) {
-            .keyword_try, .keyword_catch, .keyword_orelse, .keyword_if, .keyword_switch, .keyword_while, .keyword_for, .keyword_return, .keyword_break, .keyword_continue, .keyword_unreachable, .l_brace => return true,
+            .keyword_try, .keyword_catch, .keyword_orelse, .keyword_if, .keyword_switch, .keyword_while, .keyword_for, .keyword_return, .keyword_break, .keyword_continue, .keyword_unreachable => return true,
             else => {},
         }
     }
@@ -75,4 +88,13 @@ test "breadth: self recursion: a call of itself first reported; one after a bran
     try breadth.expectFindings(check, "fn g() void {} pub fn f(n: u32) void { g(); f(n); }", 0);
     try breadth.expectFindings(check, "fn g() !void {} pub fn f(n: u32) !void { try g(); try f(n); }", 0);
     try breadth.expectFindings(check, "fn other(n: u32) u32 { return n; } pub fn f(n: u32) u32 { return other(n); }", 0);
+}
+
+test "breadth: self recursion: a call whose arguments may leave, branch or run code before it is made is not reported" {
+    try breadth.expectFindings(check, "const N = struct { next: ?*N }; pub fn f(n: ?*N) void { return f((n orelse return).next); }", 0);
+    try breadth.expectFindings(check, "fn next(n: u32) !u32 { return n; } pub fn f(n: u32) !void { try f(try next(n)); }", 0);
+    try breadth.expectFindings(check, "fn stop() u32 { @panic(\"done\"); } pub fn f(n: u32) void { _ = n; f(stop()); }", 0);
+    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(if (n == 0) return 0 else n - 1); }", 0);
+    // A literal and a member read decide nothing.
+    try breadth.expectFindings(check, "const P = struct { x: u32 }; pub fn f(p: P) void { f(.{ .x = p.x + 1 }); }", 1);
 }
