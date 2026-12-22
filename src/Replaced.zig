@@ -569,8 +569,9 @@ fn message(c: *Context, entry: Entry) Context.Error![]const u8 {
 /// The fix of a site of an entry with a `.drop_in`: the call written with the answer, and the
 /// message argument where the answer takes one, the call's arguments as written. A private
 /// container alias of the target (`const assert = std.debug.assert;`), the one site of its
-/// uses, is fixed with every call through it, the alias spelling the answer: a use that is no
-/// call leaves it unfixed. Where the file reaches the
+/// uses, is fixed with every call through it, by its name or as a member of the container that
+/// declares it (`check.assert(ok)`, `Self.assert(ok)`), the alias spelling the answer: a use that
+/// is no call, or that may be one glint cannot read, leaves it unfixed. Where the file reaches the
 /// declaring package through no import, the fix adds the one the package's other files make.
 /// No fix where the answer cannot be spelled from the file: the declaring package's own code,
 /// a file a build script compiles, or a package its module reaches under no one name.
@@ -584,10 +585,8 @@ fn dropInFix(c: *Context, entry: Entry, drop_in: PackageRules.Replacement.DropIn
     if (spelled.import) |import| try edits.append(c.allocator, import);
     if (aliasOf(c, site, sites)) |alias| {
         try edits.append(c.allocator, replacing(tree, alias.init, spelled.path));
-        const record = model.declarations[@backingInt(alias.decl)];
-        for (model.references) |reference| {
-            if (reference.declaration != alias.decl or reference.node == record.node) continue;
-            const call = callOf(tree, model, reference.node) orelse return &.{};
+        for ((try aliasUses(c, alias.decl)) orelse return &.{}) |use| {
+            const call = callOf(tree, model, use) orelse return &.{};
             if (drop_in.message) try edits.append(c.allocator, (try messageArgument(c, tree, call)) orelse return &.{});
         }
         return edits.items;
@@ -668,6 +667,47 @@ fn aliasOf(c: *Context, site: Governed.Site, sites: []const Governed.Site) ?Alia
     const init = variable.ast.init_node.unwrap() orelse return null;
     for (sites) |each| if (each.node == init and !each.through_alias and each.index == site.index) return .{ .decl = decl, .init = init };
     return null;
+}
+
+/// Every use of the alias `decl` in its file: each reference by its name, and each member access
+/// that names it. Null where a member of its name does not resolve, or a `@field` reaches it or
+/// may: a use it cannot say.
+fn aliasUses(c: *Context, decl: Model.Declaration.Id) Context.Error!?[]const Ast.Node.Index {
+    const tree = &c.project.at(c.file).file.tree;
+    const model = &c.project.at(c.file).model;
+    const record = model.declarations[@backingInt(decl)];
+    const alias: binding.Decl = .{ .file = c.file, .index = decl };
+    var uses: std.ArrayList(Ast.Node.Index) = .empty;
+    for (model.references) |reference| {
+        if (reference.declaration == decl and reference.node != record.node) try uses.append(c.allocator, reference.node);
+    }
+    for (tree.nodes.items(.tag), 0..) |tag, i| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        if (tag == .field_access) {
+            if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeData(node).node_and_token[1])), record.name)) continue;
+            const named: binding.Named = switch (try binding.definition(c.allocator, c.project, c.file, node)) {
+                .decl => |found| .{ .decl = found },
+                .none => .none,
+                .typed => try c.definition(c.file, node),
+                .unknown => |why| .{ .unknown = why },
+            };
+            switch (named) {
+                .decl => |found| if (std.meta.eql(found, alias)) try uses.append(c.allocator, node),
+                .none => {},
+                .unknown => return null,
+            }
+        } else if (syntax.isBuiltin(tree, node, "@field")) {
+            var buffer: [2]Ast.Node.Index = undefined;
+            const args = syntax.builtinArgs(tree, node, &buffer);
+            if (args.len != 2 or !c.mayName(try c.fieldName(c.file, args[1]), record.name)) continue;
+            switch (try c.reflected(c.file, node)) {
+                .decl => |found| if (std.meta.eql(found, alias)) return null,
+                .none => {},
+                .unknown => return null,
+            }
+        }
+    }
+    return uses.items;
 }
 
 /// The call whose callee is `node`.

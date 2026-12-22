@@ -27,6 +27,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `--format sarif` says what left a run incomplete: `properties` holds the malformed suppressions and `lint_rules` parts, the seams, `testInputs`, `outside`, `notReached` and the metrics asked for, as JSON does, and a run error or a stale suppression gives its file by name (`source`), where it gave an index nothing in the log explained (`file`).
 - Z051 reads a counter of any width against a constant bound: one of 128 bits or more (`var i: u128`, `n: u256`), or of none (`i0`), stopped the run.
 - Z037 and Z051 leave what the compiler computes, where it refuses the overflow itself: a product of `comptime` parameters, `comptime` variables or a container's constants (`pub const cells: u64 = rows * cols;` in a type function), and a counter in an `inline while`, under `comptime` or in a type function.
+- `--fix` of an alias a `.drop_in` answers (`const assert = std.debug.assert;`) writes the calls made through the container that declares it too (`check.assert(ok)`, `Self.assert(ok)`), each with its message; where a member or a `@field` that may be the alias is no call it can write, it leaves the alias.
 
 ## [0.10.0] - 2026-12-21
 

@@ -1058,6 +1058,26 @@ test "A013's drop-in fix leaves an alias used other than by a call, and its site
     try std.testing.expectEqualStrings(shadowed, try dropInFixed(arena.allocator(), shadowed, 1));
 }
 
+test "A013's drop-in fix writes a call through the alias's container as it writes one through its name" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const imports = "const std = @import(\"std\");\nconst contract = @import(\"aegis\");\n";
+    const after = "const contract = @import(\"aegis\");\n";
+    const nested = "const check = struct { const assert = std.debug.assert; };\npub fn f(n: u8) void { check.assert(n < 9); }\n";
+    try std.testing.expectEqualStrings(after ++ "const check = struct { const assert = contract.assert.invariant; };\npub fn f(n: u8) void { check.assert(n < 9, \"n < 9\"); }\n", try dropInFixed(a, imports ++ nested, 1));
+    const own = "const Self = @This();\nconst assert = std.debug.assert;\npub fn f(n: u8) void { assert(n < 9); Self.assert(n > 1); }\n";
+    try std.testing.expectEqualStrings(after ++ "const Self = @This();\nconst assert = contract.assert.invariant;\npub fn f(n: u8) void { assert(n < 9, \"n < 9\"); Self.assert(n > 1, \"n > 1\"); }\n", try dropInFixed(a, imports ++ own, 1));
+    // Another container's member of the name is none of its uses.
+    const other = "const assert = std.debug.assert;\nconst Quiet = struct { fn assert(ok: bool) void { _ = ok; } };\npub fn f(n: u8) void { assert(n < 9); Quiet.assert(n > 1); }\n";
+    try std.testing.expectEqualStrings(after ++ "const assert = contract.assert.invariant;\nconst Quiet = struct { fn assert(ok: bool) void { _ = ok; } };\npub fn f(n: u8) void { assert(n < 9, \"n < 9\"); Quiet.assert(n > 1); }\n", try dropInFixed(a, imports ++ other, 1));
+    // A use through the container that is no call, or reached by `@field`, leaves the alias.
+    const handed = imports ++ "const check = struct { const assert = std.debug.assert; };\nconst held: fn (bool) void = check.assert;\npub fn f(n: u8) void { check.assert(n < 9); held(n > 1); }\n";
+    try std.testing.expectEqualStrings(handed, try dropInFixed(a, handed, 1));
+    const reflected = imports ++ "const check = struct { const assert = std.debug.assert; };\npub fn f(n: u8) void { @field(check, \"assert\")(n < 9); }\n";
+    try std.testing.expectEqualStrings(reflected, try dropInFixed(a, reflected, 1));
+}
+
 test "a governed value given to a std reader A001 names is counted not reached in a plain run, never missed (8e)" {
     // A ban reads the construct by declaration: std's `mem.asBytes` is a reader A001 names, `same`
     // is none, whatever their bodies do with the value.
