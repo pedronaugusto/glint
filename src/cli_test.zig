@@ -626,7 +626,12 @@ test "--fix replaces a file whole, and keeps its permissions" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "input.zig", .data = unfixed });
-    try tmp.dir.setFilePermissions(io, "input.zig", .executable_file, .{});
+    {
+        // By its handle: std sets no file's permissions by path on Windows yet.
+        const file = try tmp.dir.openFile(io, "input.zig", .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setPermissions(io, .executable_file);
+    }
     const before = try tmp.dir.statFile(io, "input.zig", .{});
     const input = try resultPath(a, &tmp, "input.zig");
     defer a.free(input);
@@ -635,6 +640,24 @@ test "--fix replaces a file whole, and keeps its permissions" {
     defer a.free(bytes);
     try std.testing.expectEqualStrings(once_fixed, bytes);
     try std.testing.expectEqual(before.permissions, (try tmp.dir.statFile(io, "input.zig", .{})).permissions);
+}
+
+test "--fix through a symbolic link replaces the file it leads to, and keeps the link" {
+    // On Windows making a link takes a privilege the test may not have.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "input.zig", .data = unfixed });
+    try tmp.dir.symLink(io, "input.zig", "link.zig", .{});
+    const link = try resultPath(a, &tmp, "link.zig");
+    defer a.free(link);
+    try std.testing.expectEqual(@as(u8, 1), try cli.execute(a, io, &.{ "glint", "--only", "Z034", "--fix", link }, &quiet.writer, &quiet.writer, .{}));
+    try std.testing.expectEqual(std.Io.File.Kind.sym_link, (try tmp.dir.statFile(io, "link.zig", .{ .follow_symlinks = false })).kind);
+    const bytes = try tmp.dir.readFileAlloc(io, "input.zig", a, .limited(1024));
+    defer a.free(bytes);
+    try std.testing.expectEqualStrings(once_fixed, bytes);
 }
 
 test "--fix leaves a file as it was where its write fails" {
