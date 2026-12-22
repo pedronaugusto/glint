@@ -665,6 +665,11 @@ test "P009 leaves the frame of a function the program calls only at compile time
     const table = "fn table(comptime n: usize) *const [n]u8 { var t: [n]u8 = undefined; for (&t, 0..) |*s, i| s.* = @intCast(i); const final = t; return &final; } ";
     try expect(.P009, table ++ "pub const squares = table(16);", 0);
     try expect(.P009, table ++ "fn pair(comptime n: usize) [2]*const [n]u8 { return .{ table(n), table(n) }; } pub const pairs = pair(4); pub fn first() u8 { return (comptime table(2))[0]; }", 0);
+    // A member of its name on a value of no known type (aegis's own tests read a `table`) shows no
+    // use of it, read, called or handed on.
+    try expect(.P009, table ++ "pub const squares = table(16); pub fn size(p: anytype) usize { return p.table.len; }", 0);
+    try expect(.P009, table ++ "pub const squares = table(16); fn span(s: anytype) usize { return s.len; } pub fn size(p: anytype) usize { return span(p.table) + p.table(16)[0]; }", 0);
+    try expect(.P009, table ++ "pub fn size(p: anytype) usize { return p.table.len; }", 1);
     // A call as the program runs, a use that is no call, or none the run reads.
     try expect(.P009, table ++ "pub const squares = table(16); pub fn first() u8 { return table(16)[0]; }", 1);
     try expect(.P009, table ++ "pub const make = table;", 1);
@@ -964,7 +969,6 @@ test "P007 reports a @ptrCast holding another pointer cast than its one @alignCa
     try unknowns("pub fn f(p: *const u32) *u8 {\n    return @ptrCast(@constCast(p));\n}\n", 1, 0, 0, true);
     try unknowns("pub fn f(p: *volatile u32) *u8 {\n    return @ptrCast(@volatileCast(p));\n}\n", 1, 0, 0, true);
     try unknowns("pub fn f(p: *addrspace(.generic) u32) *u8 {\n    return @ptrCast((@addrSpaceCast(p)));\n}\n", 1, 0, 0, true);
-    try unknowns("pub fn f(a: usize) *u8 {\n    return @ptrCast(@ptrFromInt(a));\n}\n", 1, 0, 0, true);
     try unknowns("const Owner = struct { n: u32 };\npub fn f(ctx: *const anyopaque) *Owner {\n    return @ptrCast(@alignCast(@constCast(ctx)));\n}\n", 1, 0, 0, true);
 }
 

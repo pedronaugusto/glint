@@ -153,7 +153,8 @@ const Walk = struct {
     /// Whether the program calls `function` at compile time alone: each use of it the run reads,
     /// one at least, is a call in a container's declaration, under `comptime`, in a function
     /// returning `type`, or in another such function (three deep). Its frame is comptime memory
-    /// then. A use that is no call, or a member of its name that does not resolve, may run it.
+    /// then. A use that is no call may run it. A member of its name on a value of no known type shows
+    /// no use, as a decl literal's does (`literalNames`).
     fn compileTimeOnly(self: Walk, function: binding.Decl, depth: u8) Context.Error!bool {
         const c = self.c;
         if (depth == 4) return false;
@@ -179,8 +180,7 @@ const Walk = struct {
                 if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeData(node).node_and_token[1])), name)) continue;
                 switch (try c.definition(source.id, node)) {
                     .decl => |decl| if (!std.meta.eql(decl, function)) continue,
-                    .none => continue,
-                    .unknown => return false,
+                    .none, .unknown => continue,
                 }
                 if (self.recursive(source, node, function)) continue;
                 if (!try self.calledAtCompileTime(source, node, depth)) return false;
