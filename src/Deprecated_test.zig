@@ -298,3 +298,22 @@ test "fixes that rewrite a private import's last use take the import, whichever 
     };
     for (cases) |each| try std.testing.expectEqualStrings(each[1], (try migrated(a, .{ .dep_name = "std", .dep = dep, .root = each[0] })).fixed);
 }
+
+test "Z011's fix of a call to a forward ends the line of a multiline string it moves: what follows is no part of the string" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dep = "/// Deprecated in favor of `fresh`.\npub fn old(a: []const u8, b: u8) u8 { return fresh(a, b); }\npub fn fresh(a: []const u8, b: u8) u8 { return a[b]; }";
+    const Case = struct { argument: []const u8, fixed: []const u8 };
+    for ([_]Case{
+        .{ .argument = "\\\\text", .fixed = "\\\\text\n" },
+        .{ .argument = "\"a\" ++\n    \\\\text", .fixed = "(\"a\" ++\n    \\\\text\n)" },
+    }) |case| {
+        const root = try a.print("const d = @import(\"dep\");\npub fn run() u8 {{ return d.old(\n    {s}\n, 3); }}", .{case.argument});
+        const result = try migrated(a, .{ .root = root, .dep = dep });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(try a.print("const d = @import(\"dep\");\npub fn run() u8 {{ return d.fresh({s}, 3); }}", .{case.fixed}), result.fixed);
+        const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, result.fixed, 0), .{ .mode = .zig });
+        try std.testing.expectEqual(0, tree.errors.len);
+    }
+}

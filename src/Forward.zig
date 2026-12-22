@@ -16,6 +16,7 @@ const Spelling = @import("Spelling.zig");
 const Model = @import("Model.zig");
 const Project = @import("Project.zig");
 const Typed = @import("Typed.zig");
+const syntax = @import("syntax.zig");
 
 /// The edit writing the call whose callee is `callee_expr`, of the deprecated `function`, as the
 /// call of `replacement` its body makes; none where it is not such a forward or the rewrite
@@ -256,12 +257,16 @@ fn heldBy(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
     return tree.nodeTag(parent) == .field_access and tree.nodeData(parent).node_and_token[0] == node;
 }
 
-/// An argument as the calling file writes it, bracketed where an operator could bind into it.
+/// An argument as the calling file writes it, bracketed where an operator could bind into it, and
+/// its line ended where it ends in a multiline string's: what follows it is no part of the string.
 pub fn argumentText(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error![]const u8 {
-    const written = tree.source[tree.tokenStart(tree.firstToken(node))..tree.tokenToSpan(tree.lastToken(node)).end];
+    const last = tree.lastToken(node);
+    const written = tree.source[tree.tokenStart(tree.firstToken(node))..tree.tokenToSpan(last).end];
+    const close = syntax.lineClose(tree.tokenTag(last));
     return switch (tree.nodeTag(node)) {
+        .multiline_string_literal => c.allocator.print("{s}{s}", .{ written, close }),
         .identifier, .field_access, .call, .call_comma, .call_one, .call_one_comma, .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma, .number_literal, .string_literal, .char_literal, .enum_literal, .error_value, .grouped_expression, .array_access, .slice_open, .slice, .slice_sentinel, .deref, .unwrap_optional, .struct_init_dot, .struct_init_dot_comma, .struct_init_dot_two, .struct_init_dot_two_comma, .array_init_dot, .array_init_dot_comma, .array_init_dot_two, .array_init_dot_two_comma, .struct_init, .struct_init_comma, .struct_init_one, .struct_init_one_comma, .array_init, .array_init_comma, .array_init_one, .array_init_one_comma => written,
-        else => c.allocator.print("({s})", .{written}),
+        else => c.allocator.print("({s}{s})", .{ written, close }),
     };
 }
 

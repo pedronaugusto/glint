@@ -1039,6 +1039,13 @@ test "A013's drop-in fix spells the answer through the file's own import of the 
     try std.testing.expectEqualStrings("pub const std = @import(\"std\");\nconst contract = @import(\"aegis\");\npub fn f(x: u8) void { contract.assert.invariant(x > 1, \"x > 1\"); }\n", try dropInFixed(arena.allocator(), public, 1));
 }
 
+test "A013's drop-in fix adds the message after the line of a multiline string that ends the call's arguments" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = "const std = @import(\"std\");\nconst contract = @import(\"aegis\");\npub fn f(x: [*:0]const u8) void { std.debug.assert(x ==\n    \\\\a\n); }\n";
+    try std.testing.expectEqualStrings("const contract = @import(\"aegis\");\npub fn f(x: [*:0]const u8) void { contract.assert.invariant(x ==\n    \\\\a\n, \"x == \\\\\\\\a\"\n); }\n", try dropInFixed(arena.allocator(), program, 1));
+}
+
 test "A013's drop-in fix leaves an alias used other than by a call, and its sites, as they are; a name the file declares keeps the import out" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

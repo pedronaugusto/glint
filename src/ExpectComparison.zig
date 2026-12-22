@@ -15,6 +15,7 @@ const Report = @import("Report.zig");
 const Rule = @import("Rule.zig").Rule;
 const Governed = @import("Governed.zig");
 const Written = @import("Written.zig");
+const syntax = @import("syntax.zig");
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -56,7 +57,10 @@ fn rewrite(c: *Context, tree: *const Ast, callee: Ast.Node.Index, comparison: As
     try edits.append(c.allocator, .{ .start = span.start, .end = span.end, .text = "expectEqual" });
     const start = tree.tokenStart(tree.firstToken(comparison));
     const end = tree.tokenToSpan(tree.lastToken(comparison)).end;
-    try edits.append(c.allocator, .{ .start = start, .end = end, .text = try c.allocator.print("{s}, {s}", .{ tree.getNodeSource(expected), tree.getNodeSource(actual) }) });
+    const expected_close = syntax.lineClose(tree.tokenTag(tree.lastToken(expected)));
+    const actual_close = syntax.lineClose(tree.tokenTag(tree.lastToken(actual)));
+    const text = try c.allocator.print("{s}{s}, {s}{s}", .{ tree.getNodeSource(expected), expected_close, tree.getNodeSource(actual), actual_close });
+    try edits.append(c.allocator, .{ .start = start, .end = end, .text = text });
     return true;
 }
 
@@ -83,6 +87,8 @@ const breadth = @import("breadth_test.zig");
 test "breadth: expect comparison: the fix writes expectEqual with the literal first, only with one literal side" {
     try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a == 1); }", 1, &.{ "expectEqual", "1, a" });
     try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: ?u32 = 1; try std.testing.expect(null == a); }", 1, &.{ "expectEqual", "null, a" });
+    // A multiline string's line ends before the other side.
+    try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: [*:0]const u8 = \"x\"; try std.testing.expect(a ==\n    \\\\x\n); }", 1, &.{ "expectEqual", "\\\\x\n, a" });
     try breadth.expectFixes(check, "const std = @import(\"std\"); test { try std.testing.expect(1 == 1); }", 1, &.{});
     try breadth.expectFixes(check, "const std = @import(\"std\"); const expect = std.testing.expect; test { const a: u32 = 1; try expect(a == 1); }", 1, &.{});
 }

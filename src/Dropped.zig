@@ -6,6 +6,7 @@
 const std = @import("std");
 const Token = std.zig.Token;
 const Report = @import("Report.zig");
+const syntax = @import("syntax.zig");
 
 /// A form the release dropped.
 pub const Form = enum {
@@ -78,7 +79,7 @@ fn arrayRepeats(a: std.mem.Allocator, source: []const u8, tokens: []const Token,
             try left.append(a, .{ .offset = @intCast(tokens[i].loc.start), .form = .array_repeat });
             continue;
         };
-        try edits.append(a, .{ .start = @intCast(site.start), .end = @intCast(site.end), .text = try a.print("@as([{s}]{s}, @splat({s}))", .{ site.count, site.child, site.element }) });
+        try edits.append(a, .{ .start = @intCast(site.start), .end = @intCast(site.end), .text = try a.print("@as([{s}]{s}, @splat({s}{s}))", .{ site.count, site.child, site.element, site.close }) });
         i = site.after;
     }
 }
@@ -90,7 +91,7 @@ fn endsOperand(tag: Token.Tag) bool {
     };
 }
 
-const Site = struct { start: usize, end: usize, count: []const u8, child: []const u8, element: []const u8, after: usize };
+const Site = struct { start: usize, end: usize, count: []const u8, child: []const u8, element: []const u8, close: []const u8, after: usize };
 
 /// `[_]T{ e } ** n` or `[1]T{ e } ** n`, with `n` a name, a number, a field of a name or a
 /// parenthesized expression; null for anything else.
@@ -156,6 +157,7 @@ fn oneElement(source: []const u8, tokens: []const Token, star: usize) ?Site {
         .count = source[tokens[star + 2].loc.start..tokens[last].loc.end],
         .child = child,
         .element = element,
+        .close = syntax.lineClose(tokens[element_end - 1].tag),
         .after = last,
     };
 }
@@ -218,6 +220,7 @@ test "array repetition: a one-element literal becomes @splat at its length, thro
     const cases = [_][2][:0]const u8{
         .{ "const a = [_][4]u8{.{ 1, 2, 3, 4 }} ** n.len;\n", "const a = @as([n.len][4]u8, @splat(.{ 1, 2, 3, 4 }));\n" },
         .{ "var b = [1]?*const u8{null,} ** (2 * k);\n", "var b = @as([(2 * k)]?*const u8, @splat(null));\n" },
+        .{ "const c = [_][]const u8{\n    \\\\x\n} ** 3;\n", "const c = @as([3][]const u8, @splat(\\\\x\n));\n" },
         .{ "fn f(p: **u8) void { _ = p; }\n", "fn f(p: **u8) void { _ = p; }\n" },
     };
     for (cases) |case| try std.testing.expectEqualStrings(case[1], (try repair(a, case[0])).text);

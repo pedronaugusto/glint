@@ -1000,6 +1000,13 @@ test "Z034's fix nests the parentheses two findings open at one offset" {
     try std.testing.expectEqualStrings(once, twice);
 }
 
+test "Z034's fix closes its operand on the line after a multiline string that ends it" {
+    const program = "pub fn pick(o: ?[]const u8) []const u8 {\n    return o orelse \"a\" ++\n        \\\\b\n    ;\n}\n";
+    const once = try fixed(.Z034, program);
+    defer std.testing.allocator.free(once);
+    try std.testing.expectEqualStrings("pub fn pick(o: ?[]const u8) []const u8 {\n    return o orelse (\"a\" ++\n        \\\\b\n)\n    ;\n}\n", once);
+}
+
 const captured_field_program =
     \\pub const Observer = struct { boundary: ?*const fn (*Observer) void = null };
     \\const Counter = struct {

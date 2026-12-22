@@ -6,6 +6,12 @@ const Ast = std.zig.Ast;
 const Model = @import("Model.zig");
 const Unknown = @import("binding.zig").Unknown;
 
+/// What closes `token` where a fix writes more after it on its line: a newline after a multiline
+/// string's line, which holds everything up to its end; nothing after any other token.
+pub fn lineClose(token: std.zig.Token.Tag) []const u8 {
+    return if (token == .multiline_string_literal_line) "\n" else "";
+}
+
 /// Whether `node` is written as a call: `f(a)` or `@call`. By its form alone.
 pub fn written(tree: *const Ast, node: Ast.Node.Index) bool {
     var buffer: [1]Ast.Node.Index = undefined;

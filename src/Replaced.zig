@@ -715,7 +715,7 @@ fn messageArgument(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.
         return .{ .start = comma_end, .end = comma_end, .text = try c.allocator.print("\n{s}\"{s}\",", .{ tree.source[line_start..indent_end], text.items }) };
     }
     const end = tree.tokenToSpan(last_token).end;
-    return .{ .start = end, .end = end, .text = try c.allocator.print(", \"{s}\"", .{text.items}) };
+    return .{ .start = end, .end = end, .text = try c.allocator.print("{s}, \"{s}\"", .{ syntax.lineClose(tree.tokenTag(last_token)), text.items }) };
 }
 
 fn declName(project: *const Project, decl: binding.Decl) []const u8 {
