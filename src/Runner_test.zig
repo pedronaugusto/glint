@@ -1529,3 +1529,57 @@ test "Z040's fix writes over the parentheses around a comparison" {
     const opens = "const std = @import(\"std\");\ntest { const a: u32 = 1; ";
     try std.testing.expectEqualStrings(opens ++ "try std.testing.expectEqual(2, a); }\n", try fixedOnce(arena.allocator(), &.{.Z040}, opens ++ "try std.testing.expect((a == 2)); }\n"));
 }
+
+test "the layout rules read a pool of another name, from another package: each site said in its words, in every file that reaches it but its own, and a rule off by default only where it is asked for" {
+    const P = glint.Project;
+    const freeing = "pub fn drop(gpa: anytype, list: anytype) void { for (list.items) |item| gpa.destroy(item); }\n";
+    const inputs = [_]P.Input{
+        .{ .name = "program.zig", .bytes = "const near = @import(\"near\");\ncomptime { _ = near; }\n" ++ freeing },
+        .{ .name = "apart.zig", .bytes = freeing },
+        // The program reaches the pools through `near` alone, and is held to them all the same.
+        .{ .name = "near.zig", .bytes = "const pools = @import(\"pools\");\ncomptime { _ = pools; }", .selected = false, .package = "near", .fingerprint = 8 },
+        .{ .name = "pools.zig", .bytes = freeing ++
+            \\pub fn Shelf(comptime T: type) type { return struct { values: []T, pub const Ticket = struct { at: u32 }; }; }
+            \\pub const lint_rules = .{
+            \\    .version = 3,
+            \\    .rules = .{
+            \\        .{ .id = .S001, .name = "freed one by one", .kind = .hygiene, .reads = .layouts, .default = true, .purpose = "p" },
+            \\        .{ .id = .S002, .name = "maps by ticket", .kind = .hygiene, .reads = .layouts, .default = false, .purpose = "p" },
+            \\    },
+            \\    .layouts = .{
+            \\        .{ .rule = .S001, .layout = .freed_each, .with = Shelf, .why = "a Shelf holds them" },
+            \\        .{ .rule = .S002, .layout = .keyed_by, .keys = .{.{ .generic = Shelf, .member = .Ticket }}, .with = Shelf, .why = "a Ticket has its place" },
+            \\    },
+            \\};
+        , .package = "pools", .fingerprint = 7 },
+        .{ .name = "keyed.zig", .bytes = "const std = @import(\"std\");\nconst pools = @import(\"pools\");\npub const Notes = std.AutoHashMapUnmanaged(pools.Shelf(u8).Ticket, u32);\n" },
+        .{ .name = "std.zig", .bytes = "pub fn AutoHashMapUnmanaged(comptime K: type, comptime V: type) type { return struct { k: K, v: V }; }", .selected = false },
+    };
+    const imports = [_]P.Import{
+        .{ .from = 0, .spelling = "near", .target = 2 },
+        .{ .from = 2, .spelling = "pools", .target = 3 },
+        .{ .from = 4, .spelling = "pools", .target = 3 },
+        .{ .from = 4, .spelling = "std", .target = 5 },
+    };
+    var project = try P.init(std.testing.allocator, &inputs, &imports, .{});
+    defer project.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const declared = try glint.packageRules(arena.allocator(), &project);
+    try std.testing.expectEqual(@as(usize, 2), declared.len);
+    // Unasked, the rule that is on by default alone.
+    var unasked = try glint.run(std.testing.allocator, &project, .{ .config = .{ .enabled = .empty } });
+    defer unasked.deinit();
+    try std.testing.expect(unasked.complete);
+    try std.testing.expectEqual(@as(usize, 1), unasked.diagnostics.len);
+    try std.testing.expectEqual(declared[0].id, unasked.diagnostics[0].rule);
+    try std.testing.expectEqualStrings("a Shelf holds them", unasked.diagnostics[0].message);
+    try std.testing.expectEqual(@as(u32, 0), @backingInt(unasked.diagnostics[0].span.file));
+    var asked = try glint.run(std.testing.allocator, &project, .{ .config = .{ .enabled = .empty, .selections = &.{.{ .rule = declared[1].id, .level = .report }} } });
+    defer asked.deinit();
+    const keyed = for (asked.diagnostics) |diagnostic| {
+        if (diagnostic.rule == declared[1].id) break diagnostic;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("a Ticket has its place", keyed.message);
+    try std.testing.expectEqual(@as(u32, 4), @backingInt(keyed.span.file));
+}

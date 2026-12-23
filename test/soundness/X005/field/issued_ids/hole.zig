@@ -1,7 +1,7 @@
-// P016: the reported form: a field's map keyed by the ids its owner issues
+// .layouts: the reported form: a field's map keyed by the ids its owner issues
 const std = @import("std");
-// The file imports aegis, where the rule binds.
-const aegis = @import("aegis");
+// The file imports the package that declares the rule, where it binds.
+const module = @import("module");
 const Id = enum(u32) { _ };
 pub const Names = struct {
     ids: std.AutoHashMapUnmanaged(Id, []const u8) = .empty,

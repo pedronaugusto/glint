@@ -84,8 +84,6 @@ pub const Rule = enum(u16) {
     P012 = 212,
     P013 = 213,
     P014 = 214,
-    P015 = 215,
-    P016 = 216,
     _,
 
     pub fn group(self: Rule) Group {
@@ -93,7 +91,7 @@ pub const Rule = enum(u16) {
             .Z003, .Z011, .Z013, .Z026, .Z034, .D001 => .correctness,
             .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058, .Z059, .Z060 => .correctness,
             .Z012, .Z016, .P003, .P005, .P006 => .family_policy,
-            .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014, .P015, .P016 => .family_policy,
+            .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014 => .family_policy,
             else => .zig_style,
         };
     }
@@ -143,8 +141,6 @@ pub const Rule = enum(u16) {
             .P012 => "debugging left in the code",
             .P013 => "function over the configured parameter or nesting limit",
             .P014 => "standard output or error written through a positional writer",
-            .P015 => "container whose teardown frees each element on its own",
-            .P016 => "std hash map keyed by issued ids or another container's keys",
             else => "Zig style naming or readability (no runtime bug claimed)",
         };
     }
@@ -152,7 +148,7 @@ pub const Rule = enum(u16) {
     /// profile turns on.
     pub fn optIn(self: Rule) bool {
         return switch (self) {
-            .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013, .P015, .P016 => true,
+            .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013 => true,
             else => false,
         };
     }
@@ -334,8 +330,8 @@ test "inventory rejects unknown selection slots through public configuration" {
 /// certain of (glint-0.8-shape, "The principle").
 pub const Kind = enum { ban, hygiene };
 /// What a package's rule reads of its `lint_rules`: the governed types' internal fields, their
-/// exits, or the `.replaces` entries naming it.
-pub const Reads = enum { governed, exits, replaces };
+/// exits, or the `.replaces` or `.layouts` entries naming it.
+pub const Reads = enum { governed, exits, replaces, layouts };
 
 /// Stable metadata for both built-in and compiled project rules.
 pub const Definition = struct {

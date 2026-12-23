@@ -81,6 +81,7 @@ test "fuzz: a package's lint_rules table" {
         "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = \"X001\", .name = \"x\", .kind = .ban, .reads = .syntax, .default = .off, .purpose = \"p\" }} };",
         "pub const lint_rules = .{ .version = 1 };",
         "pub const lint_rules = .{ .version = 2, .replaces = .{.{ .decl = @This(), .why = \"w\" }} };",
+        "fn P(k: bool) type { return if (k) struct { pub const Key = u32; } else struct {}; }\npub const lint_rules = .{ .version = 3, .rules = .{.{ .id = .X005, .name = \"x\", .kind = .hygiene, .reads = .layouts, .default = true, .purpose = \"p\" }}, .layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{.{ .generic = P, .member = .Key }}, .with = P, .why = \"w\" }} };",
         "pub const lint_rules = 3;",
     };
     try Mutated(4096, lintRules).examples(examples);

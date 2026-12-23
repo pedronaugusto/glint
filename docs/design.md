@@ -99,8 +99,6 @@ in its row with their defaults: `max_line_length` (Z024), `max_function_lines` (
 | P011 | ban, off by default | `undefined` outside a test needs a written reason. |
 | P012 | ban, off by default | Debugging left in the code needs a written reason: `@breakpoint()`, and a `@panic` (or std's `debug.panic`) whose message marks it unfinished: a string literal, or literals joined by `++`, starting with `todo`, `fixme`, `unimplemented` or `not implemented`, written in place or as a `const`'s value reached through the consts that alias it. A call, a `comptime` block, a parameter, a `var` or a member of a value (`const list = self.list;`) is no such message. |
 | P014 | hygiene | Standard output or standard error written through a positional writer: a call whose every callee is std's `Io.File.writer`, whose receiver is a call whose every callee is std's `Io.File.stdout` or `Io.File.stderr`, as written or as the value of a `const` in the same file it names, through parentheses, `try`, `orelse`, `catch` and an `if`'s or a `switch`'s results. A receiver that is a stream in one branch is reported. A `var`, a parameter and a field are not followed, and what glint does not know is silent. Test code is read too. The answer is `writerStreaming`, or ensign's streaming stdout and stderr. |
-| P015 | family policy, off by default, reported | A container whose teardown frees each element on its own: a `for` whose capture a call in its body destroys or frees (an array of owned pointers or slices), or a `while` over a map's iterator whose body frees the entry's `key_ptr.*`, or a `keyIterator`'s `key.*` (a map owning a copy of every key). Purely syntactic. A layout aegis answers (handle.SlotPool, handle.DenseSlotMap) is a design decision, so it reports and never gates. |
-| P016 | family policy, off by default, reported | A std hash map whose keys are handles, read from the map's type (a call std's `AutoHashMap`, `AutoHashMapUnmanaged`, `HashMap`, `HashMapUnmanaged`, `array_hash_map.Auto` or `array_hash_map.Custom` makes). Keyed by another container's keys: its key type resolves, through aliases, to the `Key` of aegis's `handle.SlotPool` or `handle.DenseSlotMap` ; the answer is `handle.SecondaryMap`. Keyed by ids its owner issues: an insert (`put`, `getOrPut` and their kin) whose receiver resolves to a field or variable declared with that type, or a `const` given it, and whose key is a place the same function steps up by a compile-time integer (`+=`, `+%=`), as written, through `@enumFromInt`, `@intCast`, `@truncate` or `@as`, or a local `const` made from it; the answer is `handle.DenseSlotMap`. A receiver, a key type or a step that does not resolve is no finding (a field through a parameter is the compilation's to type), and is counted not reached where no compiled root holds it. A keyed pool's `Handle` (its `Key` through `SlotPool`'s choice on its options) is not followed yet. A layout is a design decision, so it reports and never gates, in a file that imports aegis. |
 
 ### Rules a package declares
 
@@ -121,13 +119,13 @@ entries of the vocabulary, under the ids aegis declares. As aegis declares them 
 | A015 | ban | replaces | Io.File, Io.Dir, net.Stream, net.Server and process.Child held by value in a struct field: as its type, through optionals, arrays and error unions, or in the compiled by-value members of a container no selected file declares (std's `EnumArray(E, File)`, another package's), never into aegis's answers; such a container holds it as an owner only as a built type, a type function's instance, or where one of its functions closes it (`testing.TmpDir`), and one that never closes it holds a borrow (`process.Child.Cwd`, `Io.File.Reader`). A type `@Struct`, `@Union` or `@Tuple` builds is read by its compiled members, its site the field type written in place, else the builtin; one the compilation emits no type for is counted. |
 | A021 | ban, off by default | replaces | An unordered acquisition on aegis's guards, where the project selects ordering. |
 
-## The package vocabulary (version 2)
+## The package vocabulary (version 3)
 
-`pub const lint_rules = .{ .version = 2, .include = .{...}, .rules = .{...}, .governed = .{...}, .replaces = .{...} };`
-is a struct literal in a module root. glint reads it from its syntax, and resolves every reference in it by
+`pub const lint_rules = .{ .version = 3, .include = .{...}, .rules = .{...}, .governed = .{...}, .replaces = .{...},
+.layouts = .{...} };` is a struct literal in a module root. glint reads it from its syntax, and resolves every reference in it by
 declaration.
 
-- `.rules`: `.{ .id, .name, .kind = .ban | .hygiene, .reads = .governed | .exits | .replaces, .default, .purpose }`.
+- `.rules`: `.{ .id, .name, .kind = .ban | .hygiene, .reads = .governed | .exits | .replaces | .layouts, .default, .purpose }`.
   The package names its own ids. A run refuses one id two packages declare, and names the id and both files.
   Two revisions of one package in a program (its name and fingerprint the same) are one package: an id both
   declare is one rule. A file is held to the entries of the revisions it reaches. The rule's name, kind,
@@ -156,7 +154,27 @@ declaration.
   of the package where the file has none, under the module name the package's other files use. Any other answer
   is a malformed entry: no fix is made from a guess at how the answer is called.
 
-A `lint_rules` of a version other than 2 is read as no rules, its version a finding in the declarer. A part of
+- `.layouts` (version 3): `.{ .rule, .layout, .keys (with .keyed_by), .with, .why }`, a layout of data the package
+  has an answer for. A site is reported once, in the entry's own words, `.why`: glint names no package. The rule
+  that reads it is hygiene, since a layout is its author's to choose, and it binds each file that reaches the
+  package but the package's own. `.layout` is one of:
+  - `.freed_each`: a teardown that frees each element on its own: a `for` whose capture a call in its body
+    destroys or frees (an array of owned pointers or slices), or a `while` over a map's iterator whose body frees
+    the entry's `key_ptr.*`, or a `keyIterator`'s `key.*` (a map that owns a copy of every key). Purely syntactic.
+  - `.keyed_by`: a std hash map (a call std's `AutoHashMap`, `AutoHashMapUnmanaged`, `HashMap`, `HashMapUnmanaged`,
+    `array_hash_map.Auto` or `array_hash_map.Custom` makes) whose key type resolves, through aliases, to one of
+    `.keys`: a declaration, or `.{ .generic = F, .member = .Key }`, the member of every form of the type function
+    that has it. A key a type function gives under another name by a choice on its options is not followed yet.
+  - `.issued_keys`: an insert (`put`, `getOrPut` and their kin) into such a map, whose receiver resolves to a field
+    or variable declared with its type, or a `const` given it, and whose key is a place the same function steps up
+    by a compile-time integer (`+=`, `+%=`), as written, through `@enumFromInt`, `@intCast`, `@truncate` or `@as`,
+    or a local `const` made from it. A map `.keyed_by` names under the same rule is reported as that alone.
+
+  A receiver, a key type or a step that does not resolve is no finding (a field through a parameter is the
+  compilation's to type), and is counted not reached where no compiled root holds it.
+
+Versions 2 and 3 are both read: 3 adds `.layouts` and nothing else, and a root and what it includes are of one
+version. A `lint_rules` of any other is read as no rules, its version a finding in the declarer. A part of
 `lint_rules` glint cannot read is a malformed entry where it is written, and the declaring package's run is a
 run error. In a consumer, an unresolved reference inside a banned file is a finding.
 

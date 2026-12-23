@@ -1,20 +1,22 @@
 //! The rules a package declares in a module root (glint-design §12): `pub const lint_rules = .{
-//! .version = 2, ... }`, read once per root as the caller states the root's package (its name and
+//! .version = 3, ... }`, read once per root as the caller states the root's package (its name and
 //! fingerprint), every reference through the one resolver. A rule asks this reader; none reads a
 //! declaration's spelling to know what a package declares.
 //!
-//! Version 2 is two entry kinds and the rules that read them: `.rules` (each rule's id, name,
-//! kind, what it reads, its default), `.governed` (a type, its internal fields, its exits) and
-//! `.replaces` (a declaration, builtin or extern symbol a package's answer stands for).
+//! Version 2 is the rules and what they read: `.rules` (each rule's id, name, kind, what it reads,
+//! its default), `.governed` (a type, its internal fields, its exits) and `.replaces` (a
+//! declaration, builtin or extern symbol a package's answer stands for). Version 3 adds `.layouts`
+//! (a layout of data a package has an answer for), and nothing else: both are read.
 const std = @import("std");
 const binding = @import("binding.zig");
 const Ast = std.zig.Ast;
 const Project = @import("Project.zig");
 const Inventory = @import("Rule.zig");
 
-/// The vocabulary's version this reader knows. A root declaring another is read as no rules,
-/// with the version a problem: a finding in the declarer.
-pub const version: u64 = 2;
+/// The vocabulary's newest version this reader knows, and the oldest. A root declaring one outside
+/// them is read as no rules, with the version a problem: a finding in the declarer.
+pub const version: u64 = 3;
+pub const oldest_version: u64 = 2;
 
 /// A rule a package declares (`.rules`): the id a selection and a suppression name, the name its
 /// report gives, its kind, the entries it reads, whether a run selects it unasked, and its purpose.
@@ -94,6 +96,29 @@ pub const Replacement = struct {
     }
 };
 
+/// A layout of data a package has an answer for (`.layouts`), under the rule it names.
+pub const Layout = struct {
+    /// The id of the rule, one the package declares to read `layouts`.
+    rule: []const u8,
+    form: Form,
+    with: []const Reference,
+    /// What the rule says of a site.
+    why: []const u8,
+    file: Project.FileId,
+    node: Ast.Node.Index,
+
+    pub const Form = union(enum) {
+        /// `.freed_each`: a teardown that frees each element, or each key of a map, on its own
+        /// (OwnedElements).
+        freed_each,
+        /// `.keyed_by`, `.keys = .{ D, ... }`: a std hash map whose key type is one of these
+        /// declarations (HandleMaps).
+        keyed_by: []const binding.Decl,
+        /// `.issued_keys`: a std hash map keyed by ids its owner issues (HandleMaps).
+        issued_keys,
+    };
+};
+
 /// A package as the caller states one of its files to be: the name and fingerprint its
 /// `build.zig.zon` gives, wherever its tree is (a fork's copy under bay's cache is the package).
 /// A file the caller states nothing of is in the unnamed package, with every other such file.
@@ -148,14 +173,14 @@ pub const Problem = struct {
     /// The part of the rules it is in.
     part: Part = .version,
 
-    pub const Part = enum { version, rules, governed, replaces };
+    pub const Part = enum { version, rules, governed, replaces, layouts };
 
     pub const Why = enum {
-        /// `.version` is not this reader's (`version`), or an `.include` is of another version
+        /// `.version` is not one this reader reads (`version`), or an `.include` is of another version
         /// than the root: the rules are not read.
         unknown_version,
-        /// A replacement names a rule the package does not declare, or one declared to read
-        /// something else.
+        /// A replacement or a layout names a rule the package does not declare, or one declared to
+        /// read something else.
         unknown_rule,
         /// A rule id the package declares twice.
         duplicate_rule,
@@ -185,6 +210,7 @@ pub const Rules = struct {
     rule_table: []const Declared = &.{},
     governance: []const Governance = &.{},
     replacements: []const Replacement = &.{},
+    layouts: []const Layout = &.{},
     problems: []const Problem = &.{},
 };
 
@@ -209,6 +235,7 @@ pub fn of(gpa: std.mem.Allocator, project: *const Project, memo: *Memo, root: Pr
         found.rule_table = try reader.rule_table.toOwnedSlice(gpa);
         found.governance = try reader.governance.toOwnedSlice(gpa);
         found.replacements = try reader.replacements.toOwnedSlice(gpa);
+        found.layouts = try reader.layouts.toOwnedSlice(gpa);
         found.problems = try reader.problems.toOwnedSlice(gpa);
     }
     try memo.roots.put(gpa, root, found);
@@ -383,8 +410,10 @@ const Reader = struct {
     rule_table: std.ArrayList(Declared) = .empty,
     governance: std.ArrayList(Governance) = .empty,
     replacements: std.ArrayList(Replacement) = .empty,
-    /// Where each replacement names its rule, settled once every `.rules` is read.
-    named_rules: std.ArrayList(struct { file: Project.FileId, node: Ast.Node.Index }) = .empty,
+    layouts: std.ArrayList(Layout) = .empty,
+    /// Where each replacement and layout names its rule, and which part it is in, settled once
+    /// every `.rules` is read.
+    named_rules: std.ArrayList(struct { file: Project.FileId, node: Ast.Node.Index, id: []const u8, part: enum { replaces, layouts } }) = .empty,
 
     const Error = binding.Error;
 
@@ -411,7 +440,7 @@ const Reader = struct {
         for (literal.ast.fields) |field| if (std.mem.eql(u8, fieldName(t, field), "version")) {
             if (t.nodeTag(field) == .number_literal) declared = std.fmt.parseInt(u64, t.tokenSlice(t.nodeMainToken(field)), 10) catch 0;
         };
-        if (declared != version) return r.problem(decl.file, init, .unknown_version);
+        if (declared < oldest_version or declared > version) return r.problem(decl.file, init, .unknown_version);
         if (r.version == 0) r.version = declared;
         if (r.version != declared) return r.problem(decl.file, init, .unknown_version);
         return r.fields(decl.file, literal.ast.fields);
@@ -425,20 +454,27 @@ const Reader = struct {
                 try r.includes(file, field);
                 continue;
             }
-            const part = std.meta.stringToEnum(enum { rules, governed, replaces }, name) orelse {
+            const part = std.meta.stringToEnum(enum { rules, governed, replaces, layouts }, name) orelse {
                 try r.problem(file, field, .unknown_field);
                 continue;
             };
+            // Version 3's own: a reader of version 2 alone would refuse it, so this one does.
+            if (part == .layouts and r.version < 3) {
+                try r.problem(file, field, .unknown_field);
+                continue;
+            }
             r.part = switch (part) {
                 .rules => .rules,
                 .governed => .governed,
                 .replaces => .replaces,
+                .layouts => .layouts,
             };
             defer r.part = .version;
             for (try r.list(file, field) orelse continue) |entry| switch (part) {
                 .rules => try r.declaredRule(file, entry),
                 .governed => try r.governedType(file, entry),
                 .replaces => try r.replacement(file, entry),
+                .layouts => try r.layout(file, entry),
             };
         }
     }
@@ -475,6 +511,9 @@ const Reader = struct {
         }
         if (given.count() != std.enums.values(RuleField).len) try r.problem(file, node, .malformed);
         if (r.problems.items.len != before) return;
+        // Version 3's own, and hygiene alone: a layout is a choice its author makes, so a site
+        // glint does not know is never held to it, as a ban's is.
+        if (entry.reads == .layouts and (r.version < 3 or entry.kind != .hygiene)) return r.problem(file, node, .malformed);
         for (r.rule_table.items) |earlier| if (std.mem.eql(u8, earlier.id, entry.id)) return r.problem(file, node, .duplicate_rule);
         try r.rule_table.append(r.gpa, entry);
     }
@@ -639,19 +678,110 @@ const Reader = struct {
             entry.held = true;
         }
         if (drop_in) |at| entry.drop_in = try r.dropIn(file, at, entry);
-        try r.named_rules.append(r.gpa, .{ .file = file, .node = rule_node.? });
+        try r.named_rules.append(r.gpa, .{ .file = file, .node = rule_node.?, .id = entry.rule, .part = .replaces });
         try r.replacements.append(r.gpa, entry);
     }
 
-    /// Each replacement's rule, once every `.rules` the root includes is read: one the package
-    /// declares, to read `replaces`.
+    const LayoutField = enum { rule, layout, keys, with, why };
+
+    /// `.{ .rule = .A0xx, .layout = .freed_each | .keyed_by | .issued_keys, .keys = .{ ... },
+    /// .with = D | .{ D, ... }, .why = "..." }`, `.keys` with `.keyed_by` alone. An entry with a
+    /// problem is not read.
+    fn layout(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!void {
+        const t = r.tree(file);
+        var buffer: [2]Ast.Node.Index = undefined;
+        const literal = t.fullStructInit(&buffer, node) orelse return r.problem(file, node, .malformed);
+        const before = r.problems.items.len;
+        var entry: Layout = .{ .rule = "", .form = .freed_each, .with = &.{}, .why = "", .file = file, .node = node };
+        var rule_node: ?Ast.Node.Index = null;
+        var form: ?std.meta.Tag(Layout.Form) = null;
+        var keys: ?Ast.Node.Index = null;
+        for (literal.ast.fields) |field| {
+            const which = std.meta.stringToEnum(LayoutField, fieldName(t, field)) orelse {
+                try r.problem(file, field, .unknown_field);
+                continue;
+            };
+            switch (which) {
+                .rule => {
+                    entry.rule = try r.enumLiteral(file, field);
+                    rule_node = field;
+                },
+                .layout => form = try r.choice(std.meta.Tag(Layout.Form), file, field),
+                .keys => keys = field,
+                .with => entry.with = try r.references(file, field),
+                .why => entry.why = try r.string(file, field),
+            }
+        }
+        if (r.problems.items.len != before) return;
+        // The rule, the layout, an answer and why; and the keys of a layout read by them.
+        const named = rule_node orelse return r.problem(file, node, .malformed);
+        const given = form orelse return r.problem(file, node, .malformed);
+        if (entry.with.len == 0 or entry.why.len == 0) return r.problem(file, node, .malformed);
+        if ((given == .keyed_by) != (keys != null)) return r.problem(file, keys orelse node, .malformed);
+        entry.form = switch (given) {
+            .freed_each => .freed_each,
+            .issued_keys => .issued_keys,
+            .keyed_by => .{ .keyed_by = try r.keyTypes(file, keys.?) },
+        };
+        if (r.problems.items.len != before) return;
+        try r.named_rules.append(r.gpa, .{ .file = file, .node = named, .id = entry.rule, .part = .layouts });
+        try r.layouts.append(r.gpa, entry);
+    }
+
+    /// `.keys = .{ D, .{ .generic = F, .member = .Key }, ... }`: the package's key types, each
+    /// where its aliases end. A type function's forms may differ (a pool with a generation gives a
+    /// key, one without gives none), so a member is that of every form that has it, as a governed
+    /// name is (`namedMembers`).
+    fn keyTypes(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error![]const binding.Decl {
+        const all = (try r.list(file, node)) orelse return &.{};
+        if (all.len == 0) try r.problem(file, node, .malformed);
+        var found: std.ArrayList(binding.Decl) = .empty;
+        for (all) |each| {
+            const made = switch (try r.memberOf(file, each)) {
+                .member => |made| made,
+                .not => {
+                    if ((try r.resolved(file, each, .own)).declaration()) |decl| try found.append(r.gpa, decl);
+                    continue;
+                },
+                .unresolved => {
+                    try r.problem(file, each, .unresolved);
+                    continue;
+                },
+            };
+            var forms: usize = 0;
+            for (try r.containersOf(made.function)) |container| {
+                const decl = binding.member(r.project, container, made.name) orelse continue;
+                forms += 1;
+                const end = (try r.originOf(file, each, decl)) orelse break;
+                if (!try r.belongs(end, .own)) {
+                    try r.problem(file, each, .foreign);
+                    break;
+                }
+                try found.append(r.gpa, end);
+            }
+            if (forms == 0) try r.problem(file, each, .unresolved);
+        }
+        return found.toOwnedSlice(r.gpa);
+    }
+
+    /// Each replacement's and layout's rule, once every `.rules` the root includes is read: one
+    /// the package declares, to read that part.
     fn settleRules(r: *Reader) Error!void {
-        r.part = .replaces;
         defer r.part = .version;
-        for (r.replacements.items, r.named_rules.items) |entry, at| {
+        for (r.named_rules.items) |named| {
+            const reads: Declared.Reads = switch (named.part) {
+                .replaces => .replaces,
+                .layouts => .layouts,
+            };
             for (r.rule_table.items) |declared| {
-                if (std.mem.eql(u8, declared.id, entry.rule) and declared.reads == .replaces) break;
-            } else try r.problem(at.file, at.node, .unknown_rule);
+                if (std.mem.eql(u8, declared.id, named.id) and declared.reads == reads) break;
+            } else {
+                r.part = switch (named.part) {
+                    .replaces => .replaces,
+                    .layouts => .layouts,
+                };
+                try r.problem(named.file, named.node, .unknown_rule);
+            }
         }
     }
 
@@ -982,6 +1112,20 @@ const Reader = struct {
     /// What a `.{ .generic = F, .member = .m }` names: the member `m` of the container the type
     /// function `F` returns; `.not` where `node` is no such literal.
     fn generic(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!union(enum) { not, decl: binding.Decl, unresolved } {
+        const made = switch (try r.memberOf(file, node)) {
+            .not => return .not,
+            .unresolved => return .unresolved,
+            .member => |made| made,
+        };
+        // A type function returning one container per build is no one container to read a
+        // member of.
+        const container = (try r.containerOf(made.function)) orelse return .unresolved;
+        return if (binding.member(r.project, container, made.name)) |decl| .{ .decl = decl } else .unresolved;
+    }
+
+    /// The type function and the member's name a `.{ .generic = F, .member = .m }` is written
+    /// with; `.not` where `node` is no such literal.
+    fn memberOf(r: *Reader, file: Project.FileId, node: Ast.Node.Index) Error!union(enum) { not, unresolved, member: struct { function: binding.Decl, name: []const u8 } } {
         const t = r.tree(file);
         var buffer: [2]Ast.Node.Index = undefined;
         const literal = t.fullStructInit(&buffer, node) orelse return .not;
@@ -995,19 +1139,16 @@ const Reader = struct {
                 member = t.tokenSlice(t.nodeMainToken(field));
             } else return .not;
         }
+        const name = member orelse return .not;
         const named = switch (try binding.definition(r.gpa, r.project, file, function orelse return .not)) {
             .decl => |decl| decl,
             .none, .typed, .unknown => return .unresolved,
         };
         // Through aliases to the type function (`pub const Guarded = sync.Guarded;`).
-        const made_by = switch (try binding.origin(r.gpa, r.project, named)) {
-            .decl => |decl| decl,
-            .none, .unknown => return .unresolved,
+        return switch (try binding.origin(r.gpa, r.project, named)) {
+            .decl => |decl| .{ .member = .{ .function = decl, .name = name } },
+            .none, .unknown => .unresolved,
         };
-        // A type function returning one container per build is no one container to read a
-        // member of.
-        const container = (try r.containerOf(made_by)) orelse return .unresolved;
-        return if (binding.member(r.project, container, member orelse return .not)) |decl| .{ .decl = decl } else .unresolved;
     }
 
     /// The elements of a list literal (`.{ a, b }`, `.{}`), or null, a problem, for anything else.
@@ -1135,7 +1276,7 @@ test "a version 2 root is read by declaration: its rules, a type function govern
     defer f.deinit();
     const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
     try std.testing.expectEqual(@as(usize, 0), rules.problems.len);
-    try std.testing.expectEqual(version, rules.version);
+    try std.testing.expectEqual(@as(u64, 2), rules.version);
     try std.testing.expectEqual(@as(usize, 2), rules.rule_table.len);
     try std.testing.expectEqualStrings("X001", rules.rule_table[0].id);
     try std.testing.expectEqual(Declared.Reads.governed, rules.rule_table[0].reads);
@@ -1215,6 +1356,72 @@ test "what a version 2 root cannot name is a problem where it is written, one ea
             return err;
         };
         try std.testing.expectEqual(case[1], rules.problems[0].why);
+    }
+}
+
+test "a layout's keys are the member every form of a type function that has it declares, and what version 3 does not read of an entry is one problem" {
+    const head =
+        \\const std = @import("std");
+        \\pub const Plain = struct { n: u32 };
+        \\pub const Named = Plain;
+        \\fn Keyed(comptime T: type) type {
+        \\    return struct { value: T, pub const Key = struct { slot: u32, turn: u64 }; };
+        \\}
+        \\fn Indexed(comptime T: type) type {
+        \\    return struct { value: T, pub const Handle = enum(u32) { _ }; };
+        \\}
+        \\pub fn Slots(comptime T: type, comptime keyed: bool) type {
+        \\    return if (keyed) Keyed(T) else Indexed(T);
+        \\}
+        \\pub fn Dense(comptime T: type) type {
+        \\    return struct { value: T, const Primary = Slots(u32, true); pub const Key = Primary.Key; };
+        \\}
+        \\
+    ;
+    const rule = ".rules = .{.{ .id = .X005, .name = \"n\", .kind = .hygiene, .reads = .layouts, .default = true, .purpose = \"p\" }}, ";
+    const answer = ".with = Slots, .why = \"w\" }}";
+    for ([_]struct { []const u8, []const u8, ?Problem.Why, usize }{
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .freed_each, " ++ answer, null, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .issued_keys, " ++ answer, null, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{ .{ .generic = Slots, .member = .Key }, Named }, " ++ answer, null, 2 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{.{ .generic = Dense, .member = .Key }}, " ++ answer, null, 1 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{.{ .generic = Slots, .member = .None }}, " ++ answer, .unresolved, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{std.Io.Mutex}, " ++ answer, .foreign, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, " ++ answer, .malformed, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .keyed_by, .keys = .{}, " ++ answer, .malformed, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .freed_each, .keys = .{Named}, " ++ answer, .malformed, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .scattered, " ++ answer, .malformed, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X005, .layout = .freed_each, .why = \"w\" }}", .malformed, 0 },
+        .{ "3", rule ++ ".layouts = .{.{ .rule = .X006, .layout = .freed_each, " ++ answer, .unknown_rule, 0 },
+        .{ "3", ".rules = .{.{ .id = .X005, .name = \"n\", .kind = .ban, .reads = .layouts, .default = true, .purpose = \"p\" }}", .malformed, 0 },
+        .{ "2", ".rules = .{.{ .id = .X005, .name = \"n\", .kind = .hygiene, .reads = .layouts, .default = true, .purpose = \"p\" }}", .malformed, 0 },
+        .{ "2", ".layouts = .{}", .unknown_field, 0 },
+        .{ "4", ".layouts = .{}", .unknown_version, 0 },
+    }) |case| {
+        const source = try std.mem.concat(std.testing.allocator, u8, &.{ head, "pub const lint_rules = .{ .version = ", case[0], ", ", case[1], " };\n" });
+        defer std.testing.allocator.free(source);
+        var f: Fixture = undefined;
+        try f.init(&.{
+            .{ .name = "pkg/root.zig", .package = "pkg", .fingerprint = 7, .bytes = source },
+            .{ .name = "std", .bytes = fake_std_v2, .selected = false },
+        }, &.{.{ .from = 0, .spelling = "std", .target = 1 }});
+        defer f.deinit();
+        const rules = try of(f.arena.allocator(), &f.project, &f.memo, f.project.sources[0].id);
+        errdefer std.debug.print("case: {s} {s}\n", .{ case[0], case[1] });
+        try std.testing.expectEqual(@as(usize, if (case[2] == null) 0 else 1), rules.problems.len);
+        if (case[2]) |why| {
+            try std.testing.expectEqual(why, rules.problems[0].why);
+            continue;
+        }
+        try std.testing.expectEqual(@as(usize, 1), rules.layouts.len);
+        switch (rules.layouts[0].form) {
+            .keyed_by => |keys| {
+                try std.testing.expectEqual(case[3], keys.len);
+                // The key itself, through the dense form's alias and the choice of forms.
+                if (keys.len == 1) try std.testing.expectEqualStrings("Key", f.declName(keys[0])) else try std.testing.expectEqualStrings("Plain", f.declName(keys[1]));
+            },
+            .freed_each, .issued_keys => try std.testing.expectEqual(@as(usize, 0), case[3]),
+        }
     }
 }
 

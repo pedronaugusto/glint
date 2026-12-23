@@ -18,6 +18,7 @@ const PackageRules = @import("PackageRules.zig");
 const Places = @import("Places.zig");
 const RuleReach = @import("RuleReach.zig");
 const Replaced = @import("Replaced.zig");
+const Layouts = @import("Layouts.zig");
 const GovernedState = @import("GovernedState.zig");
 
 a: std.mem.Allocator,
@@ -185,6 +186,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
                     .replaces => try Replaced.check(&context, here),
                     .governed => try GovernedState.check(&context, here),
                     .exits => try GovernedState.exits(&context, here),
+                    .layouts => try Layouts.check(&context, here),
                 }
                 _ = scratch.reset(.free_all);
             }

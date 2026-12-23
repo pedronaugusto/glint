@@ -100,9 +100,7 @@ vocabulary, the configuration, run errors, and what glint does not claim.
   prints, identifying integers of one type that may stand for one another (P008), a pointer into the frame
   returned (P009), a call handed the place a compound assignment updates (Z057), a stat or read on a file
   opened write-only (Z058), a directory iterated that was opened without `.iterate` (Z059), a
-  descriptor duplicated onto a number the source fixes (Z060), standard output or error written through a positional writer (P014), a container whose teardown
-  frees each element on its own (P015) and a std hash map keyed by issued ids or another container's keys
-  (P016), both off by default and reported where the family policy turns them on, and the
+  descriptor duplicated onto a number the source fixes (Z060), standard output or error written through a positional writer (P014), and the
   breadth rules Z035-Z056 (same operands, constant conditions, narrow
   arithmetic widened, large stack arrays, NaN and inexact float comparisons, and more).
 - **Not in scope**: proving that a program cannot panic, tracking input or overflow, or the lifetime of a

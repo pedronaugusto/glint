@@ -1,21 +1,20 @@
-//! Family policy, reported: a std hash map whose keys are handles, which hashing finds slower
-//! than a slot does. Read from the map's type, a call std's `AutoHashMap`, `AutoHashMapUnmanaged`,
-//! `HashMap`, `HashMapUnmanaged`, `array_hash_map.Auto` or `array_hash_map.Custom` makes:
-//! - keyed by another container's keys: its key type resolves, through aliases, to the `Key` of
-//!   aegis's `handle.SlotPool` or `handle.DenseSlotMap`. Each key carries its slot, so
-//!   `handle.SecondaryMap` holds the value at that slot and finds it by the whole key.
-//! - keyed by ids its owner issues: an insert (`put`, `getOrPut` and their kin) into a field or
-//!   variable declared with that type, or with a `const` given it, whose key is a place the same
-//!   function steps up by a compile-time integer (`next += 1`), as written, through
-//!   `@enumFromInt`, `@intCast`, `@truncate` or `@as`, or as the value of a local `const` made
-//!   from it. `handle.DenseSlotMap` issues the key itself and keeps the values dense.
-//! Each is measured: under churn a std map keyed so takes hundreds of times as long as the aegis
-//! container (aegis's bench/replaces.zig). The layout is a design decision, so the rule reports
-//! and never gates, and it binds only in a file that imports aegis, which has the answer. What
-//! does not resolve is silent: a key type, a receiver or a step glint does not know (a field
-//! reached through a parameter is the compilation's to type), a counter stepped in another
-//! function, and a keyed pool's `Handle`, its `Key` under another name, which `SlotPool` gives
-//! through a choice on its options that a member read does not follow yet.
+//! The layouts `.keyed_by` and `.issued_keys` (Layouts): a std hash map whose keys are handles,
+//! which hashing finds slower than a slot does. Read from the map's type, a call std's
+//! `AutoHashMap`, `AutoHashMapUnmanaged`, `HashMap`, `HashMapUnmanaged`, `array_hash_map.Auto` or
+//! `array_hash_map.Custom` makes:
+//! - `.keyed_by`: its key type resolves, through aliases, to one of the declarations the entry
+//!   names, another container's keys. Each carries its slot, so a map beside that container holds
+//!   the value at that slot and finds it by the whole key.
+//! - `.issued_keys`: an insert (`put`, `getOrPut` and their kin) into a field or variable declared
+//!   with that type, or with a `const` given it, whose key is a place the same function steps up by
+//!   a compile-time integer (`next += 1`), as written, through `@enumFromInt`, `@intCast`,
+//!   `@truncate` or `@as`, or as the value of a local `const` made from it: ids the map's owner
+//!   issues, which a container that issues its own keys would keep dense.
+//! The answer is the declaring package's to name (`why`), and to measure. What does not resolve is
+//! silent: a key type, a receiver or a step glint does not know (a field reached through a
+//! parameter is the compilation's to type), a counter stepped in another function, and a key a
+//! type function gives under another name through a choice on its options, which a member read does
+//! not follow yet.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const binding = @import("binding.zig");
@@ -28,8 +27,8 @@ const syntax = @import("syntax.zig");
 /// std's hash map types, by their paths from std's root: each takes the key type first.
 const maps = [_][]const u8{ "AutoHashMap", "AutoHashMapUnmanaged", "HashMap", "HashMapUnmanaged", "array_hash_map.Auto", "array_hash_map.Custom" };
 
-/// aegis's keys that carry their slot, by their paths from aegis's root.
-const slot_keys = [_][]const u8{ "handle.SlotPool.Key", "handle.DenseSlotMap.Key" };
+/// One `.keyed_by` entry: the key types' declarations, and what is said of a map keyed by one.
+pub const Keyed = struct { keys: []const binding.Decl, why: []const u8 };
 
 /// A std map's inserts, as the map's own methods: each's name and where its key is among the
 /// call's written arguments, from the last (`put(key, value)`, `getOrPut(key)`, with or without
@@ -41,25 +40,19 @@ const inserts = [_]Insert{
     .{ "getOrPutAssumeCapacity", 1 },
 };
 
-pub fn check(c: *Context, rule: Rule) Context.Error!void {
-    // The rule points at aegis's containers: it binds where the file can import aegis.
-    if (c.project.imported(c.file, "aegis") == null) return;
+/// Reports under `rule` each map keyed by one of `keyed`'s types, and, given `issued_why`, each
+/// insert of an issued id into any other.
+pub fn check(c: *Context, rule: Rule, keyed: []const Keyed, issued_why: ?[]const u8) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
-    var keys: std.ArrayList(binding.Decl) = .empty;
-    for (slot_keys) |path| switch (try Governed.declarations(c, "aegis", path)) {
-        .decls => |decls| try keys.appendSlice(c.allocator, decls),
-        // Report-level policy: what glint does not know is no report.
-        .none, .unknown => {},
-    };
     for (try c.callsIn(c.file)) |call| {
         if (!try isMap(c, rule, call.node)) continue;
         const args = call.written orelse continue;
         if (args.len == 0) continue;
-        if (try isSlotKey(c, rule, args[0], keys.items)) {
-            try c.at(rule, tree.nodeMainToken(call.node), "a map keyed by another container's keys: each key carries its slot, so aegis handle.SecondaryMap holds the value there and finds it by the whole key, with no hashing");
+        if (keyed.len != 0) if (try keyedBy(c, rule, args[0], keyed)) |why| {
+            try c.at(rule, tree.nodeMainToken(call.node), why);
             continue;
-        }
-        try issuedKeys(c, rule, call.node);
+        };
+        if (issued_why) |why| try issuedKeys(c, rule, call.node, why);
     }
 }
 
@@ -69,27 +62,28 @@ fn isMap(c: *Context, rule: Rule, node: Ast.Node.Index) Context.Error!bool {
     return false;
 }
 
-/// Whether the type at `node` is, through its aliases, one of aegis's slot keys.
-fn isSlotKey(c: *Context, rule: Rule, node: Ast.Node.Index, keys: []const binding.Decl) Context.Error!bool {
+/// What the first of `keyed` that names the type at `node`, through its aliases, says of it; null
+/// where none does.
+fn keyedBy(c: *Context, rule: Rule, node: Ast.Node.Index, keyed: []const Keyed) Context.Error!?[]const u8 {
     const named = switch (try c.definition(c.file, node)) {
         .decl => |decl| decl,
-        .none => return false,
+        .none => return null,
         .unknown => |why| {
             try c.undecidedAt(rule, c.project.at(c.file).file.tree.nodeMainToken(node), why);
-            return false;
+            return null;
         },
     };
     const origin = switch (try c.origin(named)) {
         .decl => |decl| decl,
         .none => named,
-        .unknown => return false,
+        .unknown => return null,
     };
-    for (keys) |key| if (std.meta.eql(key, origin)) return true;
-    return false;
+    for (keyed) |each| for (each.keys) |key| if (std.meta.eql(key, origin)) return each.why;
+    return null;
 }
 
-/// Every insert into a holder of the map type `made` whose key is issued.
-fn issuedKeys(c: *Context, rule: Rule, made: Ast.Node.Index) Context.Error!void {
+/// Every insert into a holder of the map type `made` whose key is issued, reported as `why`.
+fn issuedKeys(c: *Context, rule: Rule, made: Ast.Node.Index, why: []const u8) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     const holders = try holdersOf(c, made);
     if (holders.len == 0) return;
@@ -108,13 +102,13 @@ fn issuedKeys(c: *Context, rule: Rule, made: Ast.Node.Index) Context.Error!void 
         const held = switch (try c.definition(c.file, receiver)) {
             .decl => |decl| decl,
             .none => continue,
-            .unknown => |why| {
-                try c.undecidedAt(rule, tree.nodeMainToken(node), why);
+            .unknown => |unread| {
+                try c.undecidedAt(rule, tree.nodeMainToken(node), unread);
                 continue;
             },
         };
         for (holders) |holder| if (std.meta.eql(holder, held)) {
-            if (try issued(c, node, call.ast.params[call.ast.params.len - from_last])) try c.at(rule, tree.nodeMainToken(node), "a map keyed by ids its owner issues: aegis handle.DenseSlotMap issues the key itself and keeps the values dense, with no hashing");
+            if (try issued(c, node, call.ast.params[call.ast.params.len - from_last])) try c.at(rule, tree.nodeMainToken(node), why);
             break;
         };
     }
@@ -256,73 +250,84 @@ const fixture_std =
     \\pub const AutoHashMap = hash_map.AutoHashMap;
 ;
 
-/// aegis's handle containers as aegis writes them: a keyed pool's key, an indexed pool's bare
-/// index, a dense map keyed by a keyed pool's key.
-const fixture_aegis =
-    \\pub const handle = struct {
-    \\    pub const SlotOptions = struct { generation: ?type = null };
-    \\    pub fn SlotPool(comptime T: type, comptime Tag: type, comptime options: SlotOptions) type { return if (options.generation) |G| Keyed(T, Tag, G) else Indexed(T, Tag); }
-    \\    fn Indexed(comptime T: type, comptime Tag: type) type { return struct { t: T, pub const Handle = enum(u32) { _, const Brand = Tag; }; }; }
-    \\    fn Keyed(comptime T: type, comptime Tag: type, comptime G: type) type { return struct { t: T, pub const Key = struct { pub const Brand = Tag; index: usize, generation: G }; pub const Handle = Key; }; }
-    \\    pub fn DenseSlotMap(comptime T: type, comptime Tag: type) type { return struct { t: T, const Primary = SlotPool(usize, Tag, .{ .generation = u64 }); pub const Key = Primary.Key; }; }
+/// A package of handle containers: a pool's key where it keeps a generation, else its bare index,
+/// and a dense map keyed by such a pool's key. Its `lint_rules` name both.
+const fixture_pools =
+    \\pub const Options = struct { generation: ?type = null };
+    \\pub fn Slots(comptime T: type, comptime Tag: type, comptime options: Options) type { return if (options.generation) |G| Keyed(T, Tag, G) else Indexed(T, Tag); }
+    \\fn Indexed(comptime T: type, comptime Tag: type) type { return struct { t: T, pub const Handle = enum(u32) { _, const Brand = Tag; }; }; }
+    \\fn Keyed(comptime T: type, comptime Tag: type, comptime G: type) type { return struct { t: T, pub const Key = struct { pub const Brand = Tag; index: usize, generation: G }; pub const Handle = Key; }; }
+    \\pub fn Dense(comptime T: type, comptime Tag: type) type { return struct { t: T, const Primary = Slots(usize, Tag, .{ .generation = u64 }); pub const Key = Primary.Key; }; }
+    \\pub const lint_rules = .{
+    \\    .version = 3,
+    \\    .rules = .{.{ .id = .X005, .name = "handle maps", .kind = .hygiene, .reads = .layouts, .default = true, .purpose = "p" }},
+    \\    .layouts = .{
+    \\        .{ .rule = .X005, .layout = .keyed_by, .keys = .{ .{ .generic = Slots, .member = .Key }, .{ .generic = Dense, .member = .Key } }, .with = Dense, .why = "beside" },
+    \\        .{ .rule = .X005, .layout = .issued_keys, .with = Dense, .why = "dense" },
+    \\    },
     \\};
 ;
 
-/// The rule's findings in `source`, a file that can import aegis when `with_aegis`.
-fn expectFindings(source: []const u8, with_aegis: bool, expected: usize) !void {
+/// Both layouts, as the project's third file, `fixture_pools`, declares them.
+fn checkDeclared(c: *Context, rule: Rule) Context.Error!void {
+    var keyed: std.ArrayList(Keyed) = .empty;
+    var issued_why: ?[]const u8 = null;
+    for ((try c.packageRules(c.project.sources[2].id)).layouts) |layout| switch (layout.form) {
+        .keyed_by => |keys| try keyed.append(c.allocator, .{ .keys = keys, .why = layout.why }),
+        .issued_keys => issued_why = layout.why,
+        .freed_each => {},
+    };
+    return check(c, rule, keyed.items, issued_why);
+}
+
+/// The layouts' sites in `source`, a file that imports the package, each reported as `why`.
+fn expectFindings(source: []const u8, why: []const u8, expected: usize) !void {
     const gpa = std.testing.allocator;
-    const mappings: []const Project.Import = if (with_aegis)
-        &.{ .{ .from = 0, .target = 1, .spelling = "std" }, .{ .from = 0, .target = 2, .spelling = "aegis" } }
-    else
-        &.{.{ .from = 0, .target = 1, .spelling = "std" }};
     var project = try Project.init(gpa, &.{
         .{ .name = "fixture", .stem = "Fixture", .bytes = source },
         .{ .name = "standard", .bytes = fixture_std, .selected = false },
-        .{ .name = "aegis", .bytes = fixture_aegis, .selected = false },
-    }, mappings, .{});
+        .{ .name = "pools", .package = "pools", .fingerprint = 7, .bytes = fixture_pools, .selected = false },
+    }, &.{ .{ .from = 0, .target = 1, .spelling = "std" }, .{ .from = 0, .target = 2, .spelling = "pools" } }, .{});
     defer project.deinit();
-    var found = try breadth.run(gpa, &project, project.sources[0].id, check);
+    var found = try breadth.run(gpa, &project, project.sources[0].id, checkDeclared);
     defer found.deinit(gpa);
     try std.testing.expectEqual(expected, found.messages.items.len);
+    for (found.messages.items) |message| try std.testing.expectEqualStrings(why, message);
     try std.testing.expectEqual(@as(usize, 0), found.refused);
 }
 
-const prelude = "const std = @import(\"std\"); const aegis = @import(\"aegis\"); const Tag = struct {};\n";
+const prelude = "const std = @import(\"std\"); const pools = @import(\"pools\"); const Tag = struct {};\n";
 
-test "breadth: handle maps: a std map keyed by a keyed aegis container's keys reported" {
-    try expectFindings(prelude ++ "const Things = aegis.handle.DenseSlotMap(u32, Tag); const S = struct { names: std.AutoHashMapUnmanaged(Things.Key, []const u8) = .empty };", true, 1);
-    try expectFindings(prelude ++ "const Pool = aegis.handle.SlotPool(u32, Tag, .{ .generation = u64 }); const Key = Pool.Key; const S = struct { a: std.AutoHashMapUnmanaged(Key, u8) = .empty, b: std.AutoHashMap(Pool.Key, u8) };", true, 2);
+test "breadth: handle maps: a std map keyed by another container's keys reported" {
+    try expectFindings(prelude ++ "const Things = pools.Dense(u32, Tag); const S = struct { names: std.AutoHashMapUnmanaged(Things.Key, []const u8) = .empty };", "beside", 1);
+    try expectFindings(prelude ++ "const Pool = pools.Slots(u32, Tag, .{ .generation = u64 }); const Key = Pool.Key; const S = struct { a: std.AutoHashMapUnmanaged(Key, u8) = .empty, b: std.AutoHashMap(Pool.Key, u8) };", "beside", 2);
 }
 
-test "breadth: handle maps: a std map keyed by a value, or by a Key aegis does not declare, not reported" {
-    try expectFindings(prelude ++ "const Mine = struct { pub const Key = u32; }; const S = struct { m: std.AutoHashMapUnmanaged(Mine.Key, u8) = .empty, n: std.AutoHashMapUnmanaged([4]u8, u8) = .empty };", true, 0);
+test "breadth: handle maps: a std map keyed by a value, or by a Key the package does not declare, not reported" {
+    try expectFindings(prelude ++ "const Mine = struct { pub const Key = u32; }; const S = struct { m: std.AutoHashMapUnmanaged(Mine.Key, u8) = .empty, n: std.AutoHashMapUnmanaged([4]u8, u8) = .empty };", "dense", 0);
 }
 
 test "breadth: handle maps: a std map keyed by ids its owner issues reported" {
-    // aegis's bench: a local map, the counter stepped after the put.
-    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 0; try map.put(gpa, next, 1); next += 1; }", true, 1);
+    // A local map, the counter stepped after the put.
+    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 0; try map.put(gpa, next, 1); next += 1; }", "dense", 1);
     // A managed map made by init, the key the counter itself.
-    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map = std.AutoHashMap(u32, u8).init(gpa); var n: u32 = 0; while (n < 4) { try map.put(n, 0); n += 1; } }", true, 1);
+    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map = std.AutoHashMap(u32, u8).init(gpa); var n: u32 = 0; while (n < 4) { try map.put(n, 0); n += 1; } }", "dense", 1);
     // A map through a type const, the id a local const made from the counter through @enumFromInt.
-    try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const Ids = std.AutoHashMapUnmanaged(Id, u8); pub fn f(gpa: anytype) !void { var ids: Ids = .empty; var next: u32 = 0; const id: Id = @enumFromInt(next); next +%= 1; try ids.put(gpa, id, 0); }", true, 1);
+    try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const Ids = std.AutoHashMapUnmanaged(Id, u8); pub fn f(gpa: anytype) !void { var ids: Ids = .empty; var next: u32 = 0; const id: Id = @enumFromInt(next); next +%= 1; try ids.put(gpa, id, 0); }", "dense", 1);
 }
 
 test "breadth: handle maps: ids handed in, stepped elsewhere or down, and a put on another value not reported" {
-    try expectFindings(prelude ++ "pub fn f(gpa: anytype, id: u32) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, id, 0); }", true, 0);
-    try expectFindings(prelude ++ "var next: u32 = 0; fn step() void { next += 1; } pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, next, 0); }", true, 0);
-    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 9; try map.put(gpa, next, 1); next -= 1; }", true, 0);
-    try expectFindings(prelude ++ "const Fs = struct { pub fn put(_: *Fs, id: u32, v: u8) !void { _ = id; _ = v; } }; pub fn f(fs: *Fs) !void { var id: u32 = 0; try fs.put(id, 0); id += 1; }", true, 0);
-}
-
-test "breadth: handle maps: a file that cannot import aegis gets no finding" {
-    try expectFindings("const std = @import(\"std\");\npub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 0; try map.put(gpa, next, 1); next += 1; }", false, 0);
+    try expectFindings(prelude ++ "pub fn f(gpa: anytype, id: u32) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, id, 0); }", "dense", 0);
+    try expectFindings(prelude ++ "var next: u32 = 0; fn step() void { next += 1; } pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, next, 0); }", "dense", 0);
+    try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 9; try map.put(gpa, next, 1); next -= 1; }", "dense", 0);
+    try expectFindings(prelude ++ "const Fs = struct { pub fn put(_: *Fs, id: u32, v: u8) !void { _ = id; _ = v; } }; pub fn f(fs: *Fs) !void { var id: u32 = 0; try fs.put(id, 0); id += 1; }", "dense", 0);
 }
 
 test "breadth: handle maps: an indexed pool's handle, a bare index, not reported" {
-    try expectFindings(prelude ++ "const Pool = aegis.handle.SlotPool(u32, Tag, .{}); const S = struct { m: std.AutoHashMapUnmanaged(Pool.Handle, u8) = .empty };", true, 0);
+    try expectFindings(prelude ++ "const Pool = pools.Slots(u32, Tag, .{}); const S = struct { m: std.AutoHashMapUnmanaged(Pool.Handle, u8) = .empty };", "dense", 0);
 }
 
 test "breadth: handle maps: a field reached through a parameter is the compilation's to type, so a plain run is silent" {
-    // test/soundness/P016/field/issued_ids reports it with the compiled facts.
-    try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const S = struct { ids: std.AutoHashMapUnmanaged(Id, u8) = .empty, next: u32 = 0, pub fn add(self: *S, gpa: anytype) !Id { const id: Id = @enumFromInt(self.next); self.next += 1; try self.ids.put(gpa, id, 0); return id; } };", true, 0);
+    // test/soundness/X005/field/issued_ids reports it with the compiled facts.
+    try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const S = struct { ids: std.AutoHashMapUnmanaged(Id, u8) = .empty, next: u32 = 0, pub fn add(self: *S, gpa: anytype) !Id { const id: Id = @enumFromInt(self.next); self.next += 1; try self.ids.put(gpa, id, 0); return id; } };", "dense", 0);
 }

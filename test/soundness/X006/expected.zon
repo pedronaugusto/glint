@@ -1,0 +1,7 @@
+.{
+    // X006 is the vocabulary's `.freed_each` layout (hygiene), declared by each case's module: a
+    // loop's own capture freed or destroyed in its body. Purely syntactic, so its cases are the
+    // two loops it reads.
+    .no_hole = .{ .assignment, .destructure, .field, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .field, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory, .branch },
+}

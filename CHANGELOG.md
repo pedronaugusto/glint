@@ -10,6 +10,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A seam's `file` and a test input's `path` are sweep's patterns, in git's syntax, matched against the whole path from the configuration's directory. `[` opens a class and `\` escapes, each a character as any other before; a `**` that is no part of its own (`src/a**`) stays within one part, where it was any run of characters. A pattern sweep refuses (`src/[ab`) ends the run, which names it and the byte; `run` returns `InvalidPattern` or `PatternTooLong`.
 - `Config.seamOf` and `Config.testInput` are gone: a run compiles the patterns once and matches each file by them.
 - `glint.token` is gone. What a file imports is `Project.importsOf`; imports read from the tokens alone, before a project is made, are gantry's.
+- P015 and P016 are gone, and with them the last package glint knew by name. A package that has an answer to those layouts declares them in its `lint_rules` (`.reads = .layouts`), as aegis does; a `glint.json` that names either is refused until the line is dropped or names the package's rule.
 - glint requires Zig 0.17.1, as sweep does.
 - `glint.cli.configure`, `cli.Configuration`, `cli.Configured` and `cli.ConfigureError` are gone: read a `glint.json` with `Policy.read`.
 - A configuration with no `profile`, and a run with none, starts from `standard`, which sets `strict_suppressions` and `metrics` too; write `"profile": "core"` for the old start.
@@ -24,6 +25,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - The profiles `standard` and `strict`. `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006 and each ban a package declares, and reports the style, dead code, P003, P007, P008 and P009; `strict` gates those last three too.
 - `glint.json`'s keys `sources`, `paths`, `test_support` and `vendored`. A vendored file that is its upstream's copy fails nothing, and `--fix` leaves it.
 - `addCompiledRoots` in glint's build.zig: declares the step `compiled-roots`, which compiles a package's test and program roots as the objects `--compiled` reads types from. `Compiled.step_name` and `Compiled.directory` name the step and where its files are.
+- `lint_rules` vocabulary version 3: `.layouts`, a layout of data a package has an answer for, under a hygiene rule it declares with `.reads = .layouts`. The layouts are `.freed_each` (a teardown that frees each element, or each key, on its own), `.keyed_by` (a std hash map keyed by one of `.keys`) and `.issued_keys` (one keyed by ids its owner issues), each site reported in the entry's `.why`. Version 2 is read as before.
 - `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives.
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
 - `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
