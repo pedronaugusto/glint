@@ -4,7 +4,6 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
-## [0.10.1] - 2026-12-23
 ### Breaking
 
 - A seam's `file` and a test input's `path` are sweep's patterns, in git's syntax, matched against the whole path from the configuration's directory. `[` opens a class and `\` escapes, each a character as any other before; a `**` that is no part of its own (`src/a**`) stays within one part, where it was any run of characters. A pattern sweep refuses (`src/[ab`) ends the run, which names it and the byte; `run` returns `InvalidPattern` or `PatternTooLong`.
@@ -27,13 +26,18 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `addCompiledRoots` in glint's build.zig: declares the step `compiled-roots`, which compiles a package's test and program roots as the objects `--compiled` reads types from. `Compiled.step_name` and `Compiled.directory` name the step and where its files are.
 - `lint_rules` vocabulary version 3: `.layouts`, a layout of data a package has an answer for, under a hygiene rule it declares with `.reads = .layouts`. The layouts are `.freed_each` (a teardown that frees each element, or each key, on its own), `.keyed_by` (a std hash map keyed by one of `.keys`) and `.issued_keys` (one keyed by ids its owner issues), each site reported in the entry's `.why`. Version 2 is read as before.
 - `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives.
-- `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
-- `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
 - `Fix.write`: puts a fixed file in place of the one the run read, whole, or leaves it where it changed since: what `--fix` does, for a host that makes the fixes itself.
 
 ### Changed
 
 - `--fix` syncs the file it writes and its directory before it counts the fix, by airlock, a new dependency: a machine that stops during a fix leaves the file as it was or as fixed.
+
+## [0.10.1] - 2026-12-23
+
+### Added
+
+- `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
+- `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
 
 ### Fixed
 
