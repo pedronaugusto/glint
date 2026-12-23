@@ -86,17 +86,20 @@ pub const Rule = enum(u16) {
     P014 = 214,
     _,
 
-    /// The group of a rule of glint's own; one from 1000 has its group in its definition.
-    pub fn group(self: Rule) Group {
+    /// The group of a rule of glint's own; null for any other id: a rule a package declares or a
+    /// project compiles in has its group in its `Definition`.
+    pub fn group(self: Rule) ?Group {
         return switch (self) {
             .Z003, .Z011, .Z013, .Z026, .Z034, .D001 => .correctness,
             .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058, .Z059, .Z060 => .correctness,
             .Z012, .Z016, .P003, .P005, .P006 => .family_policy,
             .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014 => .family_policy,
-            else => .zig_style,
+            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032, .Z040, .Z042, .Z045, .Z046, .Z055, .Z056 => .zig_style,
+            _ => null,
         };
     }
-    pub fn purpose(self: Rule) []const u8 {
+    /// What a rule of glint's own finds; null for any other id, as `group`.
+    pub fn purpose(self: Rule) ?[]const u8 {
         return switch (self) {
             .P003 => "function exceeds the configured reading budget",
             .P005 => "production debug print violates explicit project policy",
@@ -142,15 +145,17 @@ pub const Rule = enum(u16) {
             .P012 => "debugging left in the code",
             .P013 => "function over the configured parameter or nesting limit",
             .P014 => "standard output or error written through a positional writer",
-            else => "Zig style naming or readability (no runtime bug claimed)",
+            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032 => "Zig style naming or readability (no runtime bug claimed)",
+            _ => null,
         };
     }
-    /// Whether a run leaves the rule off until it is asked for by name: the opt-in rules no
-    /// profile turns on.
+    /// Whether a run leaves a rule of glint's own off until it is asked for by name: the opt-in
+    /// rules no profile turns on. A package's rule says so itself (`Definition.Declared.default`).
     pub fn optIn(self: Rule) bool {
         return switch (self) {
             .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013 => true,
-            else => false,
+            .Z001, .Z003, .Z005, .Z006, .Z009, .Z011, .Z012, .Z013, .Z014, .Z016, .Z024, .Z026, .Z031, .Z032, .Z034, .P003, .P005, .P006, .D001, .Z035, .Z036, .Z037, .Z038, .Z039, .Z040, .Z041, .Z042, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z057, .Z058, .Z059, .Z060, .P007, .P008, .P009, .P014 => false,
+            _ => false,
         };
     }
     pub fn parse(name: []const u8) ?Rule {
@@ -299,6 +304,14 @@ test "the inventory excludes removed identities, and keeps no alias of one" {
     try std.testing.expect(!@as(Config, .{}).has(.Z011)); // safe: explicit compile-time type selection; the value is representable in that type.
 }
 
+test "each rule of glint's has a group and a purpose, and no other id has" {
+    for (std.meta.tags(Rule)) |rule| try std.testing.expect(rule.group() != null and rule.purpose() != null);
+    for ([_]u16{ 0, 2, 999, 1000, 2000 }) |id| {
+        const other: Rule = @fromBackingInt(id);
+        try std.testing.expect(other.group() == null and other.purpose() == null and !other.optIn());
+    }
+}
+
 test "a configuration turns on any rule id, a package's from 1000 among them, with no table to outgrow" {
     var config = Config.none();
     const declared: Rule = @fromBackingInt(2000);
@@ -366,7 +379,7 @@ pub const Definition = struct {
 };
 /// Metadata is shared by suppression, reporting and project rule registration.
 pub fn definition(id: Rule, project: []const Definition) ?Definition {
-    for (std.meta.tags(Rule)) |builtin| if (builtin == id) return .{ .id = id, .name = @tagName(builtin), .group = builtin.group(), .purpose = builtin.purpose(), .version = 3 };
+    for (std.meta.tags(Rule)) |builtin| if (builtin == id) return .{ .id = id, .name = @tagName(builtin), .group = builtin.group().?, .purpose = builtin.purpose().?, .version = 3 }; // unreachable: a named rule is glint's own
     for (project) |rule| if (rule.id == id) return rule;
     return null;
 }

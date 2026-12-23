@@ -17,6 +17,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - The command line holds each file to what its path says: P007, P008, P009 and the rules packages declare to what the `build.zig.zon` beside the configuration (or in the working directory) ships, P003 to `sources`. With no manifest every file is held to them, and the run says so; a manifest Zig would refuse ends it. A rule `--only`, `--report` or `--gate` names holds in every file given.
 - A `function_exceptions` entry needs `path`, the file its function is in.
 - A configuration glint refuses is `error.InvalidConfiguration` from `cli.execute`, with each reason written, where it was `UnknownProfile`, `UnknownRule` or the JSON parser's error.
+- `Rule.group` and `Rule.purpose` answer null for an id that is no rule of glint's own, where they answered the Zig style's: a package's or a project's rule has both in its `Definition`.
 
 ### Added
 
