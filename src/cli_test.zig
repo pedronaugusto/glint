@@ -459,6 +459,136 @@ test "--only beside --config runs only its rules, under the configuration's opti
     try std.testing.expectEqual(null, std.mem.find(u8, output.written(), "P006: "));
 }
 
+/// A run over files of a package at `tmp`, by its `glint.json`: its status, and what it said on each
+/// writer.
+const PackageRun = struct {
+    status: anyerror!u8,
+    output: []u8,
+    problems: []u8,
+
+    fn deinit(self: PackageRun, a: std.mem.Allocator) void {
+        a.free(self.output);
+        a.free(self.problems);
+    }
+};
+fn runPackage(a: std.mem.Allocator, tmp: *std.testing.TmpDir, options: []const []const u8, files: []const []const u8) !PackageRun {
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(root);
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(arena.allocator(), &.{ "glint", "--config", try std.Io.Dir.path.join(arena.allocator(), &.{ root, "glint.json" }) });
+    try args.appendSlice(arena.allocator(), options);
+    for (files) |file| try args.append(arena.allocator(), try std.Io.Dir.path.join(arena.allocator(), &.{ root, file }));
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    const status = cli.execute(a, std.testing.io, args.items, &output.writer, &problems.writer, .{});
+    const said = try output.toOwnedSlice();
+    errdefer a.free(said);
+    return .{ .status = status, .output = said, .problems = try problems.toOwnedSlice() };
+}
+
+/// One P007 site, which no type decides.
+const unchecked = "pub fn f() void {\n    asm volatile (\"nop\");\n}\n";
+const strict = "{\"profile\": \"strict\"}";
+
+test "a ban holds what the manifest ships; with no manifest it holds every file, said once; a manifest that cannot be read ends the run" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "src");
+    try tmp.dir.createDirPath(std.testing.io, "bench");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = strict });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/a.zig", .data = unchecked });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "bench/b.zig", .data = unchecked });
+    const files: []const []const u8 = &.{ "src/a.zig", "bench/b.zig" };
+    const alone = try runPackage(a, &tmp, &.{}, files);
+    defer alone.deinit(a);
+    try std.testing.expectEqual(@as(u8, 1), try alone.status);
+    try std.testing.expect(std.mem.find(u8, alone.output, "a.zig:2") != null);
+    try std.testing.expect(std.mem.find(u8, alone.output, "b.zig:2") != null);
+    try std.testing.expectEqualStrings("glint: build.zig.zon: none here: every file linted is held to what a package ships\n", alone.problems);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"src\"} }\n" });
+    const shipped = try runPackage(a, &tmp, &.{}, files);
+    defer shipped.deinit(a);
+    try std.testing.expectEqual(@as(u8, 1), try shipped.status);
+    try std.testing.expect(std.mem.find(u8, shipped.output, "a.zig:2") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, shipped.output, "b.zig:2"));
+    try std.testing.expectEqualStrings("", shipped.problems);
+    // A rule the command line names holds in every file given.
+    const named = try runPackage(a, &tmp, &.{ "--only", "P007" }, &.{"bench/b.zig"});
+    defer named.deinit(a);
+    try std.testing.expectEqual(@as(u8, 1), try named.status);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .paths = " });
+    const broken = try runPackage(a, &tmp, &.{}, files);
+    defer broken.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, broken.status);
+    try std.testing.expect(std.mem.startsWith(u8, broken.problems, "glint: build.zig.zon: "));
+}
+
+test "a finding only reported is printed as that and exits 0; one at gate exits 1" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = unchecked });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{}" });
+    const reported = try runPackage(a, &tmp, &.{}, &.{"a.zig"});
+    defer reported.deinit(a);
+    try std.testing.expectEqual(@as(u8, 0), try reported.status);
+    try std.testing.expect(std.mem.find(u8, reported.output, "P007: ") != null);
+    try std.testing.expect(std.mem.find(u8, reported.output, " (report)\n") != null);
+    const gated = try runPackage(a, &tmp, &.{ "--gate", "P007" }, &.{"a.zig"});
+    defer gated.deinit(a);
+    try std.testing.expectEqual(@as(u8, 1), try gated.status);
+}
+
+test "a vendored file fails nothing and is not fixed while it is its upstream's copy, and is held as any other once it is not" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(unfixed, &digest, .{});
+    const document = try a.print("{{\"vendored\": [{{\"path\": \"copy.zig\", \"upstream\": \"up 1.2\", \"verification\": \"up's own tests\", \"sha256\": \"{s}\"}}]}}", .{&std.fmt.bytesToHex(&digest, .lower)});
+    defer a.free(document);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = document });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "copy.zig", .data = unfixed });
+    const copy = try runPackage(a, &tmp, &.{"--fix"}, &.{"copy.zig"});
+    defer copy.deinit(a);
+    try std.testing.expectEqual(@as(u8, 0), try copy.status);
+    try std.testing.expect(std.mem.find(u8, copy.output, "Z034: ") != null);
+    try std.testing.expectEqualStrings("glint: copy.zig: 1 findings, carried by up 1.2's verification: up's own tests\nglint: fixed 0 sites in 0 files\n", copy.problems);
+    const kept = try tmp.dir.readFileAlloc(std.testing.io, "copy.zig", a, .limited(1024));
+    defer a.free(kept);
+    try std.testing.expectEqualStrings(unfixed, kept);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "copy.zig", .data = "// changed\n" ++ unfixed });
+    const changed = try runPackage(a, &tmp, &.{}, &.{"copy.zig"});
+    defer changed.deinit(a);
+    try std.testing.expectEqual(@as(u8, 1), try changed.status);
+    try std.testing.expectEqualStrings("", changed.problems);
+}
+
+test "a glint.json that cannot hold ends the run, saying the file and what is wrong" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = "" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" });
+    for ([_][2][]const u8{
+        .{ "{\"profile\": \"aegis\"}", "glint.json: profile `aegis` is not one glint has: none, core, standard, strict or reviewed\n" },
+        .{ "{\"rules\": [{\"id\": \"A999\", \"level\": \"gate\"}]}", "glint.json: `A999` is not a rule this run has\n" },
+    }) |case| {
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = case[0] });
+        const run = try runPackage(a, &tmp, &.{}, &.{"a.zig"});
+        defer run.deinit(a);
+        try std.testing.expectError(error.InvalidConfiguration, run.status);
+        try std.testing.expect(std.mem.endsWith(u8, run.problems, case[1]));
+    }
+}
+
 /// The run's output on `file` under `tmp`, with `options` before it; its status in `status`.
 fn runOn(a: std.mem.Allocator, tmp: *std.testing.TmpDir, options: []const []const u8, file: []const u8, status: *u8) ![]u8 {
     return runOnFiles(a, tmp, options, &.{file}, status);

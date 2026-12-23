@@ -132,10 +132,11 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
     if (self.snapshot != project.identity) return error.InvalidProject;
     switch (format) {
         .text => {
-            for (self.diagnostics) |diagnostic| try writer.print("{s}: {s}:{d}:{d}: {s}\n", .{
+            // A finding at gate fails the run; one that only reports says so.
+            for (self.diagnostics) |diagnostic| try writer.print("{s}: {s}:{d}:{d}: {s}{s}\n", .{
                 diagnostic.name,      project.at(diagnostic.span.file).input.name,
                 diagnostic.span.line, diagnostic.span.column,
-                diagnostic.message,
+                diagnostic.message,   if (diagnostic.level == .gate) "" else " (report)",
             });
             for (self.errors) |run_error| if (run_error.file) |file| {
                 try writer.print("error: {s}: {s}\n", .{ project.at(file).input.name, run_error.why });

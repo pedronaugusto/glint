@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     // The rules aegis declares, each on by its own default, glint's own off: A001 finds each
     // internal field read. `core`: no rule at all.
     const policy = "aegis_policy.json";
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = policy, .data = if (core) "{\"profile\": \"none\"}" else "{\"rules\": [{\"id\": \"Z003\", \"level\": \"off\"}, {\"id\": \"Z013\", \"level\": \"off\"}]}" });
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = policy, .data = if (core) "{\"profile\": \"none\"}" else "{\"profile\": \"core\", \"rules\": [{\"id\": \"Z003\", \"level\": \"off\"}, {\"id\": \"Z013\", \"level\": \"off\"}]}" });
     // aegis's pinned tree under its own manifest, imported as `aegis`, as a build hands it.
     try std.Io.Dir.cwd().createDirPath(init.io, "aegis");
     var tree = try std.Io.Dir.cwd().openDir(init.io, "aegis", .{});

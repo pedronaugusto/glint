@@ -139,7 +139,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     }) });
     const project_check = b.step("check-project", "Compile a standalone linter with project-owned rules");
     project_check.dependOn(&project_linter.step);
-    const project_smoke = addLint(b, project_linter, .{ .sources = &.{p.path("examples/report.zig")}, .directories = &.{p.path("examples")}, .args = &.{ "--only", "LOCAL_EXPORT" } });
+    const project_smoke = addLint(b, project_linter, .{ .sources = &.{p.path("examples/report.zig")}, .directories = &.{p.path("examples")}, .args = &.{ "--only", "LOCAL_EXPORT", "--report", "LOCAL_EXPORT" } });
     // glint's rules read values, writes, calls and types only through the shared queries: the
     // rule side of glint's sources (`ruleSources`, read from the tree), with std, aegis and the
     // shared queries' files resolved and not checked.
@@ -164,14 +164,14 @@ pub fn dev(b: *std.Build, tools: type) void {
         .imports = &.{.{ .name = "glint", .module = b.dependency("glint", .{ .target = linux, .optimize = .debug }).module("glint") }},
     }), .use_llvm = false, .use_lld = false });
     const rule_files = ruleSources(b, p) catch |err| std.debug.panic("glint's src/ could not be listed for RULE_READERS: {t}", .{err});
-    const rule_lint = addLint(b, rule_readers, .{ .sources = rule_files, .directories = &.{p.path("src")}, .args = &.{ "--only", "RULE_READERS" } });
+    const rule_lint = addLint(b, rule_readers, .{ .sources = rule_files, .directories = &.{p.path("src")}, .args = &.{ "--only", "RULE_READERS", "--report", "RULE_READERS" } });
     rule_lint.addArg("--compiled");
     rule_lint.addFileArg(glint_object.getEmittedBin());
     mapOwnModules(p, rule_lint, aegis_dependency, target, optimize);
     // NAME_TABLES over every source of glint's own, the shared queries' files included: a table
     // of declarations by their text is the class wherever it is made. VALUE_SWITCHES in the same
     // run: a resolved value's choice is read part by part wherever glint switches on one.
-    const table_lint = addLint(b, rule_readers, .{ .sources = ownSources(b, p) catch |err| std.debug.panic("glint's src/ could not be listed for NAME_TABLES: {t}", .{err}), .directories = &.{p.path("src")}, .args = &.{ "--only", "NAME_TABLES", "--only", "VALUE_SWITCHES" } });
+    const table_lint = addLint(b, rule_readers, .{ .sources = ownSources(b, p) catch |err| std.debug.panic("glint's src/ could not be listed for NAME_TABLES: {t}", .{err}), .directories = &.{p.path("src")}, .args = &.{ "--only", "NAME_TABLES", "--report", "NAME_TABLES", "--only", "VALUE_SWITCHES", "--report", "VALUE_SWITCHES" } });
     table_lint.addArg("--compiled");
     table_lint.addFileArg(glint_object.getEmittedBin());
     mapOwnModules(p, table_lint, aegis_dependency, target, optimize);

@@ -1,24 +1,18 @@
-//! Build-only caller: verify complete CLI output before accepting report-level findings.
+//! Build-only caller: a linter's exit 0 is taken only with the record of a complete run.
 const std = @import("std");
 const glint = @import("glint");
 const ensign = @import("ensign");
 const aegis = @import("aegis");
 
+/// Whether the run passed: exit 0, its record and output whole and its own (`Completion.verify`), and
+/// the analysis complete.
 pub fn accepted(a: std.mem.Allocator, receipt: []const u8, nonce: []const u8, status: u8, output: []const u8) !bool {
-    if (!try glint.Completion.verify(a, receipt, nonce, status, output)) return false;
+    if (status != 0 or !try glint.Completion.verify(a, receipt, nonce, status, output)) return false;
     const parsed = try std.json.parseFromSlice(std.json.Value, a, output, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return false;
     const complete = parsed.value.object.get("analysis_complete") orelse return false;
-    if (complete != .bool or !complete.bool) return false;
-    const diagnostics = parsed.value.object.get("diagnostics") orelse return false;
-    if (diagnostics != .array) return false;
-    for (diagnostics.array.items) |diagnostic| {
-        if (diagnostic != .object) return false;
-        const level = diagnostic.object.get("level") orelse return false;
-        if (level != .string or !std.mem.eql(u8, level.string, "report")) return false;
-    }
-    return true;
+    return complete == .bool and complete.bool;
 }
 
 /// The build's call: the linter, a directory for its run's record, and the linter's arguments.
@@ -28,7 +22,7 @@ const Gate = struct {
     arguments: []const []const u8 = &.{},
     pub const spec: ensign.Spec(@This()) = .{
         .name = "glint-build-gate",
-        .about = "Run a glint linter; accept its report only from a complete run, verified by its record, whose findings are all at report level",
+        .about = "Run a glint linter; accept its exit 0 only from a complete run, verified by its record",
         .options = .{
             .linter = .{ .positional = true, .value_name = "LINTER", .hint = .command, .help = "The linter to run" },
             .scratch = .{ .positional = true, .value_name = "DIR", .hint = .directory, .help = "Where the run's record is written, then read" },
@@ -61,7 +55,7 @@ fn execute(init: std.process.Init, gate: Gate) !u8 {
     return status;
 }
 /// The linter's run under `gate`, its record written to `receipt_path` under `nonce`, and the
-/// verdict on it: 0 accepted, 1 findings, 2 the tool's failure.
+/// verdict on it: 0 accepted, 1 a finding at gate, 2 the tool's failure.
 fn judge(init: std.process.Init, gate: Gate, receipt_path: []const u8, nonce: []const u8) !u8 {
     const a = init.arena.allocator();
     // The record is asked for first, so a line the linter refuses still leaves one; the
@@ -85,5 +79,5 @@ fn judge(init: std.process.Init, gate: Gate, receipt_path: []const u8, nonce: []
     var errors = std.Io.File.stderr().writerStreaming(init.io, &stderr_buffer);
     errors.interface.writeAll(result.stderr) catch return errors.err orelse error.WriteFailed;
     errors.interface.flush() catch return errors.err orelse error.WriteFailed;
-    return if (try accepted(a, receipt, nonce, status, result.stdout)) 0 else if (status >= 2) 2 else 1;
+    return if (try accepted(a, receipt, nonce, status, result.stdout)) 0 else if (status == 1) 1 else 2;
 }

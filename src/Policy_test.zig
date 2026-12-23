@@ -301,6 +301,17 @@ test "a rule compiled into the linter that a run would refuse is refused by name
     for (diagnostics.items()) |problem| try testing.expect(problem.kind == .refusal and problem.file == .project_rules);
 }
 
+test "a compiled rule that only reports is at report, and is refused at gate" {
+    const quiet = [_]rules.Definition{.{ .id = own, .name = "OWN_RULE", .group = .family_policy, .purpose = "p", .report_only = true }};
+    var policy = try readOne(null);
+    defer policy.deinit();
+    try policy.resolve(&declared, &quiet, .{});
+    try testing.expectEqual(.report, policy.config().level(own));
+    var gated = try readOne("{\"rules\":[{\"id\":\"OWN_RULE\",\"level\":\"gate\"}]}");
+    defer gated.deinit();
+    try testing.expectError(error.InvalidConfiguration, gated.resolve(&declared, &quiet, .{}));
+}
+
 fn readAndResolve(gpa: std.mem.Allocator) !void {
     var diagnostics: Policy.Diagnostics = .init(gpa);
     defer diagnostics.deinit();

@@ -39,13 +39,13 @@ Soundness is relative to the claim: every claim glint makes is one it can decide
 
 Each construct list is closed: it is the whole set of forms the rule reads. Builtins are checked against the
 Zig 0.17 langref's list, and syntax against its grammar. "Test code" means lexically inside a `test` block, or
-an input classified as a test (the configuration's `test_inputs`, or the caller's classification: preflight's by file name). Nothing else counts: a file or a helper reached only from
-tests is production code.
+an input classified as a test (by its name, or by the configuration's `test_support` and `test_inputs`). Nothing
+else counts: a file or a helper reached only from tests is production code.
 
-A rule marked "off by default" runs only where a setting or `--only` names it, under every profile. Every other
-rule below runs under the `reviewed` profile; the bare `core` profile runs Z003 and Z013 only, and `none` runs
-nothing unasked. The configuration keys a rule reads are named in its row with their defaults:
-`max_line_length` (Z024), `max_function_lines` (P003), `max_stack_array` (Z038), `max_parameters` and
+A rule marked "off by default" runs only where a setting or the command line names it, under every profile. Every
+other rule below runs under the `reviewed` profile; which of them `standard`, `strict` and `core` run, and at which
+level, is said under Configuration, and `none` runs nothing unasked. The configuration keys a rule reads are named
+in its row with their defaults: `max_line_length` (Z024), `max_function_lines` (P003), `max_stack_array` (Z038), `max_parameters` and
 `max_nesting` (P013).
 
 ### glint's own rules
@@ -162,21 +162,49 @@ run error. In a consumer, an unresolved reference inside a banned file is a find
 
 ## Configuration, seams and suppression
 
-A project's `glint.json` holds its seams, test inputs and code options, the one home of each: preflight passes it
-to glint unchanged, and preflight's own `glint` block holds only the rule levels (`rules`). On the command line
-`glint.json` also holds the profile and levels:
+A package's lint is its `glint.json` and its `build.zig.zon`, read by one type, `Policy`, for the command line, a
+gate and an editor. Neither is required: with no `glint.json` every key has its default, and with no manifest every
+file is held to what a package ships, which the run says once. A key glint does not have, a value it cannot take
+and a manifest Zig would refuse each end the run, named.
 
 ```json
 {
-  "profile": "reviewed",
-  "rules": [{ "id": "Z026", "level": "gate" }, { "id": "P011", "level": "report" }],
+  "profile": "strict",
+  "rules": [{ "id": "Z006", "level": "gate" }, { "id": "P011", "level": "report" }],
+  "paths": ["tools"],
   "seams": [
     { "file": "src/uring.zig", "rules": ["A007", "P007"], "reason": "kernel-shared ring words" },
     { "module": "src/backend/", "rules": ["P007"], "reason": "the backends are the runtime's OS seam" }
   ],
+  "function_exceptions": [{ "path": "src/fold.zig", "function": "fold", "lines": 180, "reason": "one block of asm" }],
   "test_inputs": [{ "path": "tests/*.zig" }, { "module": "fixtures/" }]
 }
 ```
+
+| Key | Default | What it holds |
+|---|---|---|
+| `profile` | `standard` | where every level starts (below) |
+| `rules` | `[]` | `{id, level}`, over the profile: `off`, `report` or `gate`. A package's rule and a linter's own go by name; one set below its profile is said in the run |
+| `sources` | `["src"]` | the directories function length (P003) is checked in |
+| `paths` | `[]` | files and directories a gate lints beside what ships, `build.zig`, `examples`, `ci`, `conformance` and `bench` |
+| `test_support` | `["src/testing/**"]` | what tests use. A file named `*_test.zig`, `test_*.zig` or `tests.zig` at any depth is a test unnamed |
+| `max_line_length`, `max_function_lines`, `max_parameters`, `max_nesting`, `max_stack_array` | 100, 120, 7, 5, 65536 | the limits of Z024, P003, P013 and Z038 |
+| `function_exceptions` | `[]` | `{path, function, lines, reason}`: one function's own limit |
+| `vendored` | `[]` | `{path, upstream, verification, sha256}`: a file kept as its upstream wrote it |
+| `strict_suppressions`, `metrics` | true in `standard` and `strict` | whether a suppression that suppresses nothing makes a run incomplete; whether each file's functions and assertions are counted |
+| `seams`, `test_inputs`, `disallowed` | `[]` | below, and P006's declarations |
+
+**Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006, and reports P003, P007, P008, P009,
+D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at
+gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
+In each but `none`, a rule a package declares on runs too: a ban at gate (`reviewed`: reported), hygiene reported.
+
+**What ships.** The bans P007, P008 and P009 and every rule a package declares hold what `.paths` ships, not the
+tools and benchmarks beside it. A rule named on the command line holds in every file given.
+
+**A vendored file** is left out of the style and dead code rules, whose text is its upstream's. While its bytes have
+the digest, whatever is found in it is reported and fails nothing, its verification answering for it, and no fix
+writes it.
 
 A **seam** names a file, a pattern or a directory, the rules it holds, and a written reason; it is declared in the
 configuration, never inline. The report counts each seam's sites, so a seam cannot grow unseen, and a seam is
@@ -247,8 +275,8 @@ step's output file) is external (`Project.Input.external`, `--external NAME`): i
 read through it is unknown, it is never linted, it is no run error, and a ban still reports a name spelling one
 of its targets as it does an unresolved reference.
 
-Exit 0 means a completed run with no findings, 1 a completed run with findings, and 2 a run error or an
-argument, input, tool, output or cancellation failure. A `--result` record binds an invocation id, the exit
+Exit 0 means a completed run with no finding at gate, 1 a completed run with one, and 2 a run error or an
+argument, configuration, input, tool, output or cancellation failure. A `--result` record binds an invocation id, the exit
 class and the exact flushed output (`Completion.verify`).
 
 **Front end.** Every Zig file goes through the installed Zig's std.zig.Ast and AstGen, the lowering

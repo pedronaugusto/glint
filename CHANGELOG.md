@@ -11,11 +11,18 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `Config.seamOf` and `Config.testInput` are gone: a run compiles the patterns once and matches each file by them.
 - `glint.token` is gone. What a file imports is `Project.importsOf`; imports read from the tokens alone, before a project is made, are gantry's.
 - glint requires Zig 0.17.1, as sweep does.
+- `glint.cli.configure`, `cli.Configuration`, `cli.Configured` and `cli.ConfigureError` are gone: read a `glint.json` with `Policy.read`.
+- A configuration with no `profile`, and a run with none, starts from `standard`, which sets `strict_suppressions` and `metrics` too; write `"profile": "core"` for the old start.
+- Exit status 1 means a finding at `gate`. A finding only reported exits 0, and the text report ends its line with `(report)`. `--only` selects at gate, `--reviewed` at report; write `--only ID --report ID` for a rule that runs alone and fails nothing. A run's record says `clean` where nothing is at gate, whatever its `findings` count, and `glint.addLint` passes on exit 0 alone.
+- The command line holds each file to what its path says: P007, P008, P009 and the rules packages declare to what the `build.zig.zon` beside the configuration (or in the working directory) ships, P003 to `sources`. With no manifest every file is held to them, and the run says so; a manifest Zig would refuse ends it. A rule `--only`, `--report` or `--gate` names holds in every file given.
+- A `function_exceptions` entry needs `path`, the file its function is in.
+- A configuration glint refuses is `error.InvalidConfiguration` from `cli.execute`, with each reason written, where it was `UnknownProfile`, `UnknownRule` or the JSON parser's error.
 
 ### Added
 
 - `Policy`: a package's lint read from its `glint.json` and its `build.zig.zon`, for the command line, a gate and an editor alike: what is linted (`selects`, `roots`), what a file is (`kind`, `ships`), what each is held to (`config`, `forFile`), whether a finding fails (`fails`), and what the policy holds below a profile (`below`). `Policy.Diagnostics` says what is wrong and where; `error.InvalidConfiguration` always comes with a refusal in it.
-- The profiles `standard` and `strict`, in a `Policy`. `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006 and each ban a package declares, and reports the style, dead code, P003, P007, P008 and P009; `strict` gates those last three too.
+- The profiles `standard` and `strict`. `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006 and each ban a package declares, and reports the style, dead code, P003, P007, P008 and P009; `strict` gates those last three too.
+- `glint.json`'s keys `sources`, `paths`, `test_support` and `vendored`. A vendored file that is its upstream's copy fails nothing, and `--fix` leaves it.
 - `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives.
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
 - `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).

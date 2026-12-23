@@ -13,11 +13,11 @@ test "G2 build helper accepts complete reports and rejects gates incomplete sign
     const report = "{\"analysis_complete\":true,\"diagnostics\":[{\"level\":\"report\"}]}";
     const gate = "{\"analysis_complete\":true,\"diagnostics\":[{\"level\":\"gate\"}]}";
     const incomplete_allowed = "{\"analysis_complete\":false,\"diagnostics\":[]}";
-    try std.testing.expect(try accepts(report, true, .findings, 1, 1, "fresh"));
+    try std.testing.expect(try accepts(report, true, .clean, 1, 0, "fresh"));
     try std.testing.expect(try accepts("{\"analysis_complete\":true,\"diagnostics\":[]}", true, .clean, 0, 0, "fresh"));
     try std.testing.expect(!try accepts(gate, true, .findings, 1, 1, "fresh"));
     try std.testing.expect(!try accepts(incomplete_allowed, false, .analysis_incomplete, 0, 2, "fresh"));
     try std.testing.expect(!try accepts(incomplete_allowed, true, .clean, 0, 0, "fresh"));
-    try std.testing.expect(!try accepts(report, true, .findings, 1, 137, "fresh"));
-    try std.testing.expect(!try accepts(report, true, .findings, 1, 1, "stale"));
+    try std.testing.expect(!try accepts(report, true, .clean, 1, 137, "fresh"));
+    try std.testing.expect(!try accepts(report, true, .clean, 1, 0, "stale"));
 }

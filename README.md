@@ -32,9 +32,9 @@ or a command line naming a rule glint does not have is refused by name.
 ## Usage
 
 ```sh
-glint src/main.zig src/other.zig            # the default rules
-glint --reviewed src/main.zig               # every rule not off by default
-glint --only Z026 --only D001 src/main.zig  # just these rules
+glint src/main.zig src/other.zig            # the profile `standard`
+glint --reviewed src/main.zig               # every rule not off by default, reported
+glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
 glint --config glint.json --files-from list.txt
 glint --format json src/main.zig            # text, json or sarif
 glint --compiled zig-out/roots/tests.o src/main.zig   # types from a compiled root
@@ -55,8 +55,14 @@ package exports and every artifact it builds for x86_64 Linux, each public conta
 scripts. Code for another system or architecture, and a generic function nothing instantiates, no root
 compiles: its sites are not reached, as they are for the compiler.
 
-Exit 0 means a completed run with no findings, 1 findings, and 2 a run error or a failure (arguments, input,
-output, tool or cancellation).
+A package's `glint.json` names a profile (`standard` where it names none), sets single rules over it, and
+holds the seams, limits, vendored files and test paths; [docs/design.md](docs/design.md) lists its keys. The
+`build.zig.zon` beside it says what the package ships, which the bans hold; with none, every file given is held
+to them, and the run says so. `glint.Policy` reads both for a program that runs glint itself.
+
+Exit 0 means a completed run with no finding at gate, 1 a finding at gate, and 2 a run error or a failure
+(arguments, configuration, input, output, tool or cancellation). A finding that only reports is printed with
+`(report)` after it and fails nothing.
 
 A single site is answered by one comment that gives its reason, naming one rule or several:
 

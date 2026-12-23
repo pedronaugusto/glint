@@ -1,4 +1,4 @@
-//! Standalone CLI: complete success, selected findings, or tool/input failure.
+//! Standalone CLI: a complete run with nothing at gate, a finding at gate, or a tool or input failure.
 const std = @import("std");
 const cli = @import("glint").cli;
 
@@ -15,8 +15,8 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(2);
         },
         else => {
-            // A refused line has its message written already.
-            if (err != error.InvalidArguments) try failure(&errors, err);
+            // A refused line or configuration has its message written already.
+            if (err != error.InvalidArguments and err != error.InvalidConfiguration) try failure(&errors, err);
             std.process.exit(2);
         },
     };

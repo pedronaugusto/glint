@@ -387,7 +387,8 @@ fn refusePattern(told: *Told, where: []const u8, pattern: []const u8, problem: s
 }
 
 /// Adds the rules the run's packages declare and those compiled into the linter, each at the level
-/// the document or else the profile gives it: a compiled rule is the project's own and gates. Once
+/// the document or else the profile gives it: a compiled rule is the project's own and gates, unless it
+/// is `report_only`. Once
 /// per policy, when the packages are read, whose definitions the policy borrows from then on.
 /// Refused: a name in `rules` or in a seam that no rule has, and a compiled rule a run would refuse.
 pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []const rules.Definition, options: Options) Error!void {
@@ -408,7 +409,8 @@ pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []
     }
     for (compiled) |definition| {
         const asked = settingOf(state.pending, definition.name);
-        try setLevel(a, &selections, definition.id, if (asked) |setting| setting.level else .gate);
+        if (definition.report_only) if (asked) |setting| if (setting.level == .gate) try told.refuse(.document, "{s} only reports: it is set to report or off", .{setting.id});
+        try setLevel(a, &selections, definition.id, if (asked) |setting| setting.level else if (definition.report_only) .report else .gate);
     }
     state.base.selections = selections.items;
     for (state.pending) |setting| if (!named(setting.id, declared, compiled)) try told.refuse(.document, "`{s}` is not a rule this run has", .{setting.id});

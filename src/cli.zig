@@ -3,6 +3,8 @@ const std = @import("std");
 const sweep = @import("sweep");
 const Compiled = @import("Compiled.zig");
 const Lines = @import("compiled/Lines.zig");
+const Package = @import("Package.zig");
+const Policy = @import("Policy.zig");
 const Project = @import("Project.zig");
 const Places = @import("Places.zig");
 const Rule = @import("Rule.zig");
@@ -19,7 +21,12 @@ const release = @import("release");
 
 const Module = struct { name: []const u8, path: []const u8 };
 const Parsed = struct {
-    config: Rule.Config = .{},
+    policy: Policy,
+    /// The package's directory, canonical, where its document and its manifest are: the
+    /// configuration's, or the one glint runs in.
+    directory: []const u8,
+    /// The policy's configuration under the command line's options, before the rules it names.
+    config: Rule.Config,
     format: Report.Format = .text,
     files: std.ArrayList([]const u8) = .empty,
     modules: std.ArrayList(Module) = .empty,
@@ -35,13 +42,17 @@ const Parsed = struct {
     zig_lib_path: ?[]const u8 = null,
     /// Apply the findings' fixes to the files they are in.
     fix: bool = false,
-    /// The rules asked by name, resolved once the packages' own rules are read (`resolve`), in
-    /// this order: the packages' rules that are on unasked, the configuration's settings,
-    /// `--only`, then each level's names.
-    package_defaults: bool = true,
-    settings: []const Configuration.Setting = &.{},
+    /// The rules asked by name, over the policy's in every file given (`held`): `--only`, then each
+    /// level's names.
     only: []const []const u8 = &.{},
     levels: [3]struct { []const []const u8, Rule.Config.Level } = .{ .{ &.{}, .report }, .{ &.{}, .gate }, .{ &.{}, .off } },
+
+    /// `canonical`'s path from the package's directory, `/` between its parts; null for a file
+    /// outside it.
+    fn inPackage(self: *const Parsed, a: std.mem.Allocator, canonical: []const u8) error{OutOfMemory}!?[]const u8 {
+        if (!within(self.directory, canonical)) return null;
+        return std.mem.trimStart(u8, try Rule.slashed(a, canonical[self.directory.len..]), "/");
+    }
 };
 
 const Loader = struct {
@@ -63,7 +74,7 @@ const Loader = struct {
     /// Package directories, canonical.
     packages: std.ArrayList(Module) = .empty,
     /// Each directory's package as its nearest `build.zig.zon` names it, found once.
-    manifests: std.StringHashMapUnmanaged(?Manifest) = .empty,
+    manifests: std.StringHashMapUnmanaged(?Package) = .empty,
     bytes: usize = 0,
 
     fn load(self: *Loader, path: []const u8, selected: bool) !usize {
@@ -95,8 +106,11 @@ const Loader = struct {
         const basename = std.Io.Dir.path.basename(path);
         const stem = if (std.mem.endsWith(u8, basename, ".zig")) basename[0 .. basename.len - 4] else basename;
         const package = try self.packageOf(canonical);
-        // An input the configuration names as test code is test code throughout (`test_inputs`).
-        const classification: @FieldType(Project.Input, "classification") = if (self.places.testInput(path) != null) .@"test" else .production;
+        // Test code by its name, or as the configuration names it (`test_support`, `test_inputs`),
+        // is test code throughout.
+        const tested = self.places.testInput(path) != null or
+            if (try self.options.inPackage(self.a, canonical)) |inside| self.options.policy.kind(inside) != .production else false;
+        const classification: @FieldType(Project.Input, "classification") = if (tested) .@"test" else .production;
         try self.inputs.append(self.a, .{ .name = path, .stem = stem, .kind = if (std.mem.endsWith(u8, basename, ".zon")) .zon else .zig, .bytes = bytes, .selected = selected, .package = package.name, .fingerprint = package.fingerprint, .classification = classification });
         try self.canonical_paths.append(self.a, canonical);
         try self.paths.put(self.a, canonical, position);
@@ -124,7 +138,7 @@ const Loader = struct {
 
     /// The package of the innermost directory holding `canonical`: one `--package` names, or
     /// the one the nearest `build.zig.zon` names, with its fingerprint; none where neither is.
-    fn packageOf(self: *Loader, canonical: []const u8) !Manifest {
+    fn packageOf(self: *Loader, canonical: []const u8) !Package {
         var best: ?Module = null;
         for (self.packages.items) |package| if (within(package.path, canonical)) {
             if (best == null or package.path.len > best.?.path.len) best = package;
@@ -140,16 +154,14 @@ const Loader = struct {
         return .{ .name = if (best) |explicit| explicit.name else "" };
     }
 
-    /// The package `dir/build.zig.zon` names, with its fingerprint; null where there is none.
-    fn manifest(self: *Loader, dir: []const u8) !?Manifest {
+    /// The package `dir/build.zig.zon` names, with its fingerprint; null where there is none. One
+    /// that is no manifest names nothing: it is another package's, or the policy has refused it.
+    fn manifest(self: *Loader, dir: []const u8) !?Package {
         if (self.manifests.get(dir)) |known| return known;
-        const path = try std.Io.Dir.path.join(self.a, &.{ dir, "build.zig.zon" });
-        const found: ?Manifest = if (aegis.own.readFileSentinel(self.io, std.Io.Dir.cwd(), path, self.a, .fromRaw(1024 * 1024), 0)) |bytes|
-            try Manifest.parse(self.a, bytes)
-        else |err| switch (err) {
-            error.FileNotFound, error.NotDir => null,
-            else => return err,
-        };
+        const found: ?Package = if (try manifestIn(self.a, self.io, dir)) |bytes| Package.read(self.a, bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidManifest => .{},
+        } else null;
         try self.manifests.put(self.a, try self.a.dupe(u8, dir), found);
         return found;
     }
@@ -313,35 +325,14 @@ const Loader = struct {
     }
 };
 
-/// A package as its `build.zig.zon` names it: `.name` and `.fingerprint`, each where written.
-const Manifest = struct {
-    name: []const u8 = "",
-    fingerprint: ?u64 = null,
-
-    fn parse(a: std.mem.Allocator, bytes: [:0]const u8) !Manifest {
-        var tree = try std.zig.Ast.parse(a, bytes, .{ .mode = .zon });
-        defer tree.deinit(a);
-        var result: Manifest = .{};
-        if (tree.errors.len != 0) return result;
-        var buffer: [2]std.zig.Ast.Node.Index = undefined;
-        const root = tree.fullStructInit(&buffer, tree.rootDecls()[0]) orelse return result;
-        for (root.ast.fields) |field| {
-            const name_token = tree.firstToken(field) - 2;
-            const key = tree.tokenSlice(name_token);
-            const value = tree.tokenSlice(tree.nodeMainToken(field));
-            if (std.mem.eql(u8, key, "name")) {
-                result.name = try a.dupe(u8, switch (tree.nodeTag(field)) {
-                    .enum_literal => value,
-                    .string_literal => std.mem.trim(u8, value, "\""),
-                    else => continue,
-                });
-            } else if (std.mem.eql(u8, key, "fingerprint") and tree.nodeTag(field) == .number_literal) {
-                result.fingerprint = std.fmt.parseInt(u64, value, 0) catch null;
-            }
-        }
-        return result;
-    }
-};
+/// The bytes of `dir/build.zig.zon`; null where there is none.
+fn manifestIn(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]const u8 {
+    const path = try std.Io.Dir.path.join(a, &.{ dir, Policy.manifest_path });
+    return aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound, error.NotDir => null,
+        else => return err,
+    };
+}
 
 fn within(root: []const u8, path: []const u8) bool {
     return std.mem.eql(u8, root, path) or (root.len == 1 and std.Io.Dir.path.isSep(root[0]) and std.Io.Dir.path.isAbsolute(path)) or (std.mem.startsWith(u8, path, root) and path.len > root.len and std.Io.Dir.path.isSep(path[root.len]));
@@ -395,13 +386,13 @@ pub const Arguments = struct {
         .name = "glint",
         .version = release.version,
         .about = "A linter for Zig on Zig's own parser and semantic form",
-        .description = "Explicit files only: no path patterns, no build.zig execution. The rules start from Z003 and Z013, or from --only, --reviewed or --config (--only beside --config runs only its rules under the configuration's policy); --report, --gate and --disable then set a rule's level. The rules a package the files import declares in its lint_rules join the run, each on by its own default. A caller that wants the run's record names it first: --result FILE --run-id ID. Suppress one site with " ++ Suppression.opening ++ "Z013 -- written reason. Exit: 0 complete and clean; 1 findings; 2 input, tool or incomplete analysis.",
+        .description = "Explicit files only: no path patterns, no build.zig execution. The rules start from the profile `standard`, or from --config, --reviewed or --only (beside --config, its rules alone under the configuration's options); --report, --gate and --disable then set a rule's level, in every file given. What the package ships, by the build.zig.zon beside the configuration or in this directory, is held to the bans too; with none, every file is. The rules a package the files import declares in its lint_rules join the run, each at its own default. A caller that wants the run's record names it first: --result FILE --run-id ID. Suppress one site with " ++ Suppression.opening ++ "Z013 -- written reason. Exit: 0 complete, with no finding at gate; 1 a finding at gate; 2 input, tool or incomplete analysis.",
         .options = .{
             .files = .{ .positional = true, .value_name = "FILE", .hint = .file, .help = "A file to check" },
-            .only = .{ .value_name = "ID", .section = "Rules", .help = "Check only this rule, repeated, at report level" },
-            .reviewed = .{ .negatable = false, .section = "Rules", .help = "Every retained rule, at report level" },
-            .config = .{ .value_name = "FILE", .hint = .file, .section = "Rules", .help = "A JSON policy: its profile, rule levels and code options; beside --only, its options alone" },
-            .report = .{ .value_name = "ID", .section = "Rules", .help = "Report this rule, repeated" },
+            .only = .{ .value_name = "ID", .section = "Rules", .help = "Check only this rule, repeated, and gate on it" },
+            .reviewed = .{ .negatable = false, .section = "Rules", .help = "Every rule not off by default, at report level" },
+            .config = .{ .value_name = "FILE", .hint = .file, .section = "Rules", .help = "The package's glint.json: its profile, rule levels and code options; beside --only, its options alone" },
+            .report = .{ .value_name = "ID", .section = "Rules", .help = "Report this rule, repeated: a finding is printed and fails nothing" },
             .gate = .{ .value_name = "ID", .section = "Rules", .help = "Gate on this rule, repeated: a finding fails the run" },
             .disable = .{ .value_name = "ID", .section = "Rules", .help = "Leave this rule out, repeated" },
             .format = .{ .help = "How the report is written" },
@@ -426,34 +417,35 @@ pub const Arguments = struct {
     };
 };
 
-/// What the arguments ask: the profile chosen, the rules named (resolved by `resolve` once the
-/// packages' rules are read), the code options and the inputs.
+/// What the arguments ask: the policy, the rules named (checked once the packages' rules are read),
+/// the code options and the inputs.
 fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *std.Io.Writer) !Parsed {
-    var result: Parsed = .{ .format = arguments.format, .zig_lib_path = arguments.zig_lib_path };
-    if (arguments.config) |path| {
-        const bytes = try aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(4 * 1024 * 1024));
-        // A configuration file is the checked repository's content: input until parsed.
-        const configured = try aegis.input.Untrusted([]const u8).init(bytes).parse(a, configure);
-        if (configured.refused_profile) |name| {
-            try problems.writeAll("glint: ");
-            try refuseProfile(problems, name);
-            try problems.writeByte('\n');
-            try problems.flush();
-            return error.UnknownProfile;
-        }
-        result.config = configured.config;
-        // Its seams and test inputs name paths from its own directory.
-        const real = try std.Io.Dir.cwd().realPathFileAlloc(io, path, a);
-        result.config.paths_from = std.Io.Dir.path.dirname(real) orelse ".";
-        // Relative input names are from the working directory.
-        result.config.names_from = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-        result.settings = configured.settings;
-        result.package_defaults = configured.package_defaults;
-    } else if (arguments.reviewed) {
-        result.config = Rule.Config.reviewed();
-    }
-    // --only names the rules that run; a configuration beside it lends only its options (the
-    // declarations a project disallows, its peer writers, its limits), never its rules.
+    const document: ?[]const u8 = if (arguments.config) |path|
+        try aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(4 * 1024 * 1024))
+    else if (arguments.only.len != 0)
+        "{\"profile\": \"none\"}"
+    else if (arguments.reviewed)
+        "{\"profile\": \"reviewed\"}"
+    else
+        null;
+    const directory = if (arguments.config) |path|
+        std.Io.Dir.path.dirname(try std.Io.Dir.cwd().realPathFileAlloc(io, path, a)) orelse "."
+    else
+        try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
+    const manifest = try manifestIn(a, io, directory);
+    var diagnostics: Policy.Diagnostics = .init(a);
+    // Both are the checked repository's content: input, which `Policy.read` parses. `--only` takes
+    // no level from the policy, so what is said of its levels is not said.
+    const policy = Policy.read(a, document, manifest, .{ .diagnostics = &diagnostics }) catch |err| {
+        try tell(problems, &diagnostics, arguments.config);
+        return err;
+    };
+    if (arguments.only.len == 0) try tell(problems, &diagnostics, arguments.config);
+    var result: Parsed = .{ .policy = policy, .directory = directory, .config = policy.config(), .format = arguments.format, .zig_lib_path = arguments.zig_lib_path };
+    // A seam's and a test input's paths are from the package's directory, a relative input's name
+    // from the working one.
+    result.config.paths_from = directory;
+    result.config.names_from = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     result.only = arguments.only;
     result.levels = .{ .{ arguments.report, .report }, .{ arguments.gate, .gate }, .{ arguments.disable, .off } };
     if (arguments.max_line_length) |n| result.config.max_line_length = n;
@@ -477,15 +469,12 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
     return result;
 }
 
-/// The first rule `result` names that glint and `definitions` do not have. Where `own_form`,
-/// only a name of glint's own form (Z, P, D), which no package may declare: it is unknown before
-/// the project is read, where any other waits for the packages' rules.
+/// The first rule the command line names that glint and `definitions` do not have. Where
+/// `own_form`, only a name of glint's own form (Z, P, D), which no package may declare: it is
+/// unknown before the project is read, where any other waits for the packages' rules.
 fn unknownRule(result: *const Parsed, definitions: []const Rule.Definition, own_form: bool) ?[]const u8 {
-    for (result.settings) |setting| if (unknown(setting.id, definitions, own_form)) return setting.id;
     for (result.only) |id| if (unknown(id, definitions, own_form)) return id;
     for (result.levels) |level| for (level[0]) |id| if (unknown(id, definitions, own_form)) return id;
-    // A seam names rules the run has.
-    if (!own_form) for (result.config.seams) |seam| for (seam.rules) |name| if (unknown(name, definitions, false)) return name;
     return null;
 }
 
@@ -494,9 +483,16 @@ fn unknown(name: []const u8, definitions: []const Rule.Definition, own_form: boo
     return Rule.parseConfigured(name, definitions) == null;
 }
 
-/// What a configuration naming a profile glint does not have is told.
-fn refuseProfile(w: *std.Io.Writer, name: []const u8) std.Io.Writer.Error!void {
-    try w.print("profile `{s}` is not one glint has: `core`, `none` or `reviewed`", .{name});
+/// Writes what `Policy` says of the document at `config` (null: there is none), the manifest and
+/// the linter's own rules, a line each.
+fn tell(problems: *std.Io.Writer, diagnostics: *const Policy.Diagnostics, config: ?[]const u8) std.Io.Writer.Error!void {
+    if (diagnostics.items().len == 0) return;
+    for (diagnostics.items()) |problem| try problems.print("glint: {s}: {s}\n", .{ switch (problem.file) {
+        .document => config orelse Policy.document_path,
+        .manifest => Policy.manifest_path,
+        .project_rules => "the linter's own rules",
+    }, problem.message });
+    try problems.flush();
 }
 
 /// Refuses a run that names a rule it does not have (`unknownRule`), saying which.
@@ -523,25 +519,37 @@ fn placesOf(a: std.mem.Allocator, config: Rule.Config, problems: *std.Io.Writer)
     };
 }
 
-/// The rules `options` asked by name, now that `definitions` holds every rule of the run (the
-/// caller's and the packages'): each package rule that is on unasked and nothing set, the configuration's settings, `--only` (which starts from none), then each
-/// level's names. A name no rule has is `UnknownRule`.
-fn resolve(a: std.mem.Allocator, result: *Parsed, definitions: []const Rule.Definition) !void {
-    result.config.package_defaults = result.package_defaults;
-    for (result.settings, 0..) |setting, i| {
-        for (result.settings[0..i]) |earlier| if (std.mem.eql(u8, setting.id, earlier.id)) return error.InvalidSelection;
-        try select(a, &result.config, Rule.parseConfigured(setting.id, definitions) orelse return error.UnknownRule, setting.level);
-    }
+/// What a file is held to, once the policy is resolved: `path`'s setting (from the package's
+/// directory; null for a file outside it, which has the run's), under the command line's options and
+/// then the rules it names, which hold in every file given. `definitions` has every rule of the run.
+fn held(a: std.mem.Allocator, result: *const Parsed, definitions: []const Rule.Definition, path: ?[]const u8) !Rule.Config {
+    const policy = if (path) |inside| try result.policy.forFile(a, inside) else result.policy.config();
+    var config = result.config;
+    config.selections = policy.selections;
+    config.function_exceptions = policy.function_exceptions;
     if (result.only.len != 0) {
-        result.config.enabled = Rule.Config.none().enabled;
-        result.config.selections = &.{};
-        result.config.package_defaults = false;
-        for (result.only) |id| try select(a, &result.config, Rule.parseConfigured(id, definitions) orelse return error.UnknownRule, .report);
+        config.selections = &.{};
+        for (result.only) |id| {
+            const rule = Rule.parseConfigured(id, definitions) orelse return error.UnknownRule;
+            const reports = if (Rule.definition(rule, definitions)) |known| known.report_only else false;
+            try select(a, &config, rule, if (reports) .report else .gate);
+        }
     }
-    for (result.levels) |level| for (level[0]) |id| try select(a, &result.config, Rule.parseConfigured(id, definitions) orelse return error.UnknownRule, level[1]);
-    // A seam names rules the run has.
-    for (result.config.seams) |seam| for (seam.rules) |name| if (Rule.parseConfigured(name, definitions) == null) return error.UnknownRule;
-    try result.config.validate();
+    for (result.levels) |level| for (level[0]) |id| try select(a, &config, Rule.parseConfigured(id, definitions) orelse return error.UnknownRule, level[1]);
+    try config.validate();
+    return config;
+}
+
+/// `config` with nothing at gate: what holds a vendored file while it is its upstream's copy, whose
+/// verification answers for what is found in it.
+fn reported(a: std.mem.Allocator, config: Rule.Config) !Rule.Config {
+    const selections = try a.dupe(Rule.Config.Selection, config.selections);
+    for (selections) |*selection| if (selection.level == .gate) {
+        selection.level = .report;
+    };
+    var changed = config;
+    changed.selections = selections;
+    return changed;
 }
 
 /// The files a `--files-from` list names, one a line, blank lines aside: each a relative path
@@ -654,18 +662,7 @@ pub const ExecuteError = error{
     PatternTooLong,
     InvalidArguments,
     InvalidResultRequest,
-    UnexpectedToken,
-    InvalidNumber,
-    InvalidEnumTag,
-    DuplicateField,
-    UnknownField,
-    MissingField,
-    LengthMismatch,
-    SyntaxError,
-    UnexpectedEndOfInput,
-    BufferUnderrun,
-    ValueTooLong,
-    UnknownProfile,
+    InvalidConfiguration,
     InvalidEscapeRecord,
     InvalidModule,
     InvalidPackage,
@@ -825,9 +822,28 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     const all = try std.mem.concat(a, Rule.Definition, &.{ definitions, declared });
     record.outcome = .argument_failure;
     try refuseUnknown(&configured, all, false, problems);
-    try resolve(a, &configured, all);
+    var said: Policy.Diagnostics = .init(a);
+    configured.policy.resolve(declared, definitions, .{ .diagnostics = &said }) catch |err| {
+        try tell(problems, &said, arguments.config);
+        return err;
+    };
+    if (configured.only.len == 0) try tell(problems, &said, arguments.config);
+    // Each file given is held to its own setting. A vendored one that is its upstream's copy
+    // fails nothing, and no fix writes it.
+    const config = try held(a, &configured, all, null);
+    var files: std.ArrayList(Runner.FileConfig) = .empty;
+    const vendored = try a.alloc(?Policy.Vendored, loader.inputs.items.len);
+    @memset(vendored, null);
+    for (loader.inputs.items, loader.canonical_paths.items, vendored, 0..) |input, canonical, *copy, position| {
+        if (!input.selected) continue;
+        const inside = try configured.inPackage(a, canonical) orelse continue;
+        for (configured.policy.vendored()) |entry| if (std.mem.eql(u8, entry.path, inside) and entry.unchanged(input.bytes)) {
+            copy.* = entry;
+        };
+        const setting = try held(a, &configured, all, inside);
+        try files.append(a, .{ .file = try project.fileAt(position), .config = if (copy.* != null) try reported(a, setting) else setting });
+    }
     record.outcome = .tool_failure;
-    const config = configured.config;
     // The compiled roots, each read whole before the run: a file that is no such binary is refused.
     var compiled_roots: std.ArrayList(Compiled) = .empty;
     defer for (compiled_roots.items) |*root| root.deinit();
@@ -839,7 +855,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     }
     const compiled = try a.alloc(*const Compiled, compiled_roots.items.len);
     for (compiled, compiled_roots.items) |*slot, *root| slot.* = root;
-    var report = try Runner.run(gpa, &project, .{ .config = config, .project_rules = project_rules, .io = io, .compiled = compiled });
+    var report = try Runner.run(gpa, &project, .{ .config = config, .files = files.items, .project_rules = project_rules, .io = io, .compiled = compiled });
     defer report.deinit();
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
@@ -851,24 +867,42 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     record.output_bytes = bytes.len;
     record.output_sha256 = try result_a.dupe(u8, &std.fmt.bytesToHex(&digest, .lower));
-    const moved = if (configured.fix) try fixFiles(a, io, &project, &report, setup.fixed, problems) else 0;
+    try carried(problems, &report, vendored);
+    const moved = if (configured.fix) try fixFiles(a, io, &project, &report, vendored, setup.fixed, problems) else 0;
     for (loader.inputs.items) |input| if (input.selected) {
         record.sources += 1;
     };
     record.findings = report.diagnostics.len;
     record.suppressed = report.suppressed;
     record.completed = report.complete and moved == 0;
-    record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (report.diagnostics.len != 0) .findings else .clean;
-    return if (!record.completed) 2 else if (report.diagnostics.len != 0) 1 else 0;
+    const failed = for (report.diagnostics) |found| {
+        if (configured.policy.fails(found.rule, found.level, false)) break true;
+    } else false;
+    record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (failed) .findings else .clean;
+    return if (!record.completed) 2 else if (failed) 1 else 0;
+}
+
+/// Says of each vendored file that is its upstream's copy what was found in it, and what answers for
+/// that.
+fn carried(problems: *std.Io.Writer, report: *const Report, vendored: []const ?Policy.Vendored) std.Io.Writer.Error!void {
+    for (vendored, 0..) |copy, position| if (copy) |entry| {
+        var found: usize = 0;
+        for (report.diagnostics) |diagnostic| found += @intFromBool(@backingInt(diagnostic.span.file) == position);
+        try problems.print("glint: {s}: {d} findings, carried by {s}'s verification: {s}\n", .{ entry.path, found, entry.upstream, entry.verification });
+    };
+    try problems.flush();
 }
 
 /// Makes the fixes `report` carries: each file they change replaced, or kept in `fixed` where a caller
-/// asks for it. How many files were left as they are: each held other bytes by then than the run read.
-fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *const Report, fixed: ?*Fixed, problems: *std.Io.Writer) !usize {
+/// asks for it, a vendored copy never. How many files were left as they are: each held other bytes by
+/// then than the run read.
+fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *const Report, vendored: []const ?Policy.Vendored, fixed: ?*Fixed, problems: *std.Io.Writer) !usize {
     var made: usize = 0;
+    var written: usize = 0;
     var moved: usize = 0;
     const changed = try Fix.apply(a, project, report);
     for (changed) |file| {
+        if (vendored[@backingInt(file.file)] != null) continue;
         const name = project.at(file.file).input.name;
         if (fixed) |keep| {
             const kept = try keep.files.addOne(keep.gpa);
@@ -880,8 +914,9 @@ fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *
             continue;
         }
         made += file.sites;
+        written += 1;
     }
-    try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, changed.len - moved });
+    try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, written });
     try problems.flush();
     return moved;
 }
@@ -926,17 +961,6 @@ fn testOptions(a: std.mem.Allocator, arguments: Arguments) !Parsed {
     return options(a, std.testing.io, arguments, &problems);
 }
 
-test "a configuration naming a profile glint does not have is refused, saying the ones it has" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    try std.testing.expectEqualStrings("aegis", (try configure(arena.allocator(), "{\"profile\": \"aegis\"}")).refused_profile.?);
-    try std.testing.expectEqual(@as(?[]const u8, null), (try configure(arena.allocator(), "{\"profile\": \"reviewed\"}")).refused_profile);
-    var buffer: [256]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buffer);
-    try refuseProfile(&w, "strict");
-    try std.testing.expectEqualStrings("profile `strict` is not one glint has: `core`, `none` or `reviewed`", w.buffered());
-}
-
 test "CLI invalid selections and unknown formats fail" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -944,44 +968,15 @@ test "CLI invalid selections and unknown formats fail" {
     // for the packages' rules.
     const own = try testOptions(arena.allocator(), .{ .only = &.{"Z008"} });
     try std.testing.expectEqualStrings("Z008", unknownRule(&own, &.{}, true).?);
-    var asked = try testOptions(arena.allocator(), .{ .only = &.{"X008"} });
+    const asked = try testOptions(arena.allocator(), .{ .only = &.{"X008"} });
     try std.testing.expectEqual(@as(?[]const u8, null), unknownRule(&asked, &.{}, true));
     try std.testing.expectEqualStrings("X008", unknownRule(&asked, &.{}, false).?);
-    try std.testing.expectError(error.UnknownRule, resolve(arena.allocator(), &asked, &.{}));
+    try std.testing.expectError(error.UnknownRule, held(arena.allocator(), &asked, &.{}, null));
     try std.testing.expectError(error.InvalidValue, ensign.parse(Arguments, arena.allocator(), &.{ "--format", "other" }, .{}));
     try std.testing.expect(within("/root", "/root/src/x.zig"));
     try std.testing.expect(!within("/root", "/root-copy/x.zig"));
 }
 
-test "a configuration's limits reach the rules that read them: P013's parameters and nesting, Z038's array bytes" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const configured = try configure(arena.allocator(), "{\"profile\": \"reviewed\", \"max_parameters\": 4, \"max_nesting\": 3, \"max_stack_array\": 4096}");
-    try std.testing.expectEqual(@as(u32, 4), configured.config.max_parameters);
-    try std.testing.expectEqual(@as(u32, 3), configured.config.max_nesting);
-    try std.testing.expectEqual(@as(u64, 4096), configured.config.max_stack_array);
-    // The opt-in rules stay off under the reviewed profile until a setting names them.
-    try std.testing.expect(configured.config.has(.Z035) and !configured.config.has(.P013));
-}
-
-/// Strict JSON policy, containing code options only. Callers own file selection.
-pub const Configuration = struct {
-    /// `core`, `none` or `reviewed`; any other is refused.
-    profile: []const u8 = "core",
-    rules: []const Setting = &.{},
-    max_line_length: u32 = 100,
-    max_function_lines: u32 = 120,
-    max_parameters: u32 = 7,
-    max_nesting: u32 = 5,
-    max_stack_array: u64 = 64 * 1024,
-    function_exceptions: []const Rule.Config.FunctionException = &.{},
-    disallowed: []const Rule.Config.Disallowed = &.{},
-    strict_suppressions: bool = false,
-    metrics: bool = false,
-    seams: []const Rule.Config.Seam = &.{},
-    test_inputs: []const Rule.Config.TestInput = &.{},
-    pub const Setting = struct { id: []const u8, level: Rule.Config.Level };
-};
 fn select(a: std.mem.Allocator, config: *Rule.Config, id: Rule.Rule, level: Rule.Config.Level) !void {
     const selections = try a.alloc(Rule.Config.Selection, config.selections.len + 1);
     @memcpy(selections[0..config.selections.len], config.selections);
@@ -993,38 +988,8 @@ fn select(a: std.mem.Allocator, config: *Rule.Config, id: Rule.Rule, level: Rule
     selections[config.selections.len] = .{ .rule = id, .level = level };
     config.selections = selections;
 }
-/// Why `configure` refused a document.
-pub const ConfigureError = std.json.ParseError(std.json.Scanner) || error{InvalidSelection};
-/// What `configure` read of a configuration document.
-pub const Configured = struct { config: Rule.Config, package_defaults: bool, settings: []const Configuration.Setting, refused_profile: ?[]const u8 = null };
-/// A configuration document read: its profile and code options, and its rule settings by name, which
-/// `resolve` checks against the run's rules. The bytes are untrusted; a document is refused whole for
-/// its JSON, and a profile glint does not have is `refused_profile`.
-pub fn configure(a: std.mem.Allocator, bytes: []const u8) ConfigureError!Configured {
-    const document = try std.json.parseFromSliceLeaky(Configuration, a, bytes, .{});
-    const profile = std.meta.stringToEnum(enum { core, none, reviewed }, document.profile) orelse
-        return .{ .config = .{}, .package_defaults = false, .settings = &.{}, .refused_profile = document.profile };
-    var config: Rule.Config = switch (profile) {
-        .core => .{},
-        .none => Rule.Config.none(),
-        .reviewed => Rule.Config.reviewed(),
-    };
-    config.max_line_length = document.max_line_length;
-    config.max_function_lines = document.max_function_lines;
-    config.max_parameters = document.max_parameters;
-    config.max_nesting = document.max_nesting;
-    config.max_stack_array = document.max_stack_array;
-    config.function_exceptions = document.function_exceptions;
-    config.disallowed = document.disallowed;
-    config.strict_suppressions = document.strict_suppressions;
-    config.metrics = document.metrics;
-    config.seams = document.seams;
-    config.test_inputs = document.test_inputs;
-    try config.validate();
-    return .{ .config = config, .package_defaults = profile != .none, .settings = document.rules };
-}
 
-test "the packages' rules on by default run unless a profile of none or --only says otherwise, and a package rule's name resolves once the packages' rules are read" {
+test "the rules the command line names hold in every file, over what the policy gives the file" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1032,12 +997,32 @@ test "the packages' rules on by default run unless a profile of none or --only s
         .{ .id = @fromBackingInt(2000), .name = "X001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
         .{ .id = @fromBackingInt(2001), .name = "X002", .group = .family_policy, .purpose = "q", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
+    const x001, const x002 = .{ declared[0].id, declared[1].id };
+    // glint's own package: `src` ships, `bench` does not.
     var plain = try testOptions(a, .{});
-    try resolve(a, &plain, &declared);
-    // The run selects the defaults (Runner); the configuration says it takes them.
-    try std.testing.expect(plain.config.package_defaults);
-    var only = try testOptions(a, .{ .only = &.{"X002"} });
-    try resolve(a, &only, &declared);
-    try std.testing.expect(!only.config.package_defaults);
-    try std.testing.expectEqual(Rule.Config.Level.report, only.config.level(declared[1].id));
+    try plain.policy.resolve(&declared, &.{}, .{});
+    const shipped = try held(a, &plain, &declared, "src/glint.zig");
+    try std.testing.expectEqual(.gate, shipped.level(x001));
+    try std.testing.expectEqual(.report, shipped.level(.P007));
+    try std.testing.expectEqual(.off, shipped.level(x002));
+    try std.testing.expectEqual(.off, (try held(a, &plain, &declared, "bench/aegis.zig")).level(x001));
+    // A file outside the package is held to what ships.
+    try std.testing.expectEqual(.gate, (try held(a, &plain, &declared, null)).level(x001));
+    var asked = try testOptions(a, .{ .gate = &.{"P007"}, .report = &.{"X002"}, .disable = &.{"Z003"}, .max_function_lines = 9 });
+    try asked.policy.resolve(&declared, &.{}, .{});
+    const bench = try held(a, &asked, &declared, "bench/aegis.zig");
+    try std.testing.expectEqual(.gate, bench.level(.P007));
+    try std.testing.expectEqual(.report, bench.level(x002));
+    try std.testing.expectEqual(.off, bench.level(.Z003));
+    try std.testing.expectEqual(@as(u32, 9), bench.max_function_lines);
+    // `--only` gates on what it names, and nothing else runs.
+    var only = try testOptions(a, .{ .only = &.{ "X002", "P003" } });
+    try only.policy.resolve(&declared, &.{}, .{});
+    const alone = try held(a, &only, &declared, "bench/aegis.zig");
+    try std.testing.expectEqual(@as(usize, 2), alone.selections.len);
+    try std.testing.expect(alone.level(x002) == .gate and alone.level(.P003) == .gate and !alone.package_defaults);
+    // A vendored copy keeps what is found, and gates nothing.
+    const copy = try reported(a, shipped);
+    try std.testing.expectEqual(.report, copy.level(x001));
+    try std.testing.expectEqual(.off, copy.level(x002));
 }
