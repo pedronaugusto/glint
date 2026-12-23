@@ -20,7 +20,7 @@
 //! interface idiom (std.Io's readers and writers recovering their state), which glint cannot tell
 //! from a misuse; and a
 //! `@ptrCast`, with or without the `@alignCast` inside it, from a `*anyopaque` to a pointer to one
-//! item, how std.mem.Allocator's `ptr`, std.Io's `userdata` and every hand-written vtable recover
+//! item (either optional or not), how std.mem.Allocator's `ptr`, std.Io's `userdata` and every hand-written vtable recover
 //! their owner. A `@ptrCast` from `*anyopaque` to a slice or a many-item pointer stays a finding.
 const std = @import("std");
 const binding = @import("binding.zig");
@@ -190,7 +190,7 @@ fn ownerRecovery(c: *Context, tree: *const Ast, node: Ast.Node.Index, name: []co
 }
 
 /// Whether each part of `value` (a type function's method has one per instance: `*Self` of each)
-/// is a pointer to one item, for a recovery's operand one of `anyopaque`, optional or not: no
+/// is a pointer to one item, optional or not, for a recovery's operand one of `anyopaque`: no
 /// where a part is none, unknown where one is not known.
 fn pointsAtOne(value: Typed.Value, end: enum { operand, result }) binding.Is {
     var unknown: ?binding.Unknown = null;
@@ -200,13 +200,11 @@ fn pointsAtOne(value: Typed.Value, end: enum { operand, result }) binding.Is {
             if (end == .result) continue;
             if (pointer.child.* != .primitive or !std.mem.eql(u8, pointer.child.primitive, "anyopaque")) return .no;
         },
-        .optional => |held| {
-            if (end == .result) return .no;
-            switch (pointsAtOne(held.*, end)) {
-                .yes => {},
-                .no => return .no,
-                .unknown => |why| unknown = why,
-            }
+        // `?*T` claims of the memory what `*T` does.
+        .optional => |held| switch (pointsAtOne(held.*, end)) {
+            .yes => {},
+            .no => return .no,
+            .unknown => |why| unknown = why,
         },
         .unknown => |why| unknown = why,
         .primitive, .container, .instance, .function, .array, .error_union, .error_set => return .no,
@@ -419,6 +417,12 @@ test "the owner recovery is read in each instance of its function: a pointer to 
     try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ one, many } }, .result) == .no);
     try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ context, optional } }, .operand) == .yes);
     try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ context, one } }, .operand) == .no);
-    try std.testing.expect(pointsAtOne(optional, .result) == .no);
+    // A function that returns its owner or null (`?*Owner`) recovers it alike; an optional slice or
+    // many-item pointer is no owner.
+    const maybe_one: Typed.Value = .{ .optional = &one };
+    const maybe_many: Typed.Value = .{ .optional = &many };
+    try std.testing.expect(pointsAtOne(maybe_one, .result) == .yes);
+    try std.testing.expect(pointsAtOne(.{ .alternatives = &.{ one, maybe_one } }, .result) == .yes);
+    try std.testing.expect(pointsAtOne(maybe_many, .result) == .no);
     try std.testing.expectEqual(binding.Unknown.untyped, pointsAtOne(.{ .unknown = .untyped }, .result).unknown);
 }
