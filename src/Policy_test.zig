@@ -2,7 +2,6 @@
 //! out.
 const std = @import("std");
 const Policy = @import("Policy.zig");
-const Package = @import("Package.zig");
 const rules = @import("Rule.zig");
 const Rule = rules.Rule;
 const testing = std.testing;
