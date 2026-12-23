@@ -285,7 +285,10 @@ fn levelIn(profile: Profile, rule: Rule) Level {
         .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006 => .gate,
         .P007, .P008, .P009 => if (profile == .strict) .gate else .report,
         .P003, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032 => .report,
-        else => .off,
+        // Off until a package asks for it by name.
+        .Z024, .Z035, .Z036, .Z037, .Z038, .Z039, .Z040, .Z041, .Z042, .Z043, .Z044, .Z045, .Z046, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z055, .Z056, .Z057, .Z058, .Z059, .Z060, .P010, .P011, .P012, .P013, .P014 => .off,
+        // No rule of glint's own.
+        _ => .off,
     };
 }
 
