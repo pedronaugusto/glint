@@ -1,5 +1,5 @@
 .{
-    // compile_time/ps2-z016-generic_namespace_alias is deleted: a callee through a type
+    // No case holds a namespace aliased in a generic function: a callee through a type
     // parameter (`C.holds` of `comptime C: type`) may go unresolved; a miss is allowed.
     .no_hole = .{
         // The rule reads the argument as written; nothing is followed.

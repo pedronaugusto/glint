@@ -168,23 +168,23 @@ test "compatibility deprecation resolves escaped member identity" {
     try check(.Z011, "const S = struct {\n /// Deprecated: use fresh.\n pub fn @\"old name\"() void {} }; pub fn run() void { S.@\"old name\"(); }", 1);
 }
 
-test "review Z006 resolves callable aliases instead of their spelling" {
+test "Z006 resolves callable aliases instead of their spelling" {
     try check(.Z006, "fn snake_fn() void {} const callableAlias = snake_fn; pub fn run() void { callableAlias(); }", 0);
     try check(.Z006, "const snake_alias = factory; fn factory() type { return u8; } const TypeAlias = snake_alias; pub const value: TypeAlias() = 1;", 0);
 }
 
-test "review Z006 reads a type built from field types as a type, and is silent on a value of one" {
+test "Z006 reads a type built from field types as a type, and is silent on a value of one" {
     try check(.Z006, "pub const Built = @Struct(.auto, null, &.{\"a\"}, &.{u8}, &@splat(.{})); pub const Pair = @Tuple(&.{ u8, u16 });", 0);
     // A type a builtin builds is the compilation's: what `badValue` annotates is not known, and
     // a naming rule says nothing.
     try check(.Z006, "const Built = @Struct(.auto, null, &.{\"a\"}, &.{u8}, &@splat(.{})); pub const badValue: Built = undefined;", 0);
 }
 
-test "review Z006 declines computed naming facts" {
+test "Z006 declines computed naming facts" {
     try check(.Z006, "const dep = @import(\"unmapped\"); const computedAlias = @field(dep, \"Type\"); pub fn run() void { _ = computedAlias; }", 0);
 }
 
-test "review canonical naming contrasts" {
+test "canonical names pass, and each departure from them is reported" {
     try check(.Z001, "pub fn Bad_name() void {}", 1);
     try check(.Z001, "pub fn goodName() void {}", 0);
     try check(.Z005, "pub fn factory() type { return u8; }", 1);
@@ -199,24 +199,24 @@ test "review canonical naming contrasts" {
     try check(.Z032, "pub fn readXml() void {}", 0);
 }
 
-test "review preserves names fixed by external ABIs" {
+test "names fixed by an external ABI are kept" {
     try check(.Z001, "extern \"c\" fn proc_listchildpids(u32) c_int;", 0);
     try check(.Z032, "extern \"kernel32\" fn GetXML(u32) u32;", 0);
     try check(.Z031, "export fn __entry_point() void {}", 0);
     try check(.Z031, "pub fn __private() void {}", 1);
 }
 
-test "review acronym casing still covers concrete type aliases" {
+test "an alias of a concrete type is held to acronym casing" {
     try check(.Z032, "pub const XMLParser = struct { value: u8 };", 1);
     try check(.Z032, "pub const XmlParser = struct { value: u8 };", 0);
 }
 
-test "review preserves resolved external callable aliases" {
+test "an alias resolved to an external callable keeps its name" {
     try check(.Z006, "const c = struct { extern \"c\" fn CancelIoEx(u32) void; }; pub const CancelIoEx = c.CancelIoEx;", 0);
     try check(.Z006, "fn run() void {} const RunAlias = run; pub fn f() void { RunAlias(); }", 1);
 }
 
-test "review typed scalar aliases are values, not type acronyms" {
+test "an alias of a typed scalar is a value, not a type's acronym" {
     try check(.Z032, "const c = struct { pub const GWINSZ: u32 = 1; }; pub const GWINSZ: u32 = c.GWINSZ;", 0);
     try check(.Z006, "pub const badName: u32 = 1;", 1);
     try check(.Z006, "pub const good_name: u32 = 1;", 0);
@@ -851,7 +851,7 @@ test "P006 refutes an unresolved receiver by what Zig allows at the site, and co
     try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
-test "review Z006 accepts a name a generic reads on its type parameter that an outside type declares" {
+test "Z006 accepts a name a generic reads on its type parameter that an outside type declares" {
     const outside = "pub const Edwards = struct { pub const basePoint: Edwards = .{}; };";
     const own = "const dep = @import(\"dep\");\npub const Point = struct { pub const basePoint: Point = .{}; pub const otherName: Point = .{}; };\nfn table(comptime P: type) P { return P.basePoint; }\npub fn f() void { _ = table(Point); _ = table(dep.Edwards); }";
     for ([_]bool{ true, false }) |generic| {

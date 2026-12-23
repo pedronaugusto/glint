@@ -8,8 +8,8 @@
     .outside = .{
         // generic: a comptime type parameter of a pub function is whatever a consumer's call
         // binds; the program's own call binding an integer is not every call
-        "compile_time/mx-generic_ids/hole.zig",
+        "compile_time/generic_ids/hole.zig",
         // generic: an `anytype` id of a pub function is whatever a consumer's call gives
-        "compile_time/r8-a16-anytype_ids/hole.zig",
+        "compile_time/anytype_ids/hole.zig",
     },
 }

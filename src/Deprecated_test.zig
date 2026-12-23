@@ -43,7 +43,7 @@ test "Z011 counts a deprecated method called through a value as not reached in a
 }
 
 // A method read through a value is typed by the compiler: the soundness suite's cases
-// (call/mx-z11-method_alias).
+// (call/method_alias).
 test "Z011 reports each reference to a deprecated declaration by meaning: a method on its container, a namespace on a path, a value, a type and a call, each once" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -83,7 +83,7 @@ test "Z011 reports a literal that sets a deprecated field, by the type it is wri
     const a = arena.allocator();
     const dep = "pub const P = union(enum) { fresh: u16,\n /// Deprecated; call `fresh` instead.\n old: u8,\n gone,\n /// Deprecated.\n retired };\npub const S = struct { old: u8 = 0 };";
     // The type written before the braces, or around the literal by `@as`; a place's type is the
-    // compilation's, which the soundness suite's cases give (aggregate/mx-z11-union_literal).
+    // compilation's, which the soundness suite's cases give (aggregate/union_literal).
     const programs = [_][]const u8{
         "const d = @import(\"dep\");\npub fn run() d.P { return d.P{ .old = 1 }; }",
         "const d = @import(\"dep\");\npub fn run() d.P { return @as(d.P, .{ .old = 1 }); }",

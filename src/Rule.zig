@@ -289,7 +289,7 @@ pub const Config = struct {
     }
 };
 
-test "review inventory excludes removed identities without compatibility aliases" {
+test "the inventory excludes removed identities, and keeps no alias of one" {
     try std.testing.expectEqual(null, Rule.parse("Z008"));
     // Folded into P007, P009 and Z026, never aliased.
     for ([_][]const u8{ "P001", "P002", "P004", "E001" }) |id| try std.testing.expectEqual(null, Rule.parse(id));

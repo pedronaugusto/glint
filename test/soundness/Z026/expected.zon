@@ -17,8 +17,8 @@
     .open = .{
         // A handler yielding undefined, a loop that never runs, or only a local and its
         // discard drops the error with no reason
-        "unwrap/b9-catch_undefined/hole.zig",
-        "branch/b9-catch_empty_loop/hole.zig",
-        "unwrap/b9-handler_local_only/hole.zig",
+        "unwrap/catch_undefined/hole.zig",
+        "branch/catch_empty_loop/hole.zig",
+        "unwrap/handler_local_only/hole.zig",
     },
 }
