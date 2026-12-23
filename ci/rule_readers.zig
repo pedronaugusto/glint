@@ -181,8 +181,6 @@ const tables = [_]Allowed{
     .{ .file = "src/cli.zig", .function = "Loader.paths", .reason = "file paths: a loaded file's canonical path is its identity" },
     .{ .file = "src/cli.zig", .function = "Loader.manifests", .reason = "directory paths: each package directory's manifest" },
     .{ .file = "src/Runner.zig", .function = "emitted", .reason = "a finding's identity: its rule, span and message text" },
-    .{ .file = "src/Token.zig", .function = "recoverShaped", .reason = "import spellings: the token-level import walk before any model exists" },
-    .{ .file = "src/Token.zig", .function = "classify", .reason = "import spellings: the token-level import walk before any model exists" },
     .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "Z013 counts a private import's spellings by design: any spelling is a use, so a report is never wrong" },
     .{ .file = "src/Compiled.zig", .function = "paths", .reason = "file paths: a compiled file's path is its identity" },
     .{ .file = "src/Compiled.zig", .function = "module_roots", .reason = "module names as the compilation names its modules: the compiler's own" },

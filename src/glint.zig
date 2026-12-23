@@ -62,7 +62,6 @@ test {
     _ = @import("Unchecked.zig");
     _ = @import("fuzz_test.zig");
     _ = @import("breadth_test.zig");
-    _ = token;
     _ = cli;
 }
 
@@ -123,7 +122,5 @@ pub const Reference = @import("Model.zig").Reference;
 
 /// A library's published roles, found through the module a program imports it by.
 /// Optional configurable obligations for the published aegis contract.
-/// Fast std-tokenizer imports, spellings and test liveness without parsing or lowering.
-pub const token = @import("Token.zig");
 /// The filesystem command-line driver a project's own linter calls with its compiled rules.
 pub const cli = @import("cli.zig");

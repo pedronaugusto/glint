@@ -37,15 +37,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     const module = package.module("glint");
     const executable = package.artifact("glint");
     const aegis_dependency = p.dependency("aegis", .{ .target = target, .optimize = optimize });
-    const portable = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
-    const portable_tokens = b.createModule(.{ .root_source_file = p.path("src/Token.zig"), .target = portable, .optimize = .small });
-    const portable_contract = b.addObject(.{ .name = "token-portable", .root_module = b.createModule(.{
-        .root_source_file = p.path("ci/token_portable.zig"),
-        .target = portable,
-        .optimize = .small,
-        .imports = &.{.{ .name = "token", .module = portable_tokens }},
-    }) });
-    b.step("check-token-portable", "Compile the std-only token API at a different pointer width").dependOn(&portable_contract.step);
     const test_step = b.step("test", "Run selected contract tests and benchmark smoke");
     const check = b.step("check", "Compile CLI and tests");
     // The soundness suite's glint is ReleaseSafe whatever `-Doptimize` says: the suite runs
@@ -381,7 +372,7 @@ fn ruleSources(b: *std.Build, p: *std.Build) ![]const std.Build.LazyPath {
     }
     return found.items;
 }
-/// Whether a layer's pattern names `path`: the file itself, or a directory's files (`src/Token/**`).
+/// Whether a layer's pattern names `path`: the file itself, or a directory's files (`src/compiled/zig-0.17/**`).
 fn layerHolds(pattern: []const u8, path: []const u8) bool {
     if (std.mem.endsWith(u8, pattern, "/**")) return std.mem.startsWith(u8, path, pattern[0 .. pattern.len - 2]);
     return std.mem.eql(u8, pattern, path);
