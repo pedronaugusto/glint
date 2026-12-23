@@ -1,5 +1,6 @@
 //! Filesystem front end for explicit inputs. No globs, build execution or hidden cache.
 const std = @import("std");
+const sweep = @import("sweep");
 const Compiled = @import("Compiled.zig");
 const Lines = @import("compiled/Lines.zig");
 const Project = @import("Project.zig");
@@ -510,14 +511,14 @@ fn refuseUnknown(result: *const Parsed, definitions: []const Rule.Definition, ow
 
 /// What the configuration's seams and test inputs name. A pattern sweep refuses is named, with what
 /// is wrong with it and where.
-fn placesOf(a: std.mem.Allocator, config: Rule.Config, problems: *std.Io.Writer) (error{ OutOfMemory, InvalidSelection } || std.Io.Writer.Error)!Places {
+fn placesOf(a: std.mem.Allocator, config: Rule.Config, problems: *std.Io.Writer) (sweep.CompileError || std.Io.Writer.Error)!Places {
     var refused_pattern: Places.Refused = undefined;
     return Places.init(a, config, &refused_pattern) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidPattern, error.PatternTooLong => {
             try problems.print("glint: the pattern \"{s}\" in the configuration is refused at byte {d}: {t}\n", .{ refused_pattern.pattern, refused_pattern.problem.offset, refused_pattern.problem.reason });
             try problems.flush();
-            return error.InvalidSelection;
+            return err;
         },
     };
 }
@@ -649,6 +650,8 @@ pub const ExecuteError = error{
     InvalidHandle,
     AmbiguousSuppression,
     InvalidSelection,
+    InvalidPattern,
+    PatternTooLong,
     InvalidArguments,
     InvalidResultRequest,
     UnexpectedToken,

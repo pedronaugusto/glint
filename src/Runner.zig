@@ -1,5 +1,6 @@
 //! Selected rules share one frozen project and one fact resolver.
 const std = @import("std");
+const sweep = @import("sweep");
 const binding = @import("binding.zig");
 const Compiled = @import("Compiled.zig");
 const Project = @import("Project.zig");
@@ -70,7 +71,8 @@ const Sites = struct {
     }
 };
 
-pub const RunError = Suppression.ParseError || Context.Error || std.Io.Cancelable;
+/// `InvalidPattern` and `PatternTooLong`: a seam's or a test input's pattern is none sweep reads.
+pub const RunError = Suppression.ParseError || Context.Error || std.Io.Cancelable || sweep.CompileError;
 pub const Options = struct {
     /// The rules and levels of every file `files` gives no setting of its own.
     config: rules.Config = .{},
@@ -206,15 +208,11 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     return .{ .arena = arena, .snapshot = project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (config.metrics) .{ .files = metrics.items, .total = total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
 }
 
-/// The places `config` names, made once for every file whose setting shares them. A pattern sweep
-/// refuses is no selection a run can make.
-fn placesOf(a: std.mem.Allocator, gpa: std.mem.Allocator, made: *std.ArrayList(*Places), config: rules.Config) error{ OutOfMemory, InvalidSelection }!*const Places {
+/// The places `config` names, made once for every file whose setting shares them.
+fn placesOf(a: std.mem.Allocator, gpa: std.mem.Allocator, made: *std.ArrayList(*Places), config: rules.Config) sweep.CompileError!*const Places {
     for (made.items) |places| if (places.of(config)) return places;
     const places = try a.create(Places);
-    places.* = Places.init(gpa, config, null) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidPattern, error.PatternTooLong => return error.InvalidSelection,
-    };
+    places.* = try .init(gpa, config, null);
     errdefer places.deinit(gpa);
     try made.append(a, places);
     return places;

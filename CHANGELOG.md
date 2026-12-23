@@ -7,7 +7,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ## [0.10.1] - 2026-12-23
 ### Breaking
 
-- A seam's `file` and a test input's `path` are sweep's patterns, in git's syntax, matched against the whole path from the configuration's directory. `[` opens a class and `\` escapes, each a character as any other before; a `**` that is no part of its own (`src/a**`) stays within one part, where it was any run of characters. A pattern sweep refuses (`src/[ab`) ends the run, which names it and the byte.
+- A seam's `file` and a test input's `path` are sweep's patterns, in git's syntax, matched against the whole path from the configuration's directory. `[` opens a class and `\` escapes, each a character as any other before; a `**` that is no part of its own (`src/a**`) stays within one part, where it was any run of characters. A pattern sweep refuses (`src/[ab`) ends the run, which names it and the byte; `run` returns `InvalidPattern` or `PatternTooLong`.
 - `Config.seamOf` and `Config.testInput` are gone: a run compiles the patterns once and matches each file by them.
 - `glint.token` is gone. What a file imports is `Project.importsOf`; imports read from the tokens alone, before a project is made, are gantry's.
 - glint requires Zig 0.17.1, as sweep does.
