@@ -191,7 +191,7 @@ test "what is linted: what ships, the build script and the directories code is k
     defer policy.deinit();
     // bench/sample is a build of its own; so is src/sub, which ships whole.
     const builds = struct {
-        fn nested(_: @This(), directory: []const u8) !bool {
+        pub fn nested(_: @This(), directory: []const u8) !bool {
             return std.mem.eql(u8, directory, "bench/sample") or std.mem.eql(u8, directory, "src/sub");
         }
     }{};

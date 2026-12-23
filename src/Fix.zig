@@ -141,7 +141,9 @@ pub fn write(a: std.mem.Allocator, io: std.Io, name: []const u8, source: []const
     if (pending.commit(io, .{})) |_| {} else |err| switch (err) {
         // The file holds the fix; its name's sync failed, or a cancel came then, which is the
         // caller's to meet at its next wait.
-        error.PublishedNotDurable => if (pending.cause() == error.Canceled) io.recancel(),
+        error.PublishedNotDurable => if (pending.cause()) |behind| {
+            if (behind == error.Canceled) io.recancel();
+        },
         else => |e| return e,
     }
     return true;
