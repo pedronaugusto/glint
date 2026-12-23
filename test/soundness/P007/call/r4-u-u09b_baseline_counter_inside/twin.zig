@@ -1,5 +1,4 @@
-// review 4: u/u09b_baseline_counter_inside.zig
-// baseline (strict-review): counter and buffer in one scope (safe, expected clean on strict-review)
+// baseline: counter and buffer in one scope (safe, expected clean)
 fn use(s: []const u8) u8 {
     return s[0];
 }

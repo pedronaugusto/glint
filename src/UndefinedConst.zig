@@ -1,7 +1,7 @@
 //! Hygiene: `const x: T = undefined;`: a constant is never written, so every read of it reads
 //! undefined memory. A name read only inside `@TypeOf` (a type spelled through a value:
 //! `@TypeOf(x.f)`) reads no value, and is not reported; nor is one read only as an array's `.len`,
-//! its own or a part's, which the type states (review 8, m12), nor one only its address is taken
+//! its own or a part's, which the type states, nor one only its address is taken
 //! of, or a part's (`p == &x`, `x[0..]`), nor one never named at all (D001's). A `.len` whose
 //! holder's type is not known is undecided.
 const std = @import("std");

@@ -1,4 +1,3 @@
-// review 5: a19/cu00_base_clean.zig
 const Writer = struct {
     bytes: []u8,
     pos: usize = 0,

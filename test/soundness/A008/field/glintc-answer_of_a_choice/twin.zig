@@ -1,5 +1,5 @@
 // A008: the answer's argument is a choice of the seed or the key: the type handed to Secret
-// either way, so the answer (cloak's ML-KEM private half, 8g).
+// either way, so the answer (cloak's ML-KEM private half).
 const aegis = @import("aegis");
 const std = @import("std");
 const seeded = false;

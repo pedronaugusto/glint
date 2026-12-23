@@ -1,5 +1,5 @@
 // A009: an operation's tag tested, by comparison or a switch's prongs: what a union holds is
-// asked, no read is made (uplink's Timed and Socket choose a deadline by it, 8h).
+// asked, no read is made (uplink's Timed and Socket choose a deadline by it).
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn reads(op: std.Io.Operation) bool {

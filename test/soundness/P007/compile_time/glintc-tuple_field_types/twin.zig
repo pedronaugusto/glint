@@ -1,5 +1,5 @@
 // P007: an anytype tuple's field types read off its type, and its elements by index: a tuple
-// literal's parts, no pointer (shakedown's FaultIo, review b9).
+// literal's parts, no pointer (shakedown's FaultIo).
 const std = @import("std");
 const Io = std.Io;
 const F = struct {

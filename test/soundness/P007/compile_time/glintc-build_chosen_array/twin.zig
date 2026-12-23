@@ -1,6 +1,6 @@
 // P007: a capture over a slice of a field whose type a build chooses, an array or `void`: the
 // slice is compiled only where it is the array, and its element's fields are read (aegis's
-// Order, review b9).
+// Order).
 const builtin = @import("builtin");
 const diagnostics = builtin.mode == .debug;
 const Held = struct { owner: *const anyopaque, rank: usize };

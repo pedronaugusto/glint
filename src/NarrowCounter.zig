@@ -46,7 +46,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         };
         if (!narrower or Written.atCompileTime(tree, model, node)) continue;
         // A bound the program states, which the counter holds through its last step: the
-        // loop ends before the counter can overflow (review 8, m11).
+        // loop ends before the counter can overflow.
         if (Written.constantInteger(tree, model, bound)) |limit| if (Written.constantInteger(tree, model, tree.nodeData(step).node_and_node[1])) |by| {
             const signed = switch (Written.primitive(tree, Written.typeOf(tree, model, counter).?).?) {
                 .sized => |sized| sized.signed,

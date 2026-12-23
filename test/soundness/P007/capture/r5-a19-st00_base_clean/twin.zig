@@ -1,4 +1,3 @@
-// review 5: a19/st00_base_clean.zig
 const std = @import("std");
 fn use(b: []const u8) void {
     _ = b;

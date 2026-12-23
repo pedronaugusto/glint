@@ -1,5 +1,5 @@
 // A001: std.mem.eql over a header's bytes and a string literal's: no governed value is named,
-// and a literal's bytes, `"chroncdx".*`, are plain bytes (chronicle's index format, review b9).
+// and a literal's bytes, `"chroncdx".*`, are plain bytes (chronicle's index format).
 const std = @import("std");
 const aegis = @import("aegis");
 const WatchId = aegis.id.Id(enum { watch }, u32);

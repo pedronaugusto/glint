@@ -349,7 +349,7 @@ fn isField(self: *Context, g: Governed) bool {
 /// first (`mem.eql(u8, a, b)`, `mem.zeroes(T)`) is decided by that type alone: its other
 /// arguments are values or bytes of it. A print row reads a literal format's placeholders: an
 /// argument of the tuple after it printed only by `{f}` (its type's own `format`) or `{*}` (its
-/// address) is read by none of std's code (main, 2026-11-23). Any other std call is none: an allocator's `free`, a
+/// address) is read by none of std's code. Any other std call is none: an allocator's `free`, a
 /// list's `append`, `ArrayList(T)`. Nothing in the callee's body is read. The callee is given;
 /// unknown where such a call is handed an argument whose type is unknown, or a governed one
 /// while its callee is not known.
@@ -573,7 +573,7 @@ const Seen = struct {
     }
 };
 
-/// std's declarations that read a value's fields or bytes (main, 2026-11-23): a governed value
+/// std's declarations that read a value's fields or bytes: a governed value
 /// given to one is a finding.
 const readers = [_]Named{
     .{ "fmt.allocPrint", .print, "formats each argument by its type's fields" },
@@ -613,8 +613,8 @@ const readers = [_]Named{
     .{ "meta.eql", .values, "compares the values field by field" },
 };
 
-/// std's declarations that forge or reflect a value from the type they are named (main,
-/// 2026-11-23): a governed type, or a value of it, among their arguments is a finding.
+/// std's declarations that forge or reflect a value from the type they are named:
+/// a governed type, or a value of it, among their arguments is a finding.
 const makers = [_]Named{
     .{ "mem.zeroes", .type, "a value of zeroed bytes, made by none of the type's code" },
     .{ "mem.zeroInit", .type, "a value built field by field from a literal" },

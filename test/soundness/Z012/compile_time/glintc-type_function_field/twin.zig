@@ -1,5 +1,5 @@
 // Z012: a private type function's struct is its own file's: a private type in its field is no
-// public surface (gantry's report.zig Out, 8f).
+// public surface (gantry's report.zig Out).
 const Marks = struct { count: u8 };
 fn Out(comptime width: u8) type {
     return struct {

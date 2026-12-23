@@ -1,4 +1,4 @@
-// A001: std.mem.asBytes reads a governed value's state as bytes (review 8, M5).
+// A001: std.mem.asBytes reads a governed value's state as bytes.
 const std = @import("std");
 const aegis = @import("aegis");
 const S = aegis.Secret([4]u8);

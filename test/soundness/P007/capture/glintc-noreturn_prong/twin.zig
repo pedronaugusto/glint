@@ -1,5 +1,5 @@
 // P007: fields of a switch's value whose other prong is a block that never completes: the
-// block gives no value, and the fields are the capture's (conduit's supervisor, review b9).
+// block gives no value, and the fields are the capture's (conduit's supervisor).
 const std = @import("std");
 const builtin = @import("builtin");
 const Prepared = struct { signals: i32, children: i32 };

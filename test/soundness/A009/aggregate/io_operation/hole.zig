@@ -1,4 +1,4 @@
-// A009: the read a file reader runs, asked of the Io directly outside a declared input seam (review 8, M4).
+// A009: the read a file reader runs, asked of the Io directly outside a declared input seam.
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn f(io: std.Io, file: std.Io.File, data: []const []u8) !usize {

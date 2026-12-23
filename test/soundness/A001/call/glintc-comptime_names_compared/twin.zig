@@ -1,5 +1,5 @@
 // A001: std.mem.eql over two slices of u8, option names a command spells at compile time: the
-// type named first is no governed type, whatever the names are (ensign's model, review b9).
+// type named first is no governed type, whatever the names are (ensign's model).
 const std = @import("std");
 const aegis = @import("aegis");
 const WatchId = aegis.id.Id(enum { watch }, u32);

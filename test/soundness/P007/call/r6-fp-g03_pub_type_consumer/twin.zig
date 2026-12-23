@@ -1,4 +1,3 @@
-// review 6: fp/g03_pub_type_consumer.zig
 const std = @import("std");
 // A public type with a public field: a consumer may build Ops with any step. The one literal here cancels.
 pub const Ops = struct { step: *const fn (std.Io) anyerror!void };

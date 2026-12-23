@@ -1,4 +1,4 @@
-// A001: a key built in its shared block by aegis's createInPlace, a tuple as the context, through the Secret's own API (review b9 A2: cloak's createWith sites).
+// A001: a key built in its shared block by aegis's createInPlace, a tuple as the context, through the Secret's own API (cloak's createWith sites).
 const std = @import("std");
 const aegis = @import("aegis");
 const Secret = aegis.Secret;

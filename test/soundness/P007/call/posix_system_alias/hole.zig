@@ -1,4 +1,4 @@
-// P007: an alias of std.posix.system, used (review 8, M3).
+// P007: an alias of std.posix.system, used.
 const std = @import("std");
 const sys = std.posix.system;
 pub fn f(fd: std.posix.fd_t, b: []u8) isize {

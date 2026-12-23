@@ -205,8 +205,8 @@ test "a seam holds a file, the files a pattern matches or a directory for the ru
     rooted.paths_from = "/work/pkg/";
     try std.testing.expectEqual(@as(?usize, 0), try seamIn(rooted, "/work/pkg/src/uring.zig", "A007"));
     try std.testing.expectEqual(@as(?usize, null), try seamIn(rooted, "/elsewhere/src/uring.zig", "A007"));
-    // A relative name, from a run in the configuration's directory, above it or below it (review 8,
-    // M11): resolved against the working directory, then matched from the configuration's.
+    // A relative name, from a run in the configuration's directory, above it or below it:
+    // resolved against the working directory, then matched from the configuration's.
     var above = rooted;
     above.names_from = "/work";
     try std.testing.expectEqual(@as(?usize, 0), try seamIn(above, "pkg/src/uring.zig", "A007"));

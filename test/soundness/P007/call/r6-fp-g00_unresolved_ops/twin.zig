@@ -1,4 +1,3 @@
-// review 6: fp/g00_unresolved_ops.zig
 const std = @import("std");
 pub const Ops = struct { step: *const fn (std.Io) anyerror!void };
 // Baseline: the step comes from the caller, nothing shows it a cancellation point.

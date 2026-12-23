@@ -1,4 +1,3 @@
-// review 6: ud/u04_method_release.zig
 const std = @import("std");
 const aegis = @import("aegis");
 // A method other than deinit that gives the owner `undefined`: moveInto.

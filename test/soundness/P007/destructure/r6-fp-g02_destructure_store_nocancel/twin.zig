@@ -1,4 +1,3 @@
-// review 6: fp/g02_destructure_store_nocancel.zig
 const std = @import("std");
 const Ops = struct { step: *const fn (std.Io) anyerror!void, n: u32 };
 fn tick(io: std.Io) anyerror!void {

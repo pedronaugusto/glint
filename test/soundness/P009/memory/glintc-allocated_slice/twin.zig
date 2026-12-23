@@ -1,6 +1,6 @@
 // P009: what an allocator made through a generic context, whose type the reading does not
 // resolve: a slice of it, or an element's address, points into the heap, not the frame (strand's
-// decoder, 8h).
+// decoder).
 pub fn Decoder(comptime Context: type) type {
     return struct {
         context: Context,

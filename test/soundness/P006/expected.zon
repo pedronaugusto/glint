@@ -4,7 +4,7 @@
     .na = .{.memory},
     // A namespace captured or unwrapped from an optional reaches `print` by a receiver glint does
     // not resolve, and `print` is not std.debug's name alone: nothing, under the unique-name
-    // reading (glint-0.8-shape).
+    // reading.
     .no_hole = .{ .capture, .unwrap },
     .no_twin = .{ .capture, .unwrap },
 }

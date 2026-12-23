@@ -1,6 +1,6 @@
 // P007: a compound assignment into an element of a slice of arrays taken from a slice: the
 // slice holds arrays, its element one, and nothing in the statement is a many-item pointer
-// (aperture's quantize, review b9).
+// (aperture's quantize).
 const std = @import("std");
 pub fn spread(gpa: std.mem.Allocator, w: usize, e: f32) !void {
     const err = try gpa.alloc([4]f32, 2 * (w + 2));

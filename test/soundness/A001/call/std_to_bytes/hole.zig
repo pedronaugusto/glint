@@ -1,4 +1,4 @@
-// A001: std.mem.toBytes copies a governed value's state out as bytes (review 8, M5).
+// A001: std.mem.toBytes copies a governed value's state out as bytes.
 const std = @import("std");
 const aegis = @import("aegis");
 const S = aegis.Secret([4]u8);

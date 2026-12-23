@@ -1,4 +1,4 @@
-// A001: std.mem.bytesAsValue views the caller's bytes as a governed value (review 8, M5).
+// A001: std.mem.bytesAsValue views the caller's bytes as a governed value.
 const std = @import("std");
 const aegis = @import("aegis");
 const S = aegis.Secret([4]u8);

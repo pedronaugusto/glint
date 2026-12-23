@@ -1,6 +1,6 @@
 // A004: bits, shifts and wrapping arithmetic on a bare value: Zig checks none of them, so no
 // check is lost, and the type has no such operation of its own (reactor's parity counter and
-// timer wheel, review b9).
+// timer wheel).
 const aegis = @import("aegis");
 pub fn parity(c: aegis.int.Checked(u32)) bool {
     return c.raw() & 1 == 1;

@@ -47,7 +47,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         }
         const lhs, const rhs = tree.nodeData(operation).node_and_node;
         // Operands the program states as it compiles: the compiler computes the result, and
-        // refuses an overflow, as it compiles (review 8, M13).
+        // refuses an overflow, as it compiles.
         if (Written.constantInteger(tree, model, lhs) != null and Written.constantInteger(tree, model, rhs) != null) continue;
         if (tree.nodeTag(operation) == .mul) {
             if (Written.comptimeKnown(tree, model, lhs) and Written.comptimeKnown(tree, model, rhs)) continue;

@@ -1,4 +1,4 @@
-// P007: C variadic arguments read as whatever type the program names (review 8, m3).
+// P007: C variadic arguments read as whatever type the program names.
 pub fn sum(n: c_int, ...) callconv(.c) c_int {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);

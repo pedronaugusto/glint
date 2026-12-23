@@ -160,7 +160,7 @@ test "a suppression that meets a second site of its rule on its line is malforme
     defer report.deinit();
     try std.testing.expect(!report.complete);
     try std.testing.expectEqual(@as(usize, 1), report.malformed.len); // safe: the one suppression.
-    try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len); // safe: both imports stand (review 8, m9).
+    try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len); // safe: both imports stand.
     try std.testing.expectEqual(@as(usize, 0), report.suppressed);
 }
 
@@ -1124,7 +1124,7 @@ test "A013's drop-in fix writes a call through the alias's container as it write
     try std.testing.expectEqualStrings(reflected, try dropInFixed(a, reflected, 1));
 }
 
-test "a governed value given to a std reader A001 names is counted not reached in a plain run, never missed (8e)" {
+test "a governed value given to a std reader A001 names is counted not reached in a plain run, never missed" {
     // A ban reads the construct by declaration: std's `mem.asBytes` is a reader A001 names, `same`
     // is none, whatever their bodies do with the value.
     const P = glint.Project;
@@ -1325,7 +1325,7 @@ test "a package's lint_rules naming what it replaces is declaration data: no rul
     try std.testing.expectEqualStrings("X003", names[1]);
 }
 
-test "Z012 with no exported root stated says nothing of file-level public declarations (8f)" {
+test "Z012 with no exported root stated says nothing of file-level public declarations" {
     // Hygiene reports only what it is sure of: without a root the build exports, nothing proves a
     // file's `pub` reaches a consumer. The same file, stated as a root, is reported.
     const source = "const Hidden = struct {}; pub fn create() Hidden { return .{}; }";
@@ -1340,7 +1340,7 @@ test "Z012 with no exported root stated says nothing of file-level public declar
     }
 }
 
-test "an external module is read as nothing glint has: its import, its members, no run error (8f)" {
+test "an external module is read as nothing glint has: its import, its members, no run error" {
     // translate-c's output or a Run step's file exists only after a build step: a bodiless input,
     // never linted. Its import resolves to it, a member read through it is unknown, and the run
     // completes; the same import with no input for it stops the run.

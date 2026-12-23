@@ -159,7 +159,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     for (sites.items) |site| {
         const entry = all[site.index];
         // A use through an alias the run reports is no second site: the alias is, where it
-        // spells the target (review 8, m8).
+        // spells the target.
         if (site.through_alias) continue;
         // The ban means a value of the target is held only through the entry's answer: the
         // target as an argument of that answer (`Secret(T)`) is the answer, and an operand of a
@@ -182,7 +182,7 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
         if (entry.replacement.target == .field and tagTest(c, site.node)) continue;
         // std's assert evaluated as the program compiles (a `comptime` block, or a `comptime`
         // call) fails as a compile error, never as undefined behaviour in a fast build: what
-        // A013 replaces it for. Not a site (visor's layout checks, 8i).
+        // A013 replaces it for. Not a site (visor's layout checks).
         if (try replacesAssert(c, entry) and atComptime(c, site.node)) continue;
         if (!try applies(c, entry, site.node)) continue;
         const fix = if (entry.replacement.drop_in) |drop_in| try dropInFix(c, entry, drop_in, site, sites.items) else &.{};

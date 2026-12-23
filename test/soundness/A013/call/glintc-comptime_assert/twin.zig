@@ -1,6 +1,6 @@
 // A013: std.debug.assert evaluated as the program compiles, in a `comptime` block or as a
 // `comptime` call, fails as a compile error, never in a fast build (visor's cell.zig and
-// shm.zig; tycho-b9's report, 8i).
+// shm.zig).
 const aegis = @import("aegis");
 const std = @import("std");
 const max_inline = 6;

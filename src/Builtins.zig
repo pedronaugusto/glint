@@ -281,7 +281,7 @@ fn amendedPolicies(self: *Context) RunError!void {
     // what the exported roots reach (Typed.exportedSurface; none stated, none).
     if (self.config.has(.Z012)) for (source.model.declarations, 0..) |decl, i| {
         if (decl.kind != .field and !decl.public and !decl.exported) continue;
-        // On the surface a consumer reaches: from the roots the package exports (8f).
+        // On the surface a consumer reaches: from the roots the package exports.
         if (!try self.exportedSurface(self.file, decl.scope)) continue;
         const signature: Signature = .{ .site = decl.token, .scope = decl.scope };
         switch (decl.kind) {

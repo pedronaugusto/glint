@@ -1,4 +1,3 @@
-// review 6: fp/f04_direct_whole.zig
 const std = @import("std");
 fn whole(b: *[4]u8) void {
     b.* = .{ 1, 2, 3, 4 };

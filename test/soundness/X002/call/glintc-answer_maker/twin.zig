@@ -1,5 +1,5 @@
 // X002: the key made in place by the answer, its generator handed to it: the owner as the
-// answer's argument and the generator as one are the answer, no site (8d).
+// answer's argument and the generator as one are the answer, no site.
 const module = @import("module");
 
 pub fn f() u8 {

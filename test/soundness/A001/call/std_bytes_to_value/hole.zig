@@ -1,4 +1,4 @@
-// A001: std.mem.bytesToValue makes a governed type from bytes (review 8, M5).
+// A001: std.mem.bytesToValue makes a governed type from bytes.
 const std = @import("std");
 const aegis = @import("aegis");
 const S = aegis.Secret([4]u8);

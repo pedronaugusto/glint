@@ -327,7 +327,7 @@ test "inventory rejects unknown selection slots through public configuration" {
 }
 
 /// A ban reports every site of what it names outside a seam; a hygiene rule only what it is
-/// certain of (glint-0.8-shape, "The principle").
+/// certain of.
 pub const Kind = enum { ban, hygiene };
 /// What a package's rule reads of its `lint_rules`: the governed types' internal fields, their
 /// exits, or the `.replaces` or `.layouts` entries naming it.

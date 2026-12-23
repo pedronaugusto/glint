@@ -1,4 +1,3 @@
-// review 5: a19/cu09_two_writers.zig
 const Writer = struct {
     bytes: []u8,
     pos: usize = 0,

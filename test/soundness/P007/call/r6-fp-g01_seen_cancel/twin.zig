@@ -1,4 +1,3 @@
-// review 6: fp/g01_seen_cancel.zig
 const std = @import("std");
 const Ops = struct { step: *const fn (std.Io) anyerror!void, n: u32 };
 fn tick(io: std.Io) anyerror!void {

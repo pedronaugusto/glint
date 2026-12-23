@@ -1,5 +1,5 @@
 // P007: a sum whose left operand is an `if` choosing a call's number or a literal: a number,
-// and no pointer moves (cloak's DTLS record limits, review b9).
+// and no pointer moves (cloak's DTLS record limits).
 const Cipher = enum {
     a,
     b,

@@ -1,4 +1,3 @@
-// review 6: ud/v04_unresolved_method.zig
 const std = @import("std");
 // A module glint is not given: the compiler gets stubs/missing.zig, glint no mapping for it.
 const ext = @import("missing");
