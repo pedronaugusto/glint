@@ -3,6 +3,7 @@ const std = @import("std");
 const Compiled = @import("Compiled.zig");
 const Lines = @import("compiled/Lines.zig");
 const Project = @import("Project.zig");
+const Places = @import("Places.zig");
 const Rule = @import("Rule.zig");
 const Report = @import("Report.zig");
 const RuleContext = @import("RuleContext.zig");
@@ -46,6 +47,8 @@ const Loader = struct {
     a: std.mem.Allocator,
     io: std.Io,
     options: *const Parsed,
+    /// What the configuration's seams and test inputs name.
+    places: *const Places,
     /// Where an import the run cannot follow is named (`unread`).
     problems: *std.Io.Writer,
     inputs: std.ArrayList(Project.Input) = .empty,
@@ -92,7 +95,7 @@ const Loader = struct {
         const stem = if (std.mem.endsWith(u8, basename, ".zig")) basename[0 .. basename.len - 4] else basename;
         const package = try self.packageOf(canonical);
         // An input the configuration names as test code is test code throughout (`test_inputs`).
-        const classification: @FieldType(Project.Input, "classification") = if (self.options.config.testInput(path) != null) .@"test" else .production;
+        const classification: @FieldType(Project.Input, "classification") = if (self.places.testInput(path) != null) .@"test" else .production;
         try self.inputs.append(self.a, .{ .name = path, .stem = stem, .kind = if (std.mem.endsWith(u8, basename, ".zon")) .zon else .zig, .bytes = bytes, .selected = selected, .package = package.name, .fingerprint = package.fingerprint, .classification = classification });
         try self.canonical_paths.append(self.a, canonical);
         try self.paths.put(self.a, canonical, position);
@@ -505,6 +508,20 @@ fn refuseUnknown(result: *const Parsed, definitions: []const Rule.Definition, ow
     return error.UnknownRule;
 }
 
+/// What the configuration's seams and test inputs name. A pattern sweep refuses is named, with what
+/// is wrong with it and where.
+fn placesOf(a: std.mem.Allocator, config: Rule.Config, problems: *std.Io.Writer) (error{ OutOfMemory, InvalidSelection } || std.Io.Writer.Error)!Places {
+    var refused_pattern: Places.Refused = undefined;
+    return Places.init(a, config, &refused_pattern) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPattern, error.PatternTooLong => {
+            try problems.print("glint: the pattern \"{s}\" in the configuration is refused at byte {d}: {t}\n", .{ refused_pattern.pattern, refused_pattern.problem.offset, refused_pattern.problem.reason });
+            try problems.flush();
+            return error.InvalidSelection;
+        },
+    };
+}
+
 /// The rules `options` asked by name, now that `definitions` holds every rule of the run (the
 /// caller's and the packages'): each package rule that is on unasked and nothing set, the configuration's settings, `--only` (which starts from none), then each
 /// level's names. A name no rule has is `UnknownRule`.
@@ -760,8 +777,9 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     var configured = try options(a, io, arguments, problems);
     try refuseUnknown(&configured, definitions, true, problems);
     if (configured.files.items.len == 0) return error.MissingSource;
+    const places = try placesOf(a, configured.config, problems);
     record.outcome = .input_failure;
-    var loader: Loader = .{ .a = a, .io = io, .options = &configured, .problems = problems };
+    var loader: Loader = .{ .a = a, .io = io, .options = &configured, .places = &places, .problems = problems };
     for (configured.packages.items) |package| try loader.packages.append(a, .{ .name = package.name, .path = try std.Io.Dir.cwd().realPathFileAlloc(io, package.path, a) });
     for (configured.roots.items) |root| try loader.roots.append(a, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
     for (configured.files.items) |path| {

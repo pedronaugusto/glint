@@ -44,6 +44,7 @@ test {
     _ = Completion;
     _ = Constructs;
     _ = @import("Rule.zig");
+    _ = @import("Places.zig");
     _ = @import("Migrations.zig");
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");

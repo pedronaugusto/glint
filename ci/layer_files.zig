@@ -5,7 +5,7 @@
 pub const Layer = struct { name: []const u8, patterns: []const []const u8 };
 pub const layers = [_]Layer{
     .{ .name = "tokens", .patterns = &.{ "src/Token.zig", "src/Token/**" } },
-    .{ .name = "front end and selection", .patterns = &.{ "src/File.zig", "src/Constructs.zig", "src/Rule.zig", "src/names.zig", "src/Completion.zig" } },
+    .{ .name = "front end and selection", .patterns = &.{ "src/File.zig", "src/Constructs.zig", "src/Rule.zig", "src/Places.zig", "src/names.zig", "src/Completion.zig" } },
     .{ .name = "bindings and comments", .patterns = &.{ "src/Model.zig", "src/Suppression.zig" } },
     .{ .name = "project", .patterns = &.{ "src/Project.zig", "src/binding.zig", "src/syntax.zig" } },
     .{ .name = "compiled", .patterns = &.{ "src/Compiled.zig", "src/compiled/zig-0.17/**" } },

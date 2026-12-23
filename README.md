@@ -13,7 +13,7 @@ whose module imports aegis is checked against going around it.
 
 ## Install
 
-Requires Zig 0.17. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/glint`. To use it as a
+Requires Zig 0.17.1. Fetch with `zig fetch --save git+https://github.com/pedronaugusto/glint`. To use it as a
 library, take the `glint` module through `b.dependency`. To run the command line:
 
 ```sh
@@ -65,7 +65,7 @@ A single site is answered by one comment that gives its reason, naming one rule 
 cache.store(key, value) catch {};
 ```
 
-A whole file or directory is answered by a seam in the project's configuration (the path or glob, its rules, a
+A whole file or directory is answered by a seam in the project's configuration (the path or pattern, its rules, a
 reason), and `test_inputs` names the inputs read as test code. Every suppression and every seam is counted in
 the report. `glint --fix` (preflight's `zig build fix`) replaces a call a package's rule bans with the answer it
 names as a drop-in, and drops from a suppression each rule that met no site under it.

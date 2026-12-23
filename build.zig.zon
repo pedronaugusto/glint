@@ -1,7 +1,7 @@
 .{
     .name = .glint,
     .version = "0.10.1",
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = 0x77d01758a12937de,
     .paths = .{ "build.zig", "build.zig.zon", "ci/layer_files.zig", "src", "examples", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
@@ -13,6 +13,11 @@
         .ensign = .{
             .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.4.2#ab4bff331e9de7793e88ffb994357110c1526376",
             .hash = "ensign-0.4.2-6eMTDybABQDqcoxem_cOyWsedvvCv9bh2jbskj6ItdyF",
+        },
+
+        .sweep = .{
+            .url = "git+https://github.com/pedronaugusto/sweep?ref=v0.4.4#55823ece3bb5559e8cf49c18d35871b1a9b7c159",
+            .hash = "sweep-0.4.4-6ErwaWOXCACsiGlB-mRUz0QkHPdEsWLW4tv7fxKcChev",
         },
     },
     .dev_dependencies = .{

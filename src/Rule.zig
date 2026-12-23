@@ -188,7 +188,7 @@ pub const Config = struct {
     /// a file, or a directory (`module`). The report counts each one's sites per rule
     /// (`Report.seams`), and one whose rules ran and found nothing in it is stale.
     seams: []const Seam = &.{},
-    /// The inputs that are test code beside `test` blocks: a path glob or a directory. Every rule
+    /// The inputs that are test code beside `test` blocks: a path pattern or a directory. Every rule
     /// reads them as test code (`RuleContext.inTest`), whatever the caller classified; the report
     /// counts each one's files, and one matching none is stale.
     test_inputs: []const TestInput = &.{},
@@ -202,57 +202,14 @@ pub const Config = struct {
 
     pub const Level = enum { off, report, gate };
     pub const Selection = struct { rule: Rule, level: Level };
-    /// One seam: exactly one of `file` (an input's path, or a glob of them) and `module` (a
-    /// directory, every input under it), the rules it is a seam for by name, and why.
+    /// One seam: exactly one of `file` (a sweep pattern over an input's whole path, so `build.zig`
+    /// is the package's own and `**/build.zig` one at any depth) and `module` (a directory, every
+    /// input under it), the rules it is a seam for by name, and why.
     pub const Seam = struct { file: ?[]const u8 = null, module: ?[]const u8 = null, rules: []const []const u8, reason: []const u8 };
-    /// One test input entry: exactly one of `path` (an input's path, or a glob of them) and
-    /// `module` (a directory).
+    /// One test input entry: exactly one of `path` (a pattern, as a seam's `file`) and `module` (a
+    /// directory).
     pub const TestInput = struct { path: ?[]const u8 = null, module: ?[]const u8 = null };
 
-    /// The first seam that holds the input named `name` for the rule named `rule`.
-    pub fn seamOf(self: Config, name: []const u8, rule: []const u8) ?usize {
-        var buffer: [5 * std.Io.Dir.max_path_bytes]u8 = undefined;
-        const relative = self.fromRoot(&buffer, name) orelse return null;
-        for (self.seams, 0..) |seam, i| {
-            if (!covers(seam.file, seam.module, relative)) continue;
-            for (seam.rules) |each| if (std.mem.eql(u8, each, rule)) return i;
-        }
-        return null;
-    }
-    /// The first test input entry that holds the input named `name`.
-    pub fn testInput(self: Config, name: []const u8) ?usize {
-        var buffer: [5 * std.Io.Dir.max_path_bytes]u8 = undefined;
-        const relative = self.fromRoot(&buffer, name) orelse return null;
-        for (self.test_inputs, 0..) |entry, i| if (covers(entry.path, entry.module, relative)) return i;
-        return null;
-    }
-    /// `name`'s path from `paths_from`, a relative name resolved against `names_from` first,
-    /// in `buffer`; null where it lies outside that directory, so no entry holds it. With no
-    /// directory, as given (`./` aside). Every path is read with `/` between its parts, as the
-    /// entries are written: on Windows a `\` is one too (`D:\a\pkg` is `D:/a/pkg`).
-    fn fromRoot(self: Config, buffer: []u8, name: []const u8) ?[]const u8 {
-        var fixed: std.heap.FixedBufferAllocator = .init(buffer);
-        const a = fixed.allocator();
-        // A path longer than any file system holds names no input.
-        var relative = slashed(a, name) catch return null;
-        while (std.mem.startsWith(u8, relative, "./")) relative = relative[2..];
-        const root = slashed(a, self.paths_from orelse return relative) catch return null;
-        if (absolute(relative)) return under(root, relative);
-        const cwd = slashed(a, self.names_from orelse return relative) catch return null;
-        const resolved = std.Io.Dir.path.resolveAllocPosix(a, &.{ cwd, relative }) catch return null;
-        return under(root, resolved);
-    }
-    /// Whether `path`, `/` between its parts, starts at a root: `/`, or a drive (`D:/`).
-    fn absolute(path: []const u8) bool {
-        if (std.mem.startsWith(u8, path, "/")) return true;
-        return path.len >= 3 and std.ascii.isAlphabetic(path[0]) and path[1] == ':' and path[2] == '/';
-    }
-    /// `name`'s path from `root`, where it lies under it.
-    fn under(root_raw: []const u8, name: []const u8) ?[]const u8 {
-        const root = std.mem.trimEnd(u8, root_raw, "/");
-        if (name.len > root.len and std.mem.startsWith(u8, name, root) and name[root.len] == '/') return name[root.len + 1 ..];
-        return null;
-    }
     pub const FunctionException = struct { function: []const u8, lines: u32, reason: []const u8 };
     pub const Disallowed = struct {
         source: ?[]const u8 = null,
@@ -335,126 +292,6 @@ pub const Config = struct {
         return self.enabled.isSet(@backingInt(rule));
     }
 };
-
-/// Whether an input named `name` is the `file` (a path, or a glob: `*` within a part, `**`
-/// across parts) or lies under the directory `module`.
-fn covers(file: ?[]const u8, module: ?[]const u8, name: []const u8) bool {
-    if (file) |pattern| return glob(pattern, name);
-    const dir = std.mem.trimEnd(u8, module orelse return false, "/");
-    return name.len > dir.len and std.mem.startsWith(u8, name, dir) and name[dir.len] == '/';
-}
-
-/// A path glob: a `**/` that opens a part matches any run of whole parts, none among them, any
-/// other `**` any run of characters, `*` any within one path part, `?` one character other than
-/// `/`; anything else itself.
-pub fn glob(pattern: []const u8, name: []const u8) bool {
-    return globFrom(pattern, 0, name);
-}
-
-/// Whether `pattern` from `at` on matches `name`, what the pattern before `at` left of it.
-fn globFrom(pattern: []const u8, at: usize, name: []const u8) bool {
-    const rest = pattern[at..];
-    if (rest.len == 0) return name.len == 0;
-    if (std.mem.startsWith(u8, rest, "**")) {
-        // Where the pattern's part opens, so does the name's.
-        const parts = std.mem.startsWith(u8, rest, "**/") and (at == 0 or pattern[at - 1] == '/');
-        const next = if (parts) at + 3 else at + 2;
-        for (0..name.len + 1) |i| {
-            if (parts and i != 0 and name[i - 1] != '/') continue;
-            if (globFrom(pattern, next, name[i..])) return true;
-        }
-        return false;
-    }
-    switch (rest[0]) {
-        '*' => {
-            for (0..name.len + 1) |i| {
-                if (globFrom(pattern, at + 1, name[i..])) return true;
-                if (i < name.len and name[i] == '/') return false;
-            }
-            return false;
-        },
-        '?' => return name.len != 0 and name[0] != '/' and globFrom(pattern, at + 1, name[1..]),
-        else => return name.len != 0 and name[0] == rest[0] and globFrom(pattern, at + 1, name[1..]),
-    }
-}
-
-test "a glob's `**/` stands for whole parts, so the name after it is a whole part's" {
-    for ([_][]const u8{ "src/c.zig", "src/a/c.zig", "src/a/b/c.zig" }) |name| try std.testing.expect(glob("src/**/c.zig", name));
-    for ([_][]const u8{ "src/sync.zig", "src/arc.zig", "src/net/async.zig", "src/c.zig/d.zig", "c.zig" }) |name| try std.testing.expect(!glob("src/**/c.zig", name));
-    // From the start, twice, and before another wildcard.
-    try std.testing.expect(glob("**/c.zig", "c.zig") and glob("**/c.zig", "src/c.zig") and !glob("**/c.zig", "sync.zig"));
-    try std.testing.expect(glob("**/net/**/c.zig", "src/net/tls/c.zig") and !glob("**/net/**/c.zig", "src/subnet/c.zig"));
-    try std.testing.expect(glob("src/**/*_test.zig", "src/a_test.zig") and glob("src/**/?.zig", "src/a/b.zig") and !glob("src/**/?.zig", "src/ab.zig"));
-    // A `**` that is not a whole part is any run of characters, and the slash after it itself.
-    try std.testing.expect(glob("src/**", "src/a/b.zig") and glob("src/a**/c.zig", "src/ab/d/c.zig") and !glob("src/a**/c.zig", "src/ac.zig"));
-    // A seam and a test input are matched by it.
-    const config: Config = .{
-        .seams = &.{.{ .file = "src/**/c.zig", .rules = &.{"P007"}, .reason = "the C bindings" }},
-        .test_inputs = &.{.{ .path = "src/**/test.zig" }},
-    };
-    try std.testing.expectEqual(@as(?usize, 0), config.seamOf("src/net/c.zig", "P007"));
-    try std.testing.expectEqual(@as(?usize, null), config.seamOf("src/sync.zig", "P007"));
-    try std.testing.expectEqual(@as(?usize, 0), config.testInput("src/net/test.zig"));
-    try std.testing.expectEqual(@as(?usize, null), config.testInput("src/latest.zig"));
-}
-
-test "a seam holds a file, a glob of files or a directory for the rules it names, and a test input entry a path glob or a directory" {
-    const config: Config = .{
-        .seams = &.{
-            .{ .file = "src/uring.zig", .rules = &.{ "A007", "P007" }, .reason = "kernel-shared ring words" },
-            .{ .module = "src/backend/", .rules = &.{"A007"}, .reason = "the backends are the runtime's seam" },
-        },
-        .test_inputs = &.{ .{ .path = "src/**/*_test.zig" }, .{ .module = "src/testing" } },
-    };
-    try config.validate();
-    try std.testing.expectEqual(@as(?usize, 0), config.seamOf("src/uring.zig", "P007"));
-    try std.testing.expectEqual(@as(?usize, null), config.seamOf("src/uring.zig", "A009"));
-    try std.testing.expectEqual(@as(?usize, 1), config.seamOf("src/backend/kqueue/poll.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, null), config.seamOf("src/backend.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 0), config.testInput("src/odb/pack_test.zig"));
-    try std.testing.expectEqual(@as(?usize, 1), config.testInput("src/testing/server.zig"));
-    try std.testing.expectEqual(@as(?usize, null), config.testInput("src/odb/pack.zig"));
-    // An input named by its full path is matched by its path from the configuration's directory.
-    var rooted = config;
-    rooted.paths_from = "/work/pkg/";
-    try std.testing.expectEqual(@as(?usize, 0), rooted.seamOf("/work/pkg/src/uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, null), rooted.seamOf("/elsewhere/src/uring.zig", "A007"));
-    // A relative name, from a run in the configuration's directory, above it or below it (review 8,
-    // M11): resolved against the working directory, then matched from the configuration's.
-    var above = rooted;
-    above.names_from = "/work";
-    try std.testing.expectEqual(@as(?usize, 0), above.seamOf("pkg/src/uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 0), above.seamOf("./pkg/src/uring.zig", "P007"));
-    try std.testing.expectEqual(@as(?usize, 1), above.testInput("pkg/src/testing/server.zig"));
-    try std.testing.expectEqual(@as(?usize, null), above.seamOf("src/uring.zig", "A007"));
-    var below = rooted;
-    below.names_from = "/work/pkg/src";
-    try std.testing.expectEqual(@as(?usize, 0), below.seamOf("uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 1), below.seamOf("backend/kqueue/poll.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 1), below.testInput("testing/server.zig"));
-    try std.testing.expectEqual(@as(?usize, 0), below.seamOf("../src/uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, null), below.seamOf("../../other/src/uring.zig", "A007"));
-    var at = rooted;
-    at.names_from = "/work/pkg";
-    try std.testing.expectEqual(@as(?usize, 0), at.seamOf("./src/uring.zig", "A007"));
-    // A Windows path: a drive, and on Windows `\` between its parts as well as `/` (release run
-    // 44177284014: every seam missed on Windows, its paths read as relative and unslashed).
-    var drive = config;
-    drive.paths_from = "D:/work/pkg/";
-    drive.names_from = "D:/work/pkg/src";
-    try std.testing.expectEqual(@as(?usize, 0), drive.seamOf("D:/work/pkg/src/uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 1), drive.seamOf("backend/kqueue/poll.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, null), drive.seamOf("E:/work/pkg/src/uring.zig", "A007"));
-    // Read alike on every host: a name written with `\\` is the same path.
-    drive.paths_from = "D:\\work\\pkg";
-    drive.names_from = "D:\\work\\pkg\\src";
-    try std.testing.expectEqual(@as(?usize, 0), drive.seamOf("D:\\work\\pkg\\src\\uring.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 1), drive.seamOf("backend\\kqueue\\poll.zig", "A007"));
-    try std.testing.expectEqual(@as(?usize, 1), drive.testInput("..\\src\\testing\\server.zig"));
-    // A seam with no reason, both a file and a directory, or no rule is refused.
-    const bad = [_]Config.Seam{ .{ .file = "a.zig", .rules = &.{"A007"}, .reason = " " }, .{ .file = "a.zig", .module = "src", .rules = &.{"A007"}, .reason = "r" }, .{ .file = "a.zig", .rules = &.{}, .reason = "r" } };
-    for (bad) |seam| try std.testing.expectError(error.InvalidSelection, (Config{ .seams = &.{seam} }).validate());
-}
 
 test "review inventory excludes removed identities without compatibility aliases" {
     try std.testing.expectEqual(null, Rule.parse("Z008"));

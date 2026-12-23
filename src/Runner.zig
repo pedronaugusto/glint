@@ -14,6 +14,7 @@ const Fix = @import("Fix.zig");
 const Builtins = @import("Builtins.zig");
 const Metrics = @import("Metrics.zig");
 const PackageRules = @import("PackageRules.zig");
+const Places = @import("Places.zig");
 const RuleReach = @import("RuleReach.zig");
 const Replaced = @import("Replaced.zig");
 const GovernedState = @import("GovernedState.zig");
@@ -45,6 +46,8 @@ definitions: []const rules.Definition = &.{},
 files: []const FileConfig = &.{},
 /// The file whose rules run; set before each file's run, and read only during it.
 file: Project.FileId = undefined,
+/// What the seams and test inputs of `config` name; set with it before each file's run.
+places: *const Places = undefined,
 /// The sites each seam held, by seam (its index in the base configuration) and rule.
 seam_sites: std.AutoHashMapUnmanaged(struct { usize, rules.Rule }, usize) = .empty,
 /// Each site a rule found outside its language (`Context.unknownAt`), once, and how many each
@@ -98,6 +101,11 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     }
     var runner: Runner = .{ .a = a, .project = project, .config = config, .base = config, .files = options.files, .typed = .{ .project = project, .gpa = a, .compiled = options.compiled } };
     defer runner.typed.deinit();
+    // The patterns of the base configuration, and of each file's setting that names others.
+    var made: std.ArrayList(*Places) = .empty;
+    defer for (made.items) |places| places.deinit(gpa);
+    const base_places = try placesOf(a, gpa, &made, config);
+    runner.places = base_places;
     // The caller's rules, then those the project's packages declare (`PackageRules.table`).
     const declared = try declaredRules(&runner.typed);
     const definitions = try a.alloc(rules.Definition, options.project_rules.len + declared.len);
@@ -135,6 +143,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         };
         try runner.config.validate();
         try validateRules(runner.config, definitions);
+        runner.places = try placesOf(a, gpa, &made, runner.config);
         const file = source.file;
         var malformed: std.ArrayList(Suppression.Malformed) = .empty;
         runner.suppressions = try Suppression.parseConfigured(a, file, known, &malformed);
@@ -154,7 +163,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         }
         if (file.status == .parsed and source.model.lowered_coverage == .budget_exhausted) try runner.runError("its lowering ran out of budget, so no rule read all of it");
         if (file.status == .parsed and file.zir == null) try runner.runError("its semantic lowering was not asked for, so the rules that read it did not run");
-        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .test_input = runner.config.testInput(source.input.name) != null, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
+        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .test_input = runner.places.testInput(source.input.name) != null, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
         try Builtins.check(&context);
         if (config.metrics) {
             const counts = try Metrics.count(&context);
@@ -190,11 +199,25 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     std.mem.sort(Report.Diagnostic, runner.diagnostics.items, project, diagnosticLess);
     // Everything the report holds is made before the arena is handed to it: what is allocated
     // after the copy would be lost with the arena's earlier state.
-    const seams = try runner.seamCounts(config);
-    const test_inputs = try testInputCounts(a, project, config);
+    const seams = try runner.seamCounts(config, base_places);
+    const test_inputs = try testInputCounts(a, project, config, base_places);
     const outside = try runner.byName(&runner.outside);
     const not_reached = try runner.byName(&runner.not_reached);
     return .{ .arena = arena, .snapshot = project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (config.metrics) .{ .files = metrics.items, .total = total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
+}
+
+/// The places `config` names, made once for every file whose setting shares them. A pattern sweep
+/// refuses is no selection a run can make.
+fn placesOf(a: std.mem.Allocator, gpa: std.mem.Allocator, made: *std.ArrayList(*Places), config: rules.Config) error{ OutOfMemory, InvalidSelection }!*const Places {
+    for (made.items) |places| if (places.of(config)) return places;
+    const places = try a.create(Places);
+    places.* = Places.init(gpa, config, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidPattern, error.PatternTooLong => return error.InvalidSelection,
+    };
+    errdefer places.deinit(gpa);
+    try made.append(a, places);
+    return places;
 }
 
 /// Whether the rules read all of `source`: where they did not, a site none of them met may still
@@ -205,7 +228,7 @@ fn wasRead(source: *const Project.Source) bool {
 
 /// Each seam of `config` with the sites it held per rule; stale where every rule it names ran
 /// over all of its files and it held none.
-fn seamCounts(runner: *const Runner, config: rules.Config) error{OutOfMemory}![]const Report.SeamCount {
+fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places) error{OutOfMemory}![]const Report.SeamCount {
     const counts = try runner.a.alloc(Report.SeamCount, config.seams.len);
     for (config.seams, counts, 0..) |seam, *count, i| {
         const per_rule = try runner.a.alloc(Report.RuleSites, seam.rules.len);
@@ -219,7 +242,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config) error{OutOfMemory}![]
             all_ran = all_ran and id != null and config.has(id.?);
             for (runner.project.sources) |*source| {
                 if (!source.input.selected or source.input.kind == .zon or wasRead(source)) continue;
-                if (config.seamOf(source.input.name, name) == i) all_ran = false;
+                if (places.seamOf(source.input.name, name) == i) all_ran = false;
             }
         }
         count.* = .{ .where = seam.file orelse seam.module.?, .reason = seam.reason, .rules = per_rule, .stale = all_ran and total == 0 };
@@ -229,10 +252,10 @@ fn seamCounts(runner: *const Runner, config: rules.Config) error{OutOfMemory}![]
 
 /// Each test input entry of `config` with the project's inputs it holds (the first entry that
 /// holds an input counts it).
-fn testInputCounts(a: std.mem.Allocator, project: *const Project, config: rules.Config) error{OutOfMemory}![]const Report.TestInputCount {
+fn testInputCounts(a: std.mem.Allocator, project: *const Project, config: rules.Config, places: *const Places) error{OutOfMemory}![]const Report.TestInputCount {
     const counts = try a.alloc(Report.TestInputCount, config.test_inputs.len);
     for (config.test_inputs, counts) |entry, *count| count.* = .{ .pattern = entry.path orelse entry.module.?, .files = 0 };
-    for (project.sources) |*source| if (config.testInput(source.input.name)) |i| {
+    for (project.sources) |*source| if (places.testInput(source.input.name)) |i| {
         counts[i].files += 1;
     };
     return counts;
@@ -330,7 +353,7 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
     const line = file.line(start);
     const metadata = rules.definition(rule, self.definitions) orelse return error.InvalidSelection;
     // A site in a seam the project declares for this rule is the seam's, counted, not reported.
-    if (self.config.seamOf(self.project.at(self.file).input.name, metadata.name)) |seam| {
+    if (self.places.seamOf(self.project.at(self.file).input.name, metadata.name)) |seam| {
         const held = try self.seam_sites.getOrPut(self.a, .{ seam, rule });
         held.value_ptr.* = if (held.found_existing) held.value_ptr.* + 1 else 1;
         return;

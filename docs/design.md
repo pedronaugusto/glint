@@ -178,10 +178,15 @@ to glint unchanged, and preflight's own `glint` block holds only the rule levels
 }
 ```
 
-A **seam** names a file, a glob or a directory, the rules it holds, and a written reason; it is declared in the
+A **seam** names a file, a pattern or a directory, the rules it holds, and a written reason; it is declared in the
 configuration, never inline. The report counts each seam's sites, so a seam cannot grow unseen, and a seam is
-stale where its rules ran and it held nothing. **`test_inputs`** names the inputs read as test code, by path
-glob or directory, for every caller: the command line and preflight alike.
+stale where its rules ran and it held nothing. **`test_inputs`** names the inputs read as test code, by
+pattern or directory, for every caller: the command line and preflight alike.
+
+A pattern (`file` of a seam, `path` of a test input) is one of sweep's, in git's syntax, matched against the whole
+path from the configuration's directory: `*` and `?` stay within a part, `**/` stands for whole parts, `[` opens a
+class and `\` escapes. A name alone is the file at the root: `build.zig` is the package's own, `**/build.zig` one at
+any depth. A pattern sweep refuses ends the run, which names it and what is wrong with it.
 
 A single site is answered by one comment, inline or on the line before:
 
