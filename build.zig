@@ -11,6 +11,7 @@ pub fn build(b: *std.Build) void {
     const module = b.addModule("glint", .{ .root_source_file = b.path("src/glint.zig"), .target = target, .optimize = optimize });
     module.addImport("aegis", aegis);
     module.addImport("ensign", b.dependency("ensign", .{ .target = target, .optimize = optimize }).module("ensign"));
+    module.addImport("airlock", b.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock"));
     module.addImport("sweep", b.dependency("sweep", .{ .target = target, .optimize = optimize }).module("sweep"));
     module.addImport("release", release(b));
 
@@ -316,7 +317,8 @@ fn ownSources(b: *std.Build, p: *std.Build) ![]const std.Build.LazyPath {
     return found.items;
 }
 /// The named modules glint's own sources import, for a lint of them: aegis, glint itself (main and the
-/// build gate import it), ensign, sweep and the xenoglyph both import. An import no mapping names is a run error.
+/// build gate import it), airlock, ensign, sweep, the xenoglyph the last two import and
+/// airlock's seam. An import no mapping names is a run error.
 fn mapOwnModules(p: *std.Build, run: *std.Build.Step.Run, aegis_dependency: *std.Build.Dependency, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
     const ensign_dependency = p.dependency("ensign", .{ .target = target, .optimize = optimize });
     const xenoglyph_dependency = ensign_dependency.builder.dependency("xenoglyph", .{ .target = target, .optimize = optimize });
@@ -324,6 +326,8 @@ fn mapOwnModules(p: *std.Build, run: *std.Build.Step.Run, aegis_dependency: *std
         .{ "aegis=", aegis_dependency.path("src/root.zig") },
         .{ "glint=", p.path("src/glint.zig") },
         .{ "ensign=", ensign_dependency.path("src/ensign.zig") },
+        .{ "airlock=", p.dependency("airlock", .{ .target = target, .optimize = optimize }).path("src/airlock.zig") },
+        .{ "seam=", p.dependency("airlock", .{ .target = target, .optimize = optimize }).path("src/seam.zig") },
         .{ "sweep=", p.dependency("sweep", .{ .target = target, .optimize = optimize }).path("src/sweep.zig") },
         .{ "xenoglyph=", xenoglyph_dependency.path("src/xenoglyph.zig") },
         // The package's version options, the one its `glint` module imports.

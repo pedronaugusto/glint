@@ -4,6 +4,7 @@
 //! have: a reason is the author's to state.
 const std = @import("std");
 const aegis = @import("aegis");
+const airlock = @import("airlock");
 const Project = @import("Project.zig");
 const File = @import("File.zig");
 const Report = @import("Report.zig");
@@ -109,6 +110,41 @@ fn opening(fix: []const Report.Edit) Report.Edit {
         first = e;
     };
     return first;
+}
+
+/// What `write` fails with; the file is then as it was.
+pub const WriteError = std.Io.Dir.RealPathFileAllocError || std.Io.File.OpenError || aegis.own.ReadOpenedError || airlock.WriteFileError;
+
+/// Puts `fixed` in place of the file at `name`, from the working directory, whole: it is written
+/// beside it, synced and renamed over it with the file's permissions, so a write that fails or a
+/// machine that stops leaves one of the two. False, and the file left, where it holds other bytes
+/// than `source`, which the fix was made from.
+pub fn write(a: std.mem.Allocator, io: std.Io, name: []const u8, source: []const u8, fixed: []const u8) WriteError!bool {
+    const cwd = std.Io.Dir.cwd();
+    // The file a link leads to is replaced, never the link.
+    const path = try cwd.realPathFileAlloc(io, name, a);
+    defer a.free(path);
+    {
+        // Opened to be written: a file this process may not write is not replaced either.
+        const file = try cwd.openFile(io, path, .{ .mode = .read_write });
+        defer file.close(io);
+        const bytes = aegis.own.readOpened(io, file, a, .fromRaw(source.len)) catch |err| switch (err) {
+            error.StreamTooLong => return false,
+            else => |e| return e,
+        };
+        defer a.free(bytes);
+        if (!std.mem.eql(u8, bytes, source)) return false;
+    }
+    var pending = try airlock.create(io, cwd, path, .{});
+    defer pending.discard(io);
+    try pending.file().writePositionalAll(io, fixed, 0);
+    if (pending.commit(io, .{})) |_| {} else |err| switch (err) {
+        // The file holds the fix; its name's sync failed, or a cancel came then, which is the
+        // caller's to meet at its next wait.
+        error.PublishedNotDurable => if (pending.cause() == error.Canceled) io.recancel(),
+        else => |e| return e,
+    }
+    return true;
 }
 
 /// A file's bytes after `edits`, and how many of them were made.

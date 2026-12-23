@@ -19,6 +19,11 @@
             .url = "git+https://github.com/pedronaugusto/sweep?ref=v0.4.4#55823ece3bb5559e8cf49c18d35871b1a9b7c159",
             .hash = "sweep-0.4.4-6ErwaWOXCACsiGlB-mRUz0QkHPdEsWLW4tv7fxKcChev",
         },
+
+        .airlock = .{
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.3#9fc2f78632fb7374a4034e292daf77fdf2b23d36",
+            .hash = "airlock-0.8.3-rfvu6I63CQAyylCrDn9Opi31YVYujQNa6VEod2_eoiSQ",
+        },
     },
     .dev_dependencies = .{
         .preflight = .{

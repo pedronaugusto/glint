@@ -16,6 +16,11 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
 - `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
+- `Fix.write`: puts a fixed file in place of the one the run read, whole, or leaves it where it changed since: what `--fix` does, for a host that makes the fixes itself.
+
+### Changed
+
+- `--fix` syncs the file it writes and its directory before it counts the fix, by airlock, a new dependency: a machine that stops during a fix leaves the file as it was or as fixed.
 
 ### Fixed
 

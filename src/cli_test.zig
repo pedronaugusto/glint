@@ -666,7 +666,7 @@ test "--fix leaves a file as it was where its write fails" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = unfixed });
     const input = try resultPath(a, &tmp, "input.zig");
     defer a.free(input);
-    const fault = try shakedown.FaultIo.init(a, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .file_write_streaming, .n = 1 } }, .fault = .{ .fail = error.NoSpaceLeft } }} });
+    const fault = try shakedown.FaultIo.init(a, std.testing.io, .{ .plan = &.{.{ .at = .{ .nth = .{ .call = .fileWritePositional, .n = 1 } }, .fault = .{ .fail = error.NoSpaceLeft } }} });
     defer fault.deinit();
     try std.testing.expectError(error.NoSpaceLeft, cli.execute(a, fault.io(), &.{ "glint", "--only", "Z034", "--fix", input }, &quiet.writer, &quiet.writer, .{}));
     const bytes = try tmp.dir.readFileAlloc(std.testing.io, "input.zig", a, .limited(1024));

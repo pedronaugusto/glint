@@ -685,7 +685,7 @@ pub const ExecuteError = error{
     MalformedSuppression,
     InvalidProject,
     InvalidEdit,
-};
+} || Fix.WriteError;
 
 /// Runs glint on `args`, the program's name first: the report, help or version to `writer`,
 /// a mistake in the arguments to `problems`.
@@ -874,7 +874,7 @@ fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *
             const kept = try keep.files.addOne(keep.gpa);
             kept.* = .{ .name = try keep.gpa.dupe(u8, name), .bytes = &.{} };
             kept.bytes = try keep.gpa.dupe(u8, file.bytes);
-        } else if (!try replaceFile(a, io, name, project.at(file.file).file.source, file.bytes)) {
+        } else if (!try Fix.write(a, io, name, project.at(file.file).file.source, file.bytes)) {
             try problems.print("glint: {s}: changed since this run read it, and left as it is; run glint again\n", .{name});
             moved += 1;
             continue;
@@ -884,33 +884,6 @@ fn fixFiles(a: std.mem.Allocator, io: std.Io, project: *const Project, report: *
     try problems.print("glint: fixed {d} sites in {d} files\n", .{ made, changed.len - moved });
     try problems.flush();
     return moved;
-}
-
-/// Puts `fixed` in place of the file at `name`, whole: a write that fails leaves the file as it
-/// was. False, and the file left, where it holds other bytes than `source`, which the fix was made
-/// from.
-fn replaceFile(a: std.mem.Allocator, io: std.Io, name: []const u8, source: []const u8, fixed: []const u8) !bool {
-    const cwd = std.Io.Dir.cwd();
-    // The file a link leads to is replaced, never the link.
-    const path = try cwd.realPathFileAlloc(io, name, a);
-    const permissions = held: {
-        // Opened to be written: a file this process may not write is not replaced either.
-        const file = try cwd.openFile(io, path, .{ .mode = .read_write });
-        defer file.close(io);
-        const bytes = aegis.own.readOpened(io, file, a, .fromRaw(source.len)) catch |err| switch (err) {
-            error.StreamTooLong => return false,
-            else => |e| return e,
-        };
-        if (!std.mem.eql(u8, bytes, source)) return false;
-        break :held (try file.stat(io)).permissions;
-    };
-    var written = try cwd.createFileAtomic(io, path, .{ .permissions = permissions, .replace = true });
-    defer written.deinit(io);
-    try written.file.writeStreamingAll(io, fixed);
-    // A new file's permissions are cut by the process's mask.
-    try written.file.setPermissions(io, permissions);
-    try written.replace(io);
-    return true;
 }
 
 /// Names a rule id two packages declare, and the files that declare it.
