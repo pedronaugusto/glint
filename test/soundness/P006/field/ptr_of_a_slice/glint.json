@@ -1,0 +1,10 @@
+{
+ "disallowed": [
+  {
+   "source": "std",
+   "declaration": "mem.Allocator.ptr",
+   "reason": "an allocator's state is its own",
+   "replacement": "the allocator"
+  }
+ ]
+}

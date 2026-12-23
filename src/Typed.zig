@@ -947,11 +947,13 @@ pub fn kindOf(self: *const Typed, container: Container) ?std.zig.Token.Tag {
     return tree.tokenTag(decl.ast.main_token);
 }
 
-/// The containers a value is of or is, through pointers and choices; empty where it is none.
+/// The containers whose members a value has: its own, or those of what a pointer to one (or C's
+/// pointer) points at, in each part of a choice. A slice, a many-item pointer and an array hold
+/// containers and have no member of theirs: empty, as for any value that is none.
 pub fn containersOf(self: *Typed, value: Value, out: *std.ArrayList(Container)) Error!void {
     switch (value) {
         .container, .instance => |c| try out.append(self.gpa, c),
-        .pointer => |p| try self.containersOf(p.child.*, out),
+        .pointer => |p| if (p.size == .one or p.size == .c) try self.containersOf(p.child.*, out),
         .alternatives => |each| for (each) |one| try self.containersOf(one, out),
         else => {},
     }
@@ -984,9 +986,35 @@ pub fn definitionSourced(self: *Typed, file: Project.FileId, node: Ast.Node.Inde
     return .{ .named = named, .written = self.written_reads != before };
 }
 
-/// The one declaration `name` names on what `holder` is or holds.
+/// Whether `name` is a member the language gives `holder`, which no declaration is: a slice's
+/// `len` or `ptr`, an array's `len`, or such a thing's through a pointer to one. Null where the
+/// parts of a choice differ.
+fn languageMember(holder: Value, name: []const u8) ?bool {
+    return switch (holder) {
+        .array => std.mem.eql(u8, name, "len"),
+        .pointer => |p| switch (p.size) {
+            .one => languageMember(p.child.*, name),
+            .slice => std.mem.eql(u8, name, "len") or std.mem.eql(u8, name, "ptr"),
+            .many, .c => false,
+        },
+        .alternatives => |parts| blk: {
+            var all: ?bool = null;
+            for (parts) |part| {
+                const one = languageMember(part, name) orelse return null;
+                if (all) |seen| if (seen != one) return null;
+                all = one;
+            }
+            break :blk all orelse false;
+        },
+        else => false,
+    };
+}
+
+/// The one declaration `name` names on what `holder` is or points at.
 fn memberDecl(self: *Typed, holder: Value, name: []const u8) Error!Named {
     if (holder == .unknown) return .{ .unknown = holder.unknown };
+    // A choice's parts may differ: the slice of one build, the container of another.
+    if (languageMember(holder, name) orelse return .{ .unknown = .unsupported }) return .none;
     var found: std.ArrayList(Container) = .empty;
     try self.containersOf(holder, &found);
     // No container: a primitive has no member, in every build.
@@ -2075,6 +2103,17 @@ pub fn pathOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Pa
     };
 }
 
+/// Whether two members of `holder` with different names lie apart in memory: a slice's two words
+/// and a struct's two fields do, a union's fields share theirs. Null where `holder` is not known
+/// to be one of these.
+fn apart(self: *Typed, holder: Value, x: []const u8, y: []const u8) Error!?bool {
+    if (languageMember(holder, x) == true and languageMember(holder, y) == true) return true;
+    var held: std.ArrayList(Container) = .empty;
+    try self.containersOf(holder, &held);
+    if (held.items.len != 1) return null;
+    return self.kindOf(held.items[0]) == .keyword_struct;
+}
+
 /// Whether `a` and `b` name the same place: one root declaration, and step by step the same
 /// field name (on one path from one declaration, one field of one type), the same index (one
 /// literal's value, or one name that does not change), `.?` and `.*` alike. What is not shown
@@ -2111,14 +2150,10 @@ pub fn samePlace(self: *Typed, file: Project.FileId, a: Ast.Node.Index, b: Ast.N
             .field => {
                 const x_name = x.name orelse return .{ .unknown = .unsupported };
                 const y_name = y.name orelse return .{ .unknown = .unsupported };
-                var holders: std.ArrayList(Container) = .empty;
-                try self.containersOf(x.holder.?, &holders);
-                const holder: ?Container = if (holders.items.len == 1) holders.items[0] else null;
                 // One field name on the same path from one declaration: one field of one type,
                 // whatever that type is.
                 if (std.mem.eql(u8, x_name, y_name)) continue;
-                // Two fields of a union share its memory; of a type not known, may.
-                if (self.kindOf(holder orelse return .{ .unknown = .unresolved }) != .keyword_struct) return .{ .unknown = .unsupported };
+                if (!(try self.apart(x.holder.?, x_name, y_name) orelse return .{ .unknown = .unresolved })) return .{ .unknown = .unsupported };
                 if (crosses) return differ;
                 return .no;
             },
@@ -2234,6 +2269,54 @@ test "with written types, a member of a parameter, a field or a variable the com
     // A name bound by spelling reads no type.
     try testing.expect(!(try written.definitionSourced(root, accessNode(&project, root, "Inner.size"))).written);
 }
+test "a slice's len and ptr and an array's len are the language's, whatever the element declares; a pointer to one reads its member" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{.{ .name = "root.zig", .bytes =
+        \\const Item = struct {
+        \\    len: u32,
+        \\    ptr: u32,
+        \\};
+        \\const Either = union {
+        \\    len: u32,
+        \\    ptr: u32,
+        \\};
+        \\const both = .{ Item, Either };
+        \\
+    }}, &.{}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    var typed: Typed = .{ .project = &project, .gpa = a };
+    defer typed.deinit();
+    const item: Value = .{ .instance = (try typed.resolve(root, identifierNode(&project, root, "Item"))).container };
+    const either: Value = .{ .instance = (try typed.resolve(root, identifierNode(&project, root, "Either"))).container };
+    const slice: Value = .{ .pointer = .{ .child = &item, .size = .slice } };
+    const array: Value = .{ .array = &item };
+
+    // The language's: no declaration, also through a pointer to one.
+    for ([_]Value{ slice, .{ .pointer = .{ .child = &slice, .size = .one } }, array, .{ .pointer = .{ .child = &array, .size = .one } } }) |holder| {
+        try testing.expect(try typed.memberDecl(holder, "len") == .none);
+    }
+    try testing.expect(try typed.memberDecl(slice, "ptr") == .none);
+    // Zig refuses these: no declaration is named.
+    try testing.expect(try typed.memberDecl(array, "ptr") == .unknown);
+    try testing.expect(try typed.memberDecl(.{ .pointer = .{ .child = &item, .size = .many } }, "len") == .unknown);
+    // The container's own, by value and through a pointer to one or C's.
+    for ([_]Value{ item, .{ .pointer = .{ .child = &item, .size = .one } }, .{ .pointer = .{ .child = &item, .size = .c } } }) |holder| {
+        try testing.expectEqualStrings("len", declName(&project, (try typed.memberDecl(holder, "len")).decl));
+    }
+    // A choice is what each of its parts is, and unknown where they differ.
+    try testing.expect(try typed.memberDecl(.{ .alternatives = &.{ slice, array } }, "len") == .none);
+    try testing.expect(try typed.memberDecl(.{ .alternatives = &.{ slice, item } }, "len") == .unknown);
+
+    // A slice's two words are apart, as a struct's two fields are; a union's share its memory.
+    try testing.expectEqual(true, try typed.apart(slice, "len", "ptr"));
+    try testing.expectEqual(true, try typed.apart(item, "len", "ptr"));
+    try testing.expectEqual(false, try typed.apart(either, "len", "ptr"));
+    try testing.expectEqual(null, try typed.apart(.{ .alternatives = &.{ item, either } }, "len", "ptr"));
+}
+
 test "an editor's reader reads a file AstGen refuses from its tree: a member through a written type resolves beside an unused local; a rule's reader refuses the file" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

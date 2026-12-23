@@ -32,6 +32,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - `--fix` syncs the file it writes and its directory before it counts the fix, by airlock, a new dependency: a machine that stops during a fix leaves the file as it was or as fixed.
 
+### Fixed
+
+- A slice's `len` and `ptr`, and an array's `len`, are the language's, whatever the element declares: `items.len` of a `[]S` whose `S` has a deprecated `len` was Z011's, and the same of a banned member was the ban's. `Typed.containersOf` answers no container for a slice, a many-item pointer or an array, and `Typed.definition` answers `.none` for such a member.
+
 ## [0.10.1] - 2026-12-23
 
 ### Added

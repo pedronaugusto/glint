@@ -912,11 +912,12 @@ fn walk(self: *Context, roots: []const Project.FileId, path: []const u8, public_
     return .{ .decls = try found.toOwnedSlice(self.allocator) };
 }
 
-/// The containers a value names, each alternative of a choice its own.
+/// The containers whose members a value has, each alternative of a choice its own
+/// (`Typed.containersOf`), and those a type function makes.
 fn containers(self: *Context, value: Typed.Value, out: *std.ArrayList(Typed.Container)) Context.Error!void {
     switch (value) {
         .container, .instance => |c| try out.append(self.allocator, c),
-        .pointer => |inner| try containers(self, inner.child.*, out),
+        .pointer => |p| if (p.size == .one or p.size == .c) try containers(self, p.child.*, out),
         .alternatives => |each| for (each) |one| try containers(self, one, out),
         .function => |decl| if (try self.template(decl)) |made| try containers(self, made, out),
         else => {},
