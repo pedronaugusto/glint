@@ -98,7 +98,8 @@ test "a rule set by name holds over the profile, and one set below it is said on
 
 test "a document glint cannot hold is refused whole, and says where or what" {
     for ([_][2][]const u8{
-        .{ "{\"rule\":[]}", "1:7: a key glint does not have" },
+        // The place is where the reader stands: just past the key.
+        .{ "{\"rule\":[]}", "1:8: a key glint does not have" },
         .{ "{\"profile\":", "not the JSON glint reads" },
         .{ "{\"profile\":\"core\",\"profile\":\"none\"}", "a key given twice" },
         .{ "{\"profile\":\"famliy\"}", "profile `famliy` is not one glint has" },
