@@ -475,12 +475,13 @@ pub fn forFile(policy: *const Policy, a: Allocator, path: []const u8) error{OutO
     return held;
 }
 
-/// A rule whose finding only an edit of the text clears, and which claims nothing of what the code
-/// does: the house style and dead code.
+/// A rule of glint's whose finding only an edit of the text clears, and which claims nothing of
+/// what the code does: the house style and dead code. A rule a package declares or the project
+/// compiles in (from 1000) is none: a vendored file is held to it.
 fn textual(rule: Rule) bool {
     return switch (rule) {
         .P003, .Z016, .D001, .Z013 => true,
-        else => rule.group() == .zig_style,
+        else => @backingInt(rule) < 1000 and rule.group() == .zig_style,
     };
 }
 

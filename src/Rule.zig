@@ -86,6 +86,7 @@ pub const Rule = enum(u16) {
     P014 = 214,
     _,
 
+    /// The group of a rule of glint's own; one from 1000 has its group in its definition.
     pub fn group(self: Rule) Group {
         return switch (self) {
             .Z003, .Z011, .Z013, .Z026, .Z034, .D001 => .correctness,

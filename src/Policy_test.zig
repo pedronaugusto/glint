@@ -172,8 +172,8 @@ test "a file is held to what its path says: lengths in the sources, bans in what
     // A vendored file's text is its upstream's; its correctness and its bans are not left out.
     const copy = try policy.forFile(a, "src/tls.zig");
     for ([_]Rule{ .P003, .D001, .Z013, .Z016, .Z001 }) |rule| try testing.expectEqual(.off, copy.level(rule));
-    for ([_]Rule{ .Z026, .Z034, .Z003, ban }) |rule| try testing.expectEqual(.gate, copy.level(rule));
-    try testing.expectEqual(.report, copy.level(.P007));
+    for ([_]Rule{ .Z026, .Z034, .Z003, ban, own }) |rule| try testing.expectEqual(.gate, copy.level(rule));
+    for ([_]Rule{ .P007, hygiene }) |rule| try testing.expectEqual(.report, copy.level(rule));
     try testing.expectEqualStrings("check-tls", policy.vendored()[0].verification);
 }
 
