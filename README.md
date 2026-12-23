@@ -37,7 +37,7 @@ glint --reviewed src/main.zig               # every rule not off by default, rep
 glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
 glint --config glint.json --files-from list.txt
 glint --format json src/main.zig            # text, json or sarif
-glint --compiled zig-out/roots/tests.o src/main.zig   # types from a compiled root
+glint --compiled zig-out/compiled-roots/0-tests.o src/main.zig   # types from a compiled root
 ```
 
 Inputs are explicit files, or a newline-separated `--files-from` list. Relative imports are followed within
@@ -49,10 +49,16 @@ Types come from compiled roots, `--compiled BINARY` (repeated): an object the pa
 x86_64 Linux with Zig's self-hosted backend (`-fno-llvm -fno-lld`), whose DWARF gives each local's and
 parameter's type and says which functions were compiled. A rule that needs a site's type, a ban or
 hygiene, counts it as not reached where no root holds the function. A run without roots decides no typed
-site, and its report says how many each rule left. preflight's lint
-builds the roots through the package's own build (`preflight-compiled-roots`): every test, every module the
-package exports and every artifact it builds for x86_64 Linux, each public container reached, and its build
-scripts. Code for another system or architecture, and a generic function nothing instantiates, no root
+site, and its report says how many each rule left. A package makes them in its build.zig, a root for each test and
+each program:
+
+```zig
+_ = @import("glint").addCompiledRoots(b, &.{.{ .name = "tests", .module = tests.root_module }});
+```
+
+`zig build compiled-roots -Dtarget=x86_64-linux` then installs `zig-out/compiled-roots/0-tests.o`. preflight's lint
+collects a package's roots by itself: every test, every module the package exports and every artifact it builds for
+x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture, and a generic function nothing instantiates, no root
 compiles: its sites are not reached, as they are for the compiler.
 
 A package's `glint.json` names a profile (`standard` where it names none), sets single rules over it, and

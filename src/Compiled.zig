@@ -9,7 +9,13 @@ const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 pub const Dwarf = @import("compiled/zig-0.17/Dwarf.zig");
+const roots = @import("compiled/roots.zig");
 const Compiled = @This();
+
+/// The step a build compiles its roots by, and the directory under its prefix it installs them in
+/// (`addCompiledRoots` in glint's build.zig).
+pub const step_name = roots.step_name;
+pub const directory = roots.directory;
 
 pub const none = Dwarf.none;
 
