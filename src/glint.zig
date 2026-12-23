@@ -12,6 +12,11 @@ pub const Completion = @import("Completion.zig");
 pub const Rule = @import("Rule.zig").Rule;
 /// Explicit rule selection and work budgets.
 pub const Config = @import("Rule.zig").Config;
+/// A package's lint, from its `glint.json` and its `build.zig.zon`: what is linted, how each rule
+/// weighs and what each file is held to. The command line, a gate and an editor read one.
+pub const Policy = @import("Policy.zig");
+/// What a `build.zig.zon` says of its package.
+pub const Package = @import("Package.zig");
 /// Owned diagnostics and coverage, rendered as text, JSON or SARIF.
 pub const Report = @import("Report.zig");
 /// Runs the selected code checks over one frozen project, as its `RunOptions` say.
@@ -45,6 +50,9 @@ test {
     _ = Constructs;
     _ = @import("Rule.zig");
     _ = @import("Places.zig");
+    _ = Policy;
+    _ = Package;
+    _ = @import("Policy_test.zig");
     _ = @import("Migrations.zig");
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");

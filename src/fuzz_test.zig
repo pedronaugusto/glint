@@ -1,7 +1,7 @@
 //! Fuzz targets for what glint parses from outside: a file's suppression and escape comments,
-//! a package's `lint_rules` table read from its root (PackageRules, version 1 and 2), and a whole
-//! file linted by the built-in rules, the configuration JSON, and a binary's DWARF parsed and
-//! indexed. Each is a shakedown `check`
+//! a package's `lint_rules` table read from its root (PackageRules, version 1 and 2), a whole
+//! file linted by the built-in rules, the configuration JSON, a policy's document and manifest,
+//! and a binary's DWARF parsed and indexed. Each is a shakedown `check`
 //! property: the input never panics, never leaks (the testing allocator checks) and never hangs,
 //! and some input is accepted, so the property is not checking refusals alone; what it reports
 //! is the unit tests'. A plain test run reads each example and then seeded cases, the examples
@@ -15,6 +15,8 @@ const Runner = @import("Runner.zig");
 const Rule = @import("Rule.zig");
 const configure = @import("cli.zig").configure;
 const Compiled = @import("Compiled.zig");
+const Package = @import("Package.zig");
+const Policy = @import("Policy.zig");
 const Dwarf = Compiled.Dwarf;
 
 /// `run` over shakedown's cases (`body`, which each test hands `shakedown.check` with its examples
@@ -138,6 +140,68 @@ test "fuzz: the configuration JSON" {
     };
     try Mutated(4096, configured).examples(examples);
     try shakedown.check(std.testing.allocator, examples, Mutated(4096, configured).body, Mutated(4096, configured).reach);
+}
+
+/// Reads a policy, which says why whenever it refuses, and asks it what a run does.
+fn policied(document: ?[]const u8, manifest: ?[]const u8) anyerror!bool {
+    const gpa = std.testing.allocator;
+    var diagnostics: Policy.Diagnostics = .init(gpa);
+    defer diagnostics.deinit();
+    var policy = Policy.read(gpa, document, manifest, .{ .diagnostics = &diagnostics }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidConfiguration => {
+            for (diagnostics.items()) |problem| if (problem.kind == .refusal) return false;
+            return error.RefusedWithoutAReason;
+        },
+    };
+    defer policy.deinit();
+    // What read takes, a run takes.
+    try policy.config().validate();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "src/a.zig", "build.zig", "" }) |path| {
+        try (try policy.forFile(arena.allocator(), path)).validate();
+        _ = policy.kind(path);
+        _ = policy.ships(path);
+    }
+    return true;
+}
+fn documented(bytes: []const u8) anyerror!bool {
+    return policied(bytes, null);
+}
+fn manifested(bytes: []const u8) anyerror!bool {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const package = Package.read(arena.allocator(), bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidManifest => null,
+    };
+    const accepted = try policied(null, bytes);
+    // A manifest a policy reads is one `Package.read` reads.
+    if (accepted and package == null) return error.ReadersDisagree;
+    return accepted;
+}
+
+test "fuzz: a policy's document" {
+    const examples: []const []const u8 = &.{
+        "{\"profile\": \"strict\", \"rules\": [{\"id\": \"Z026\", \"level\": \"gate\"}, {\"id\": \"A004\", \"level\": \"off\"}], \"paths\": [\"tools\"]}",
+        "{\"seams\": [{\"file\": \"src/{a,b}/*.zig\", \"rules\": [\"P007\"], \"reason\": \"r\"}], \"test_inputs\": [{\"path\": \"test/**\"}], \"test_support\": [\"src/[a-z]/**\"]}",
+        "{\"function_exceptions\": [{\"path\": \"src/a.zig\", \"function\": \"f\", \"lines\": 200, \"reason\": \"r\"}], \"max_function_lines\": 80}",
+        "{\"vendored\": [{\"path\": \"src/a.zig\", \"upstream\": \"u\", \"verification\": \"v\", \"sha256\": \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}]}",
+        "{",
+    };
+    try Mutated(4096, documented).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(4096, documented).body, Mutated(4096, documented).reach);
+}
+
+test "fuzz: a package's manifest" {
+    const examples: []const []const u8 = &.{
+        ".{ .name = .glint, .version = \"0.1.0\", .fingerprint = 0x77d01758a12937de, .paths = .{ \"build.zig\", \"./src/\" } }",
+        ".{ .name = \"old\", .paths = .{\"\"} }",
+        ".{ .name = ",
+    };
+    try Mutated(2048, manifested).examples(examples);
+    try shakedown.check(std.testing.allocator, examples, Mutated(2048, manifested).body, Mutated(2048, manifested).reach);
 }
 
 fn indexed(bytes: []const u8) anyerror!bool {

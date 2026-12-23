@@ -14,6 +14,9 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Added
 
+- `Policy`: a package's lint read from its `glint.json` and its `build.zig.zon`, for the command line, a gate and an editor alike: what is linted (`selects`, `roots`), what a file is (`kind`, `ships`), what each is held to (`config`, `forFile`), whether a finding fails (`fails`), and what the policy holds below a profile (`below`). `Policy.Diagnostics` says what is wrong and where; `error.InvalidConfiguration` always comes with a refusal in it.
+- The profiles `standard` and `strict`, in a `Policy`. `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006 and each ban a package declares, and reports the style, dead code, P003, P007, P008 and P009; `strict` gates those last three too.
+- `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives.
 - `Project.Options.refused`: where `Project.init` writes which input's bytes the limits refuse (`SourceTooLarge`, `SourceTooComplex`), so a caller can name the file.
 - `packageClash`: the rule id two of a project's packages declare and the files that declare it, where `packageRules` or a run refuses the project (`InvalidSelection`).
 - `Fix.write`: puts a fixed file in place of the one the run read, whole, or leaves it where it changed since: what `--fix` does, for a host that makes the fixes itself.
