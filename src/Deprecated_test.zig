@@ -186,10 +186,10 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
     defer arena.deinit();
     const a = arena.allocator();
     const forward = "pub const inner = @import(\"inner.zig\");\n/// Deprecated in favor of `fresh`.\npub fn old(x: u8, y: u8) u8 {\n    return fresh(y, x + 1);\n}\npub fn fresh(x: u8, y: u8) u8 { return x + y; }\n";
-    // The replacement spelled through the file's import; an argument an operator could bind into
-    // bracketed.
+    // The replacement spelled through the file's import; an argument the body computes with
+    // converted to its parameter's type, as the call converted it.
     const renamed = try migrated(a, .{ .dep = forward, .root = "const d = @import(\"dep\");\npub fn run(v: ?u8) u8 { return d.old(v orelse 2, 3); }" });
-    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: ?u8) u8 { return d.fresh(3, (v orelse 2) + 1); }", renamed.fixed);
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: ?u8) u8 { return d.fresh(3, @as(u8, v orelse 2) + 1); }", renamed.fixed);
     // A replacement in another file of the package, and a statement that is the call.
     const moved = try migrated(a, .{ .dep = "pub const inner = @import(\"inner.zig\");\n/// Deprecated, use `inner.set`.\npub fn old(x: *u8) void {\n    inner.set(x, 4);\n}\n", .inner = "pub fn set(x: *u8, v: u8) void { x.* = v; }", .root = "const d = @import(\"dep\");\npub fn run(v: *u8) void { d.old(v); }" });
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: *u8) void { d.inner.set(v, 4); }", moved.fixed);
@@ -223,7 +223,7 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
     }
     // Pure arguments may be reordered and repeated.
     const reordered = try migrated(a, .{ .dep = twice, .root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v, 2) + d.twice(v); }" });
-    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.fresh(2, v + 1) + d.fresh(v, v); }", reordered.fixed);
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.fresh(2, @as(u8, v) + 1) + d.fresh(v, v); }", reordered.fixed);
     // A body that reads where it is written, or calls what its doc does not name, is no forward.
     const not_forwards = [_][]const u8{
         "/// Deprecated in favor of `fresh`.\npub fn old() u8 {\n    return fresh(@sizeOf(@This()));\n}\npub fn fresh(x: usize) u8 { return @intCast(x); }\n",
@@ -235,6 +235,58 @@ test "Z011 fixes a call of a deprecated function whose one statement calls the d
         try std.testing.expectEqual(1, left.findings);
         try std.testing.expectEqualStrings(root, left.fixed);
     }
+}
+
+test "Z011's fix of a call to a forward keeps the types the function wrote: an argument goes where its parameter's type is taken, or is converted to it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { dep: []const u8, run: []const u8, fixed: ?[]const u8 };
+    const old = "/// Deprecated in favor of `fresh`.\n";
+    for ([_]Case{
+        // The parameter's `u8` cut `v` down to a byte; the replacement takes a `u32`.
+        .{ .dep = old ++ "pub fn old(n: u8) u32 { return fresh(n); }\npub fn fresh(n: u32) u32 { return n; }", .run = "pub fn run(v: u32) u32 { return d.old(@truncate(v)); }", .fixed = "pub fn run(v: u32) u32 { return d.fresh(@as(u8, @truncate(v))); }" },
+        // An `anytype` takes what it is given.
+        .{ .dep = old ++ "pub fn old(n: u8) u8 { return fresh(n); }\npub fn fresh(n: anytype) u8 { return n; }", .run = "pub fn run() u8 { return d.old(3); }", .fixed = "pub fn run() u8 { return d.fresh(@as(u8, 3)); }" },
+        // A type no other file can be sure to spell: no fix.
+        .{ .dep = "const Small = u8;\n" ++ old ++ "pub fn old(n: Small) u32 { return fresh(n); }\npub fn fresh(n: u32) u32 { return n; }", .run = "pub fn run(v: u32) u32 { return d.old(@truncate(v)); }", .fixed = null },
+        // A result of another type.
+        .{ .dep = old ++ "pub fn old(n: u8) u32 { return fresh(n); }\npub fn fresh(n: u8) u8 { return n; }", .run = "pub fn run(v: u8) u32 { return d.old(v) * 200; }", .fixed = null },
+        // One type through an alias, a type parameter, a slice's constness and a field of a literal.
+        .{ .dep = "const Small = u8;\n" ++ old ++ "pub fn old(n: Small) Small { return fresh(n); }\npub fn fresh(n: Small) Small { return n; }", .run = "pub fn run(v: u32) u8 { return d.old(@truncate(v)); }", .fixed = "pub fn run(v: u32) u8 { return d.fresh(@truncate(v)); }" },
+        .{ .dep = old ++ "pub fn old(comptime T: type, n: []const T) T { return fresh(T, n); }\npub fn fresh(comptime U: type, n: []const U) U { return n[0]; }", .run = "pub fn run() u8 { return d.old(u8, &.{ 1, 2 }); }", .fixed = "pub fn run() u8 { return d.fresh(u8, &.{ 1, 2 }); }" },
+        .{ .dep = old ++ "pub fn old(n: []u8) usize { return fresh(n); }\npub fn fresh(n: []const u8) usize { return n.len; }", .run = "pub fn run(p: *const [4]u8) usize { return d.old(@constCast(p)); }", .fixed = "pub fn run(p: *const [4]u8) usize { return d.fresh(@as([]u8, @constCast(p))); }" },
+        .{ .dep = "pub const Options = struct { n: u8 };\n" ++ old ++ "pub fn old(n: u8) u8 { return fresh(.{ .n = n }); }\npub fn fresh(o: Options) u8 { return o.n; }", .run = "pub fn run(v: u32) u8 { return d.old(@truncate(v)); }", .fixed = "pub fn run(v: u32) u8 { return d.fresh(.{ .n = @truncate(v) }); }" },
+    }) |case| {
+        const head = "const d = @import(\"dep\");\n";
+        const root = try std.mem.concat(a, u8, &.{ head, case.run });
+        const result = try migrated(a, .{ .dep = case.dep, .root = root });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ head, case.fixed orelse case.run }), result.fixed);
+    }
+}
+
+test "Z011's fix of a call to a forward leaves the call where its body evaluates an argument with effects on some of its ways only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head = "const d = @import(\"dep\");\nfn bump(p: *u8) u8 { p.* += 1; return p.*; }\n";
+    const tail = "\npub fn fresh(x: u8) u8 { return x; }";
+    for ([_][]const u8{
+        "pub fn old(x: ?u8, y: u8) u8 { return fresh(x orelse y); }",
+        "pub fn old(x: ?u8, y: u8) u8 { return fresh(if (x == null) y else 0); }",
+        "pub fn old(x: ?u8, y: u8) u8 { return fresh(switch (x orelse 0) { 0 => y, else => 1 }); }",
+    }) |old| {
+        const dep = try std.mem.concat(a, u8, &.{ "/// Deprecated in favor of `fresh`.\n", old, tail });
+        const root = head ++ "pub fn run(v: ?u8, p: *u8) u8 { return d.old(v, bump(p)); }";
+        const result = try migrated(a, .{ .dep = dep, .root = root });
+        try std.testing.expectEqual(1, result.findings);
+        try std.testing.expectEqualStrings(root, result.fixed);
+    }
+    // The side always evaluated takes it.
+    const dep = "/// Deprecated in favor of `fresh`.\npub fn old(x: u8) u8 { return fresh(if (x == 0) 1 else 2); }" ++ tail;
+    const result = try migrated(a, .{ .dep = dep, .root = head ++ "pub fn run(p: *u8) u8 { return d.old(bump(p)); }" });
+    try std.testing.expectEqualStrings(head ++ "pub fn run(p: *u8) u8 { return d.fresh(if (@as(u8, bump(p)) == 0) 1 else 2); }", result.fixed);
 }
 
 test "Z011 fixes a forward that catches its replacement's every error as null: `old(x) orelse y` becomes `new(x) catch y`, any other read `new(x) catch null`" {
@@ -252,6 +304,10 @@ test "Z011 fixes a forward that catches its replacement's every error as null: `
         const fixed = try migrated(a, .{ .dep = dep, .root = try std.mem.concat(a, u8, &.{ head, case[0] }) });
         try std.testing.expectEqualStrings(try std.mem.concat(a, u8, &.{ head, case[1] }), fixed.fixed);
     }
+    // A replacement whose payload may be null itself: `orelse` still reads that null.
+    const nullable = "/// Deprecated in favor of `fresh`.\npub fn old(n: u8) ?u8 { return fresh(n) catch null; }\npub fn fresh(n: u8) error{Bad}!?u8 { return if (n == 0) error.Bad else null; }\n";
+    const kept_null = try migrated(a, .{ .dep = nullable, .root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v) orelse 3; }" });
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run(v: u8) u8 { return (d.fresh(v) catch null) orelse 3; }", kept_null.fixed);
     // A catch that keeps an error is no forward of this kind.
     const keeps = "/// Deprecated in favor of `fresh`.\npub fn old(n: u8) ?u8 {\n    return fresh(n) catch |err| switch (err) {\n        error.Missing => null,\n        error.Other => 1,\n    };\n}\npub fn fresh(n: u8) error{ Missing, Other }!u8 {\n    if (n == 0) return error.Missing;\n    return n;\n}\n";
     const root = "const d = @import(\"dep\");\npub fn run(v: u8) u8 { return d.old(v) orelse 3; }";
@@ -353,7 +409,7 @@ test "Z011's fix of a call to a forward ends the line of a multiline string it m
     const Case = struct { argument: []const u8, fixed: []const u8 };
     for ([_]Case{
         .{ .argument = "\\\\text", .fixed = "\\\\text\n" },
-        .{ .argument = "\"a\" ++\n    \\\\text", .fixed = "(\"a\" ++\n    \\\\text\n)" },
+        .{ .argument = "\"a\" ++\n    \\\\text", .fixed = "\"a\" ++\n    \\\\text\n" },
     }) |case| {
         const root = try a.print("const d = @import(\"dep\");\npub fn run() u8 {{ return d.old(\n    {s}\n, 3); }}", .{case.argument});
         const result = try migrated(a, .{ .root = root, .dep = dep });
