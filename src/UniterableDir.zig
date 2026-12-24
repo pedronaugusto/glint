@@ -125,8 +125,8 @@ fn needsIterate(c: *Context, function: binding.Decl) Context.Error!bool {
 
 /// Whether `node` is a name of `declaration`.
 fn names(model: *const Model, node: Ast.Node.Index, declaration: Model.Declaration.Id) bool {
-    for (model.references) |reference| if (reference.node == node) return reference.declaration == declaration;
-    return false;
+    const reference = model.reference(node) orelse return false;
+    return reference.declaration == declaration;
 }
 
 /// The declaration of the function's parameter `index`; null for one with no name.
