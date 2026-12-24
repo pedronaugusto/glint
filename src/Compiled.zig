@@ -65,6 +65,9 @@ sources: *SourceTable,
 /// The project whose sources' lines the entries state (`Lines.follow`); null before one. What
 /// an incremental build states of any other is not asked (`current`).
 followed: ?u64 = null,
+/// Private: every table `build` makes is there. Not so between `reindex`'s letting them go and
+/// the end of a `build` that had the memory.
+whole: bool = false,
 /// The lines an incremental build was written with, by entry, its calls' beside them: what each
 /// project's are found from. Empty before `Lines.follow` first reads them.
 written: struct { lines: []const u32 = &.{}, calls: []const u32 = &.{} } = .{},
@@ -170,6 +173,7 @@ pub fn deinit(c: *Compiled) void {
 
 /// Indexes the entries again, by the lines they now state (`Lines.follow`).
 pub fn reindex(c: *Compiled) error{OutOfMemory}!void {
+    c.whole = false;
     c.unindex();
     inline for (.{ &c.paths, &c.functions, &c.locals, &c.decls, &c.members, &c.file_structs, &c.module_roots, &c.containers, &c.inlined, &c.declared, &c.realized }) |table| table.* = .empty;
     c.files = &.{};
@@ -570,6 +574,7 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
         try add(gpa, &c.decls, zp, name, i);
     }
     try c.indexScopes(&per_unit);
+    c.whole = true;
 }
 
 /// The id of the file `unit`'s entries name by `file`, or `none` where its table has none,

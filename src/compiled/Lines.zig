@@ -30,12 +30,16 @@ pub fn follow(c: *Compiled, project: *const Project) error{OutOfMemory}!void {
     if (c.written.lines.len == 0) {
         const lines_written = try gpa.dupe(u32, stated);
         errdefer gpa.free(lines_written);
-        c.written = .{ .lines = lines_written, .calls = try gpa.dupe(u32, calls) };
+        // Both made before either is stored: a literal's fields are stored one by one.
+        const calls_written = try gpa.dupe(u32, calls);
+        c.written = .{ .lines = lines_written, .calls = calls_written };
     }
     // From here the entries state no one project's lines, until they state this one's.
     c.followed = null;
     @memcpy(stated, c.written.lines);
     @memcpy(calls, c.written.calls);
+    // An earlier call that ran out of memory may have left the index unmade.
+    if (!c.whole) try c.reindex();
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -421,6 +425,28 @@ test "an incremental build's declarations are where the sources have them, for e
     const m = (try c.fileId("src/m.zig")).?;
     try std.testing.expectEqual(1, c.unsure.count());
     try std.testing.expect(c.unsure.contains(.{ .file = m, .line = 5 }));
+}
+
+test "following a build that runs out of memory leaves it to be followed again and freed once" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.incrementalForTests(gpa);
+    defer gpa.free(bytes);
+    var project = try Project.init(gpa, &.{.{ .name = "src/m.zig", .bytes = "fn outer() void {}\nfn mid() void {}\nconst limit = 3;\n" }}, &.{}, .{});
+    defer project.deinit();
+    // Each allocation of `follow`'s failing in turn, until none does.
+    var failures: usize = 0;
+    while (true) : (failures += 1) {
+        var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+        defer c.deinit();
+        var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = failures });
+        c.gpa = failing.allocator();
+        const failed = if (follow(&c, &project)) |_| false else |err| err == error.OutOfMemory;
+        c.gpa = gpa;
+        if (!failed) break;
+        try follow(&c, &project);
+        try std.testing.expect(c.holds(.{ .file = (try c.fileId("src/m.zig")).?, .line = 2 }));
+    }
+    try std.testing.expect(failures > 2);
 }
 
 test "a declaration no name leads to moves as those around it did, where the sources have it there; else its name's places are unsure" {
