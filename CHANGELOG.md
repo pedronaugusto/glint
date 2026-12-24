@@ -59,6 +59,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z052 leaves the address of a field named `len`, as of any other field: it reads no byte of the constant.
 - A file, a module's root, a directory or a configuration the command line names and glint cannot open is named with the reason, where the run ended with `FileNotFound` alone.
 - `glint.follow` that runs out of memory leaves the root to be followed again and freed once: a copy it had freed stayed in the root.
+- Z051 compares what the counter and the bound can hold, not their widths: a `u31` counter to an `i32` bound cannot overflow and was reported, an `i32` counter to a `u32` bound can and was not.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23

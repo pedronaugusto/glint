@@ -1,9 +1,10 @@
 //! Hygiene: a loop counter narrower than the bound it counts to: `while (i < n) : (i += 1)` where
-//! `i`'s declaration writes `uN`/`iN` narrower than `n`'s. Where `n` passes what `i` can hold, `i`
+//! `i`'s declaration writes `uN`/`iN` whose largest value is below `n`'s (the sign takes a bit, so
+//! a `u31` counts to any `i32`). Where `n` passes what `i` can hold, `i`
 //! overflows before the loop ends: a safe build panics, a fast one loops on. Read: a `while` whose
 //! condition is `i < n`, `i <= n`, `n > i` or `n >= i` with both names' types written, and whose
 //! continue expression is `i += …` on the same name. A bound of `usize` or `isize` is at least 16
-//! bits on every target Zig builds for, so a counter of fewer than 16 bits is narrower than it.
+//! bits on every target Zig builds for, so a counter of fewer is narrower than it.
 //! A bound and step the program states as it compiles (`const n: usize = 10;`) that the counter
 //! holds through its last step is no overflow, and not reported. Nor is a loop that runs as the
 //! program compiles (`inline while`, one under `comptime`), where Zig refuses an overflow.
@@ -35,25 +36,21 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             else => .{ rhs, lhs },
         };
         if (!Written.sameTokens(tree, counter, stepped)) continue;
-        const counter_bits = switch (Written.primitive(tree, Written.typeOf(tree, model, counter) orelse continue) orelse continue) {
-            .sized => |sized| sized.bits,
+        // The bits a value has beside its sign: none in `u0` or `i0`, which hold only 0.
+        const bits = switch (Written.primitive(tree, Written.typeOf(tree, model, counter) orelse continue) orelse continue) {
+            .sized => |sized| sized.bits -| @intFromBool(sized.signed),
             else => continue,
         };
         const narrower = switch (Written.primitive(tree, Written.typeOf(tree, model, bound) orelse continue) orelse continue) {
-            .sized => |sized| counter_bits < sized.bits,
-            .integer => counter_bits < 16,
+            .sized => |sized| bits < sized.bits -| @intFromBool(sized.signed),
+            .integer => |integer| bits < @as(u16, 16) - @intFromBool(integer.signed),
             .float, .boolean => false,
         };
         if (!narrower or Written.atCompileTime(tree, model, node)) continue;
         // A bound the program states, which the counter holds through its last step: the
         // loop ends before the counter can overflow.
         if (Written.constantInteger(tree, model, bound)) |limit| if (Written.constantInteger(tree, model, tree.nodeData(step).node_and_node[1])) |by| {
-            const signed = switch (Written.primitive(tree, Written.typeOf(tree, model, counter).?).?) {
-                .sized => |sized| sized.signed,
-                else => unreachable, // unreachable: counter_bits came from a sized primitive above
-            };
-            // The bits a value has beside its sign: none in `u0` or `i0`, which hold only 0.
-            const bits = counter_bits -| @intFromBool(signed);
+
             // Past 128 bits it holds the sum of any bound and step read here.
             if (bits > 128) continue;
             const max: u128 = if (bits == 128) std.math.maxInt(u128) else (@as(u128, 1) << @intCast(bits)) - 1;
@@ -66,7 +63,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             const reached: ?u128 = std.math.add(u128, last, by) catch null;
             if (reached) |value| if (value <= max) continue;
         };
-        try c.at(rule, loop.ast.while_token, try c.allocator.print("the counter is {d} bits and its bound wider: where the bound passes what the counter holds, it overflows before the loop ends", .{counter_bits}));
+        try c.at(rule, loop.ast.while_token, try c.allocator.print("the counter holds {d} bits beside a sign and its bound more: where the bound passes what the counter holds, it overflows before the loop ends", .{bits}));
     }
 }
 
@@ -78,6 +75,10 @@ test "breadth: narrow counter: a u8 counter to a u16 or usize bound reported; as
     try breadth.expectFindings(check, "pub fn f(n: u16) void { var i: u16 = 0; while (i < n) : (i += 1) {} }", 0);
     try breadth.expectFindings(check, "pub fn f(n: usize) void { var i: u32 = 0; while (i < n) : (i += 1) {} }", 0);
     try breadth.expectFindings(check, "pub fn f(n: u16) void { var i: u8 = 0; var j: u8 = 0; while (i < n) : (j += 1) { i += 1; } }", 0);
+    // The largest i32 is the largest u31, and half the largest u32.
+    try breadth.expectFindings(check, "pub fn f(n: i32) void { var i: u31 = 0; while (i < n) : (i += 1) {} }", 0);
+    try breadth.expectFindings(check, "pub fn f(n: u32) void { var i: i32 = 0; while (i < n) : (i += 1) {} }", 1);
+    try breadth.expectFindings(check, "pub fn f(n: isize) void { var i: u15 = 0; while (i < n) : (i += 1) {} }", 0);
     // A constant bound the counter holds through its last step, and one it does not.
     try breadth.expectFindings(check, "const n: usize = 10; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
     try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i <= n) : (i += 1) {} }", 1);

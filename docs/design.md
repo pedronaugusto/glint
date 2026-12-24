@@ -84,7 +84,7 @@ in its row with their defaults: `max_line_length` (Z024), `max_function_lines` (
 | Z048 | hygiene | A float compared with `==` or `!=` to a decimal literal its type cannot hold exactly (`x == 0.1`, `x` declared `f64`). |
 | Z049 | hygiene | A comparison with NaN: an operand that is a call of std's `math.nan`, under any comparison operator. |
 | Z050 | not built | Not built: std's `Io.Condition.wait` loops past spurious wakeups itself, so a wait outside a loop is not certainly wrong. |
-| Z051 | hygiene | A loop counter narrower than its bound: `while (i < n) : (i += 1)` where `i`'s declaration writes a narrower integer type than `n`'s. A loop that runs as the program compiles is not read. |
+| Z051 | hygiene | A loop counter narrower than its bound: `while (i < n) : (i += 1)` where `i`'s declaration writes an integer type whose largest value is below that of `n`'s (a `u31` counts to any `i32`). A loop that runs as the program compiles is not read. |
 | Z052 | hygiene | `const x: T = undefined;` read anywhere but inside `@TypeOf`. An array's `.len` (its own or a part's) and an address taken in it (`&x`, `x[0..]`) read no byte of it; a `.len` whose holder's type is not known is no finding. |
 | Z053 | hygiene | An `errdefer` in a function whose written return type cannot be an error union (a primitive, a pointer, an optional, an array). |
 | Z054 | hygiene, off by default | In `build.zig`, a module with a hard-coded `.optimize` or `.target` where the script also reads `standardOptimizeOption` or `standardTargetOptions`. |
