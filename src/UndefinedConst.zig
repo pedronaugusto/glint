@@ -47,13 +47,18 @@ fn readsValue(c: *Context, tree: *const Ast, model: *const Model, node: Ast.Node
     const points = if (written) |type_node| tree.fullPtrType(syntax.ungrouped(tree, type_node)) != null else false;
     // Whether `at` is a part of the constant, not all of it.
     var part = false;
+    // What a read of a value named `len` on the way is; the address of one may still be all taken.
+    var read: binding.Is = .yes;
     var at = node;
     while (model.parentOf(at)) |parent| : (at = parent) switch (tree.nodeTag(parent)) {
         .grouped_expression => {},
         .address_of => return .no,
         .field_access => {
-            if (std.mem.eql(u8, tree.tokenSlice(tree.nodeData(parent).node_and_token[1]), "len")) return readsLength(c, tree, at, if (part) null else written);
-            if (points) return .yes;
+            if (std.mem.eql(u8, tree.tokenSlice(tree.nodeData(parent).node_and_token[1]), "len")) {
+                read = try readsLength(c, tree, at, if (part) null else written);
+                if (read == .no) return .no;
+            }
+            if (points) return read;
             part = true;
         },
         .array_access => {
@@ -64,9 +69,9 @@ fn readsValue(c: *Context, tree: *const Ast, model: *const Model, node: Ast.Node
             const sliced = tree.fullSlice(parent).?.ast.sliced; // unreachable: the tag is a slice's
             return if (points or sliced != at) .yes else .no;
         },
-        else => return .yes,
+        else => return read,
     };
-    return .yes;
+    return read;
 }
 
 /// Whether `.len` of `holder` is a value the program holds, a slice's or a field's, and not the
@@ -119,6 +124,7 @@ test "breadth: undefined const: a length a part's type states and an address tak
     try breadth.expectFindings(check, "const none: [0]u8 = undefined; pub fn f() []const u8 { return none[0..]; }", 0);
     try breadth.expectFindings(check, "const s: []const u8 = undefined; pub fn f() usize { return s.len; }", 1);
     try breadth.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f() usize { return s.len; }", 1);
+    try breadth.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f(p: *const usize) bool { return p == &s.len or p == &(s.len); }", 0);
     try breadth.expectFindings(check, "const N = struct { n: u32 }; const p: *const N = undefined; pub fn f() *const u32 { return &p.n; }", 1);
     try breadth.expectFindings(check, "const S = struct { path: [108]u8 }; const probe: S = undefined; pub fn f(i: usize) u8 { return probe.path[i]; }", 1);
 }
