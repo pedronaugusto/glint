@@ -58,7 +58,7 @@ pub fn check(c: *Context) Context.Error!void {
             }
         };
         // Only a name some declaration deprecates is resolved.
-        if (!names.contains(name)) continue;
+        if (!names.set.contains(name)) continue;
         const decl = switch (try c.definition(c.file, node)) {
             .decl => |decl| decl,
             .none => continue,
@@ -112,10 +112,10 @@ pub fn check(c: *Context) Context.Error!void {
 /// Report the field a literal at `literal` names at `token` where its doc comment deprecates
 /// every declaration it may be (`.{ .cwd_relative = path }` for a `std.Build.LazyPath`); a literal
 /// its place does not type is silent.
-fn literalField(c: *Context, names: *const std.StringHashMapUnmanaged(void), reported: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void), literal: Ast.Node.Index, token: Ast.TokenIndex) Context.Error!void {
+fn literalField(c: *Context, names: *const Names, reported: *std.AutoHashMapUnmanaged(Ast.TokenIndex, void), literal: Ast.Node.Index, token: Ast.TokenIndex) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
     const name = try binding.memberName(c.allocator, tree.tokenSlice(token));
-    if (!names.contains(name) or reported.contains(token)) return;
+    if (!names.set.contains(name) or reported.contains(token)) return;
     const decls = switch (try c.literalDeclarations(c.file, literal, name)) {
         .decls => |decls| decls,
         .unknown => |why| return c.undecidedAt(.Z011, token, why),
@@ -151,9 +151,9 @@ fn literalFix(c: *Context, literal: Ast.Node.Index, token: Ast.TokenIndex, decls
 /// none of theirs, so it is never resolved.
 const Names = struct { built: bool = false, set: std.StringHashMapUnmanaged(void) = .empty };
 
-fn deprecatedNames(c: *Context) Context.Error!*const std.StringHashMapUnmanaged(void) {
+fn deprecatedNames(c: *Context) Context.Error!*const Names {
     const found = try c.memo(Names);
-    if (found.built) return &found.set;
+    if (found.built) return found;
     found.built = true;
     const a = c.runAllocator();
     for (c.project.sources) |*source| {
@@ -163,7 +163,7 @@ fn deprecatedNames(c: *Context) Context.Error!*const std.StringHashMapUnmanaged(
             try found.set.put(a, record.name, {});
         }
     }
-    return &found.set;
+    return found;
 }
 
 /// Whether a reference to `decl` is reported: its doc comment deprecates it and its replacement

@@ -709,15 +709,15 @@ fn namesType(self: *Context, file: Project.FileId, node: Ast.Node.Index) RunErro
 /// Whether a selected file reads `T.name` where `T` is a parameter that takes a type: declared
 /// `type` (comptime by necessity) or `anytype`.
 fn genericReads(self: *Context, name: []const u8) RunError!bool {
-    return (try genericNames(self)).contains(name);
+    return (try genericNames(self)).set.contains(name);
 }
 
 /// Every name so read, found once per run: a file of a thousand C constants asks for each.
 const GenericNames = struct { built: bool = false, set: std.StringHashMapUnmanaged(void) = .empty };
 
-fn genericNames(self: *Context) RunError!*const std.StringHashMapUnmanaged(void) {
+fn genericNames(self: *Context) RunError!*const GenericNames {
     const found = try self.memo(GenericNames);
-    if (found.built) return &found.set;
+    if (found.built) return found;
     for (self.project.sources) |*each| {
         const file = each.file;
         const model = &each.model;
@@ -736,7 +736,7 @@ fn genericNames(self: *Context) RunError!*const std.StringHashMapUnmanaged(void)
         }
     }
     found.built = true;
-    return &found.set;
+    return found;
 }
 
 /// Z016: each call by meaning (`Typed.calls`) that resolves to std's `debug.assert` and whose
