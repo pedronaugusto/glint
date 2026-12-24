@@ -43,6 +43,8 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
     for (model.scopes) |scope| {
         if (scope.kind != .container and scope.kind != .file) continue;
+        // One of a union's fields is active, and what is read of it says which.
+        if (scope.kind == .container and tree.tokenTag(tree.nodeMainToken(scope.node)) == .keyword_union) continue;
         if (scope.kind == .container and !publicContainer(tree, model, scope.node) and !try reachedFrom(c, tree, model, reaches, scope.node)) continue;
         var names: std.ArrayList(Ast.TokenIndex) = .empty;
         var kinds: std.ArrayList(Kind) = .empty;

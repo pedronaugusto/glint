@@ -758,6 +758,8 @@ test "P008 finds identifying integers of one type meeting, not other integers" {
         \\pub fn clamp(x: u32, lo: u32, hi: u32) u32 { _ = lo; _ = hi; return x; }
         \\pub fn pair(node_id: u32, slot_id: u64) void { _ = node_id; _ = slot_id; }
         \\fn private(a_id: u32, b_id: u32) void { _ = a_id; _ = b_id; }
+        \\pub const Key = union(enum) { node_id: u32, edge_id: u32 };
+        \\pub const Raw = extern union { node_id: u32, edge_id: u32 };
     , 2);
 }
 
