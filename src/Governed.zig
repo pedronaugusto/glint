@@ -435,10 +435,13 @@ const Format = struct {
     placeholders: []const Placeholder,
     const Placeholder = struct { argument: ?usize, specifier: []const u8 };
 
-    /// The first parameter written as a string literal, read as a format; null where none is.
+    /// The last parameter written as a string literal, read as a format (`testing.expectFmt`
+    /// takes the text it expects before it); null where none is.
     fn of(self: *Context, tree: *const Ast, params: []const Ast.Node.Index) Context.Error!?Format {
-        const at = for (params, 0..) |param, i| {
-            if (tree.nodeTag(syntax.ungrouped(tree, param)) == .string_literal) break i;
+        var at = params.len;
+        while (at > 0) {
+            at -= 1;
+            if (tree.nodeTag(syntax.ungrouped(tree, params[at])) == .string_literal) break;
         } else return null;
         const text = std.zig.string_literal.parseAlloc(self.allocator, tree.tokenSlice(tree.nodeMainToken(syntax.ungrouped(tree, params[at])))) catch return null;
         var placeholders: std.ArrayList(Placeholder) = .empty;
@@ -497,18 +500,20 @@ const Callers = struct {
     const Caller = struct { format: Format, args: []const Ast.Node.Index };
 
     fn of(self: *Context, tree: *const Ast, params: []const Ast.Node.Index) Context.Error!?Callers {
-        const at = for (params, 0..) |param, i| {
-            if (tree.nodeTag(syntax.ungrouped(tree, param)) == .identifier) break i;
-        } else return null;
-        const decl = switch (try self.definition(self.file, syntax.ungrouped(tree, params[at]))) {
-            .decl => |decl| decl,
-            else => return null,
-        };
-        if (decl.file != self.file) return null;
         const model = &self.project.at(self.file).model;
-        const record = model.declarations[@backingInt(decl.index)];
-        if (record.kind != .parameter) return null;
-        if (record.token == 0 or tree.tokenTag(record.token - 1) != .keyword_comptime) return null;
+        // The first name of a `comptime` parameter: a print's buffer or allocator comes before it.
+        const at, const record = for (params, 0..) |param, i| {
+            const written = syntax.ungrouped(tree, param);
+            if (tree.nodeTag(written) != .identifier) continue;
+            const decl = switch (try self.definition(self.file, written)) {
+                .decl => |decl| decl,
+                else => continue,
+            };
+            if (decl.file != self.file) continue;
+            const record = model.declarations[@backingInt(decl.index)];
+            if (record.kind != .parameter or record.token == 0 or tree.tokenTag(record.token - 1) != .keyword_comptime) continue;
+            break .{ i, record };
+        } else return null;
         var proto_buffer: [1]Ast.Node.Index = undefined;
         const proto = tree.fullFnProto(&proto_buffer, model.scopes[@backingInt(record.scope)].node) orelse return null;
         if (proto.visib_token != null or proto.extern_export_inline_token != null) return null;
@@ -574,8 +579,19 @@ const Seen = struct {
 };
 
 /// std's declarations that read a value's fields or bytes: a governed value
-/// given to one is a finding.
+/// given to one is a finding. Each function of std's that takes a format and its arguments is a
+/// row, a deprecated one beside the one it forwards to, so Z011's fix of the call leaves the
+/// finding where it was. The tests at the end of this file hold the rows to the std glint is
+/// built with.
 const readers = [_]Named{
+    .{ "mem.print", .print, "formats each argument by its type's fields" },
+    .{ "mem.printSentinel", .print, "formats each argument by its type's fields" },
+    .{ "mem.Allocator.print", .print, "formats each argument by its type's fields" },
+    .{ "mem.Allocator.printSentinel", .print, "formats each argument by its type's fields" },
+    .{ "ArrayList.print", .print, "formats each argument by its type's fields" },
+    .{ "ArrayList.printAssumeCapacity", .print, "formats each argument by its type's fields" },
+    .{ "ArrayList.printBounded", .print, "formats each argument by its type's fields" },
+    .{ "array_list.AlignedManaged.print", .print, "formats each argument by its type's fields" },
     .{ "fmt.allocPrint", .print, "formats each argument by its type's fields" },
     .{ "fmt.allocPrintSentinel", .print, "formats each argument by its type's fields" },
     .{ "fmt.bufPrint", .print, "formats each argument by its type's fields" },
@@ -583,8 +599,15 @@ const readers = [_]Named{
     .{ "fmt.count", .print, "formats each argument by its type's fields" },
     .{ "fmt.comptimePrint", .print, "formats each argument by its type's fields" },
     .{ "debug.print", .print, "formats each argument by its type's fields" },
+    .{ "debug.panic", .print, "formats each argument by its type's fields" },
+    .{ "debug.panicExtra", .print, "formats each argument by its type's fields" },
+    .{ "process.fatal", .print, "formats each argument by its type's fields" },
+    .{ "Progress.Node.startFmt", .print, "formats each argument by its type's fields" },
+    .{ "testing.failPrint", .print, "formats each argument by its type's fields" },
+    .{ "testing.expectFmt", .print, "formats each argument by its type's fields" },
     .{ "Io.Writer.print", .print, "formats each argument by its type's fields" },
     .{ "Io.Writer.printValue", .values, "formats the value by its type's fields" },
+    .{ "Io.Writer.printArray", .values, "formats each element by its type's fields" },
     // std.log's functions are its default scope's: every scope's are one declaration each.
     .{ "log.err", .print, "formats each argument by its type's fields" },
     .{ "log.warn", .print, "formats each argument by its type's fields" },
@@ -594,18 +617,33 @@ const readers = [_]Named{
     .{ "log.scoped.warn", .print, "formats each argument by its type's fields" },
     .{ "log.scoped.info", .print, "formats each argument by its type's fields" },
     .{ "log.scoped.debug", .print, "formats each argument by its type's fields" },
+    .{ "log.defaultLog", .print, "formats each argument by its type's fields" },
+    .{ "log.defaultLogFileTerminal", .print, "formats each argument by its type's fields" },
     .{ "json.fmt", .values, "writes the value field by field" },
     .{ "json.Stringify.value", .values, "writes the value field by field" },
     .{ "json.Stringify.valueAlloc", .values, "writes the value field by field" },
     .{ "json.Stringify.write", .values, "writes the value field by field" },
+    .{ "json.Stringify.print", .print, "formats each argument by its type's fields" },
     .{ "zon.stringify.serialize", .values, "writes the value field by field" },
     .{ "zon.stringify.serializeMaxDepth", .values, "writes the value field by field" },
     .{ "zon.stringify.serializeArbitraryDepth", .values, "writes the value field by field" },
     .{ "zon.Serializer.value", .values, "writes the value field by field" },
+    .{ "zon.Serializer.valueMaxDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.valueArbitraryDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.tuple", .values, "writes the value field by field" },
+    .{ "zon.Serializer.tupleMaxDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.tupleArbitraryDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Struct.field", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Struct.fieldMaxDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Struct.fieldArbitraryDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Tuple.field", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Tuple.fieldMaxDepth", .values, "writes the value field by field" },
+    .{ "zon.Serializer.Tuple.fieldArbitraryDepth", .values, "writes the value field by field" },
     .{ "hash.autoHash", .values, "hashes the value's fields" },
     .{ "hash.autoHashStrat", .values, "hashes the value's fields" },
     .{ "testing.expectEqual", .values, "compares the values field by field" },
     .{ "testing.expectEqualDeep", .values, "compares the values field by field" },
+    .{ "testing.expectEqualSlices", .type, "compares two slices of the type named first, element by element" },
     .{ "mem.eql", .type, "compares two slices of the type named first, element by element" },
     .{ "mem.asBytes", .values, "the value's own bytes" },
     .{ "mem.sliceAsBytes", .values, "the values' own bytes" },
@@ -621,7 +659,7 @@ const makers = [_]Named{
     .{ "mem.bytesToValue", .type, "a value copied out of bytes" },
     .{ "mem.bytesAsValue", .type, "bytes read in place as a value" },
     .{ "mem.bytesAsSlice", .type, "bytes read in place as values" },
-    .{ "meta.fields", .type, "the type's fields by reflection" },
+    .{ "meta.fieldTypes", .type, "the fields' types by reflection" },
     .{ "meta.fieldInfo", .type, "one field's information by reflection" },
     .{ "meta.FieldEnum", .type, "an enum of the field names" },
     .{ "meta.fieldNames", .type, "the field names" },
@@ -1194,4 +1232,60 @@ fn notCalled(c: *Context, call: Typed.calls.Call, decls: []const binding.Decl, p
     try aliasNames(c, .program, decls, null, &names);
     for (names.items) |name| if (std.mem.eql(u8, name, spelled)) return false;
     return true;
+}
+
+/// Whether a table of A001's has a row for std's declaration at `path`.
+fn hasRow(table: []const Named, path: []const u8) bool {
+    for (table) |entry| if (std.mem.eql(u8, entry[0], path)) return true;
+    return false;
+}
+
+test "each row of A001's std tables names a declaration of this compiler's std" {
+    @setEvalBranchQuota(100_000);
+    inline for (readers ++ makers) |entry| {
+        comptime var holder: type = std;
+        comptime var rest: []const u8 = entry[0];
+        const declared = comptime while (std.mem.findScalar(u8, rest, '.')) |dot| {
+            if (!@hasDecl(holder, rest[0..dot])) break false;
+            const next = @field(holder, rest[0..dot]);
+            // A type function's members are those of what a call of it makes.
+            if (@TypeOf(next) != type) break true;
+            holder = next;
+            rest = rest[dot + 1 ..];
+        } else @hasDecl(holder, rest);
+        std.testing.expect(declared) catch |err| {
+            std.debug.print("std declares no {s}\n", .{entry[0]});
+            return err;
+        };
+    }
+}
+
+test "each function of std's that takes a format and its arguments is a row of A001's readers" {
+    @setEvalBranchQuota(1_000_000);
+    const holders = .{
+        .{ "mem", std.mem },             .{ "mem.Allocator", std.mem.Allocator },   .{ "fmt", std.fmt },
+        .{ "debug", std.debug },         .{ "process", std.process },               .{ "testing", std.testing },
+        .{ "Io.Writer", std.Io.Writer }, .{ "json.Stringify", std.json.Stringify }, .{ "Progress.Node", std.Progress.Node },
+        .{ "log", std.log },
+    };
+    var formats: usize = 0;
+    inline for (holders) |holder| inline for (comptime std.meta.declarations(holder[1])) |name| {
+        const path = holder[0] ++ "." ++ name;
+        // It prints nothing: it is the compile error for a format that does not fit its argument.
+        if (comptime std.mem.eql(u8, path, "Io.Writer.invalidFmtError")) continue;
+        const takes_format = comptime switch (@typeInfo(@TypeOf(@field(holder[1], name)))) {
+            .@"fn" => |function| for (function.param_types, 0..) |param, i| {
+                if ((param orelse continue) != []const u8 or i + 1 == function.param_types.len) continue;
+                if (function.param_types[i + 1] == null) break true;
+            } else false,
+            else => false,
+        };
+        if (!takes_format) continue;
+        formats += 1;
+        std.testing.expect(hasRow(&readers, path)) catch |err| {
+            std.debug.print("no row for std.{s}\n", .{path});
+            return err;
+        };
+    };
+    try std.testing.expect(formats > 15);
 }

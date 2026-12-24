@@ -6,7 +6,7 @@
 //! cast that makes the type from another or reinterprets it (`@enumFromInt`, `@intFromEnum`,
 //! `@backingInt`, `@fromBackingInt`, `@bitCast`, `@ptrCast` and the pointer casts), reflection
 //! over it (`@typeInfo`, `@field`, `@hasField`, `@FieldType`, the offsets), and a library's
-//! reflective function given it (`std.mem.zeroes`, `asBytes`, `bytesToValue`, `std.meta.fields`).
+//! reflective function given it (`std.mem.zeroes`, `asBytes`, `bytesToValue`, `std.meta.fieldInfo`).
 //! `@sizeOf` and `@alignOf` read no state. A reference spelling an internal field's name that
 //! does not resolve cannot be shown to be another field: a finding. A cast or reflection whose
 //! operand does not resolve spells no governed name and is silent.
@@ -136,7 +136,6 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     }
     // A governed type or value named to one of std's readers or makers of a value (fmt, json, zon,
     // hash, testing, mem, meta: `Governed.namedStd`, one table each).
-    // of its own `comptime T: type`): fmt, json, hash, mem, testing (`Governed.handedToStd`).
     for (try c.callsIn(c.file)) |made| {
         const node = made.node;
         const token = tree.nodeMainToken(node);

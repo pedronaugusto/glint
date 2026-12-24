@@ -58,6 +58,7 @@ test {
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");
     _ = @import("Replaced.zig");
+    _ = @import("Governed.zig");
     _ = RuleContext;
     _ = Fix;
     _ = Dropped;
