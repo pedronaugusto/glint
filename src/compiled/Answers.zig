@@ -325,7 +325,7 @@ pub fn typeHolds(gpa: std.mem.Allocator, project: *const Project, c: *const Comp
     }
     // A slice holds its elements through a pointer; an optional its payload as the variant
     // `?`, an error union as `value`.
-    if (std.mem.startsWith(u8, name, "[]")) return .no;
+    if (namesSlice(name)) return .no;
     if (std.mem.startsWith(u8, name, "?")) return typeHolds(gpa, project, c, c.member(t, "?") orelse return .unknown, want, stops, depth + 1);
     if (namesErrorUnion(name)) return typeHolds(gpa, project, c, c.member(t, "value") orelse return .unknown, want, stops, depth + 1);
     if (try typeOf(gpa, project, c, t, 0)) |named| {
@@ -719,7 +719,7 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
         },
         .structure, .@"union", .enumeration => {
             if (e.items(.kind)[ty] == .enumeration and (std.mem.eql(u8, name, "anyerror") or std.mem.startsWith(u8, name, "error{"))) return .{ .error_set = name };
-            if (std.mem.startsWith(u8, name, "[]")) {
+            if (namesSlice(name)) {
                 // A slice: a pointer to its elements, as glint holds one.
                 const ptr = c.member(ty, "ptr") orelse return null;
                 const many = c.entry(e.items(.type)[c.strip(ptr, false)]) orelse return null;
@@ -739,6 +739,11 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
         },
         else => return null,
     }
+}
+
+/// Whether `name`, a structure's, is a slice's: `[]T`, or `[:s]T` with its sentinel.
+fn namesSlice(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "[]") or std.mem.startsWith(u8, name, "[:");
 }
 
 /// Whether `name`, a structure's or a union's, is an error union's (`E!T`): its `!` stands outside
@@ -1060,6 +1065,11 @@ test "a container declaration no compiled root emits is not reached; one it emit
         };
     }
     try std.testing.expectEqual(@as(?Reach, null), try declared(&project, &.{}, file, @fromBackingInt(0)));
+}
+
+test "a structure is a slice by its own name, with a sentinel or without" {
+    for ([_][]const u8{ "[]u8", "[]const u8", "[:0]const u8", "[:null]?*u8", "[]align(4) u8" }) |name| try std.testing.expect(namesSlice(name));
+    for ([_][]const u8{ "[*]u8", "[*:0]const u8", "[4]u8", "?[]u8", "root.List([]u8)" }) |name| try std.testing.expect(!namesSlice(name));
 }
 
 test "an instance is an error union by its own name, never by its arguments'" {
