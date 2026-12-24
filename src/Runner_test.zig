@@ -979,6 +979,26 @@ test "a seam holds a rule's sites in its files and counts them per rule; one who
     try std.testing.expect(!report.seams[2].stale);
 }
 
+test "a report holds its own copy of what its configuration says of a seam and a test input" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "src/a.zig", .bytes = "pub const a = 1;" }}, &.{}, .{});
+    defer project.deinit();
+    const said = [_][]u8{ try a.dupe(u8, "src/a.zig"), try a.dupe(u8, "the backend's"), try a.dupe(u8, "P007"), try a.dupe(u8, "src/*_test.zig"), try a.dupe(u8, "src/testing") };
+    var config = glint.Config.none();
+    config.seams = &.{.{ .file = said[0], .rules = &.{said[2]}, .reason = said[1] }};
+    config.test_inputs = &.{ .{ .path = said[3] }, .{ .module = said[4] } };
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    for (said) |text| @memset(text, 'x');
+    try std.testing.expectEqualStrings("src/a.zig", report.seams[0].where);
+    try std.testing.expectEqualStrings("the backend's", report.seams[0].reason);
+    try std.testing.expectEqualStrings("P007", report.seams[0].rules[0].name);
+    try std.testing.expectEqualStrings("src/*_test.zig", report.test_inputs[0].pattern);
+    try std.testing.expectEqualStrings("src/testing", report.test_inputs[1].pattern);
+}
+
 test "a test input entry counts the inputs it holds, the first entry holding one counting it; one holding none is stale" {
     var project = try glint.Project.init(std.testing.allocator, &.{
         .{ .name = "src/a_test.zig", .bytes = "pub const a = 1;" },

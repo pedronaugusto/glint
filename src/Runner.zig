@@ -227,7 +227,8 @@ fn wasRead(source: *const Project.Source) bool {
 }
 
 /// Each seam of `config` with the sites it held per rule; stale where every rule it names ran
-/// over all of its files and it held none.
+/// over all of its files and it held none. The report outlives the configuration, so what it
+/// says of one is its own copy.
 fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places) error{OutOfMemory}![]const Report.SeamCount {
     const counts = try runner.a.alloc(Report.SeamCount, config.seams.len);
     for (config.seams, counts, 0..) |seam, *count, i| {
@@ -237,7 +238,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
         for (seam.rules, per_rule) |name, *sites| {
             const id = rules.parseConfigured(name, runner.definitions);
             const held = if (id) |rule| runner.seam_sites.get(.{ i, rule }) orelse 0 else 0;
-            sites.* = .{ .name = name, .sites = held };
+            sites.* = .{ .name = try runner.a.dupe(u8, name), .sites = held };
             total += held;
             all_ran = all_ran and id != null and config.has(id.?);
             for (runner.project.sources) |*source| {
@@ -245,7 +246,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
                 if (places.seamOf(source.input.name, name) == i) all_ran = false;
             }
         }
-        count.* = .{ .where = seam.file orelse seam.module.?, .reason = seam.reason, .rules = per_rule, .stale = all_ran and total == 0 };
+        count.* = .{ .where = try runner.a.dupe(u8, seam.file orelse seam.module.?), .reason = try runner.a.dupe(u8, seam.reason), .rules = per_rule, .stale = all_ran and total == 0 };
     }
     return counts;
 }
@@ -254,7 +255,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
 /// holds an input counts it).
 fn testInputCounts(a: std.mem.Allocator, project: *const Project, config: rules.Config, places: *const Places) error{OutOfMemory}![]const Report.TestInputCount {
     const counts = try a.alloc(Report.TestInputCount, config.test_inputs.len);
-    for (config.test_inputs, counts) |entry, *count| count.* = .{ .pattern = entry.path orelse entry.module.?, .files = 0 };
+    for (config.test_inputs, counts) |entry, *count| count.* = .{ .pattern = try a.dupe(u8, entry.path orelse entry.module.?), .files = 0 };
     for (project.sources) |*source| if (places.testInput(source.input.name)) |i| {
         counts[i].files += 1;
     };
