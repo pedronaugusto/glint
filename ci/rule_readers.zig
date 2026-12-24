@@ -187,6 +187,8 @@ const tables = [_]Allowed{
     .{ .file = "src/cli.zig", .function = "Loader.manifests", .reason = "directory paths: each package directory's manifest" },
     .{ .file = "src/Runner.zig", .function = "emitted", .reason = "a finding's identity: its rule, span and message text" },
     .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "Z013 counts a private import's spellings by design: any spelling is a use, so a report is never wrong" },
+    .{ .file = "src/Deprecated.zig", .function = "Names.set", .reason = "a filter before the binder: a name no deprecated declaration has is not resolved, and one that is in it is decided by what it resolves to" },
+    .{ .file = "src/Builtins.zig", .function = "GenericNames.set", .reason = "Z006 leaves a name any generic function reads of a type it is given: a query of spellings, whose match only silences" },
     .{ .file = "src/Compiled.zig", .function = "paths", .reason = "file paths: a compiled file's path is its identity" },
     .{ .file = "src/Compiled.zig", .function = "module_roots", .reason = "module names as the compilation names its modules: the compiler's own" },
     .{ .file = "src/Compiled.zig", .function = "Names", .reason = "the compilation's own names of its entries (DWARF's); a declaration the binder resolved is looked up by its place" },

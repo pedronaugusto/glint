@@ -709,28 +709,34 @@ fn namesType(self: *Context, file: Project.FileId, node: Ast.Node.Index) RunErro
 /// Whether a selected file reads `T.name` where `T` is a parameter that takes a type: declared
 /// `type` (comptime by necessity) or `anytype`.
 fn genericReads(self: *Context, name: []const u8) RunError!bool {
+    return (try genericNames(self)).contains(name);
+}
+
+/// Every name so read, found once per run: a file of a thousand C constants asks for each.
+const GenericNames = struct { built: bool = false, set: std.StringHashMapUnmanaged(void) = .empty };
+
+fn genericNames(self: *Context) RunError!*const std.StringHashMapUnmanaged(void) {
+    const found = try self.memo(GenericNames);
+    if (found.built) return &found.set;
     for (self.project.sources) |*each| {
         const file = each.file;
         const model = &each.model;
-        const input = each.input;
-        if (!input.selected or file.status != .parsed) continue;
+        if (!each.input.selected or file.status != .parsed) continue;
         const tree = &file.tree;
         for (tree.nodes.items(.tag), 0..) |tag, i| {
             if (tag != .field_access) continue;
-            const data = tree.nodeData(@fromBackingInt(@intCast(i))).node_and_token;
-            if (!std.mem.eql(u8, tree.tokenSlice(data[1]), name)) continue;
-            const holder = switch (try self.definition(each.id, data[0])) {
-                .decl => |decl| decl,
-                .none, .unknown => continue,
-            };
-            if (holder.file != each.id) continue;
-            const parameter = model.declarations[@backingInt(holder.index)];
+            const holder_node, const token = tree.nodeData(@fromBackingInt(@intCast(i))).node_and_token; // safe: nodes are counted in u32
+            const name = tree.tokenSlice(token);
+            if (found.set.contains(name)) continue;
+            const holder = model.reference(syntax.ungrouped(tree, holder_node)) orelse continue;
+            const parameter = model.declarations[@backingInt(holder.declaration orelse continue)];
             if (parameter.kind != .parameter) continue;
             // `anytype` has no type expression of its own: the parameter's node is the keyword.
-            if (tree.tokenTag(parameter.token + 2) == .keyword_anytype or try namesType(self, each.id, parameter.node) == true) return true;
+            if (tree.tokenTag(parameter.token + 2) == .keyword_anytype or try namesType(self, each.id, parameter.node) == true) try found.set.put(self.runAllocator(), name, {});
         }
     }
-    return false;
+    found.built = true;
+    return &found.set;
 }
 
 /// Z016: each call by meaning (`Typed.calls`) that resolves to std's `debug.assert` and whose
