@@ -77,6 +77,9 @@ test "breadth: same operands: each form reported, a float compared with itself a
     try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x != x; }", 0);
     try breadth.expectFindings(check, "pub fn f(x: f64) f64 { return x - x; }", 0);
     try breadth.expectFindings(check, "fn g() u32 { return 1; } pub fn f() bool { return g() == g(); }", 0);
+    try breadth.expectFindings(check, "pub fn f(g: ?*const fn () bool) bool { return g.?() and g.?(); }", 0);
+    try breadth.expectFindings(check, "pub fn f(a: ?bool) bool { return a.? and a.?; }", 1);
+    try breadth.expectFindings(check, "pub fn f() bool { return asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)) and asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)); }", 0);
     try breadth.expectFindings(check, "pub fn f(p: *u32) bool { return p.* == p.*; }", 0);
     // A comparison whose operand's type is not written is not read.
     try breadth.expectFindings(check, "pub fn f(a: anytype) bool { return a == a; }", 0);

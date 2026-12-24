@@ -87,6 +87,7 @@ test "breadth: self recursion: a call of itself first reported; one after a bran
     try breadth.expectFindings(check, "pub fn f(n: u32) !void { _ = n; try f(1); }", 1);
     try breadth.expectFindings(check, "pub fn f(n: u32) u32 { if (n == 0) return 0; return f(n - 1); }", 0);
     try breadth.expectFindings(check, "fn g() void {} pub fn f(n: u32) void { g(); f(n); }", 0);
+    try breadth.expectFindings(check, "pub fn f(stop: ?*const fn () void) void { stop.?(); f(stop); }", 0);
     try breadth.expectFindings(check, "fn g() !void {} pub fn f(n: u32) !void { try g(); try f(n); }", 0);
     try breadth.expectFindings(check, "fn other(n: u32) u32 { return n; } pub fn f(n: u32) u32 { return other(n); }", 0);
 }

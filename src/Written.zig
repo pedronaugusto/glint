@@ -84,8 +84,8 @@ pub fn sameTokens(tree: *const Ast, a: Ast.Node.Index, b: Ast.Node.Index) bool {
 }
 
 /// Whether an expression may run code when it is evaluated: a parenthesis that opens a call
-/// (after a name, a builtin, a closing parenthesis or bracket, or a keyword such as `fn`), or a
-/// dereference, which may read volatile memory (one a member or an element read makes is
+/// (after a name, a builtin, a closing parenthesis or bracket, `.?`, or a keyword such as `fn`),
+/// assembly (`asm volatile (...)`), or a dereference, which may read volatile memory (one a member or an element read makes is
 /// `steady`'s to tell). A grouping parenthesis after an operator is none.
 /// Two such expressions written alike may still differ, so a rule reads neither.
 pub fn mayRun(tree: *const Ast, node: Ast.Node.Index) bool {
@@ -94,9 +94,9 @@ pub fn mayRun(tree: *const Ast, node: Ast.Node.Index) bool {
     var token = first;
     while (token <= last) : (token += 1) {
         switch (tree.tokenTag(token)) {
-            .period_asterisk => return true,
+            .period_asterisk, .keyword_asm => return true,
             .l_paren => if (token > first) switch (tree.tokenTag(token - 1)) {
-                .identifier, .builtin, .r_paren, .r_bracket, .r_brace, .keyword_fn => return true,
+                .identifier, .builtin, .r_paren, .r_bracket, .r_brace, .keyword_fn, .question_mark => return true,
                 else => {},
             },
             else => {},

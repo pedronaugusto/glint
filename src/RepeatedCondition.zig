@@ -66,6 +66,7 @@ test "breadth: repeated condition: a chain's repeat reported, distinct condition
     try breadth.expectFindings(check, "pub fn f(a: u32) u32 { if (a == 1) return 1 else if (a == 2) return 2 else if (a == 1) return 3; return 0; }", 1);
     try breadth.expectFindings(check, "pub fn f(a: u32) u32 { if (a == 1) return 1 else if (a == 2) return 2; return 0; }", 0);
     try breadth.expectFindings(check, "fn g() bool { return true; } pub fn f() u32 { if (g()) return 1 else if (g()) return 2; return 0; }", 0);
+    try breadth.expectFindings(check, "pub fn f(g: ?*const fn () bool) u32 { if (g.?()) return 1 else if (g.?()) return 2; return 0; }", 0);
     // Two separate ifs are no chain.
     try breadth.expectFindings(check, "pub fn f(a: u32) u32 { if (a == 1) return 1; if (a == 1) return 2; return 0; }", 0);
     // A status register read again may have changed.
