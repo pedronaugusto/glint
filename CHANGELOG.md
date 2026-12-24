@@ -17,6 +17,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - The command line holds each file to what its path says: P007, P008, P009 and the rules packages declare to what the `build.zig.zon` beside the configuration (or in the working directory) ships, P003 to `sources`. With no manifest every file is held to them, and the run says so; a manifest Zig would refuse ends it. A rule `--only`, `--report` or `--gate` names holds in every file given.
 - A `function_exceptions` entry needs `path`, the file its function is in.
 - A configuration glint refuses is `error.InvalidConfiguration` from `cli.execute`, with each reason written, where it was `UnknownProfile`, `UnknownRule` or the JSON parser's error.
+- `cli.ExecuteError` has no `InvalidLiteral`: an `@import` whose string does not decode is its file's own error, in the report with its place, where it ended the run and named no file.
 - `Rule.group` and `Rule.purpose` answer null for an id that is no rule of glint's own, where they answered the Zig style's: a package's or a project's rule has both in its `Definition`.
 
 ### Added
@@ -55,6 +56,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A call through an unwrapped optional (`next.?()`) and assembly run code, as any call does: Z035, Z036 and Z044 reported two such calls as one value, or the call as nothing before a function's own.
 - P007 leaves a conversion in a `comptime var`'s value, which runs only as the program compiles, as it leaves one in a `comptime` block.
 - Z052 leaves the address of a field named `len`, as of any other field: it reads no byte of the constant.
+- A file, a module's root, a directory or a configuration the command line names and glint cannot open is named with the reason, where the run ended with `FileNotFound` alone.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23

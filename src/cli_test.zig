@@ -90,10 +90,39 @@ test "completion missing input and bad arguments never certify clean" {
     defer a.free(result);
     var output: std.Io.Writer.Allocating = .init(a);
     defer output.deinit();
-    try std.testing.expectError(error.FileNotFound, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "missing", missing }, &output.writer, &quiet.writer, .{}));
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    const named = try a.print("glint: {s}: FileNotFound\n", .{missing});
+    defer a.free(named);
+    try std.testing.expectError(error.FileNotFound, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "missing", missing }, &output.writer, &problems.writer, .{}));
     try expectOutcome(&tmp, "input_failure");
+    try std.testing.expectEqualStrings(named, problems.written());
+    // So is a module's root, a list of files and a configuration.
+    const module = try a.print("dep={s}", .{missing});
+    defer a.free(module);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = "pub const x = 1;\n" });
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    for ([_][2][]const u8{ .{ "--module", module }, .{ "--files-from", missing }, .{ "--config", missing } }) |given| {
+        problems.clearRetainingCapacity();
+        try std.testing.expectError(error.FileNotFound, cli.execute(a, std.testing.io, &.{ "glint", given[0], given[1], input }, &output.writer, &problems.writer, .{}));
+        try std.testing.expectEqualStrings(named, problems.written());
+    }
     try std.testing.expectError(error.InvalidArguments, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "bad-args", "--invalid" }, &output.writer, &quiet.writer, .{}));
     try expectOutcome(&tmp, "argument_failure");
+}
+
+test "an import whose string does not decode is its file's error, told with the report" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = "pub const dep = @import(\"a\\qb.zig\");\n" });
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    try std.testing.expectEqual(@as(u8, 2), try cli.execute(a, std.testing.io, &.{ "glint", input }, &output.writer, &quiet.writer, .{}));
+    try std.testing.expect(std.mem.find(u8, output.written(), "input.zig") != null);
 }
 
 test "completion unread required import is a traversal failure" {

@@ -92,13 +92,7 @@ const Loader = struct {
             };
             if (!permitted) return error.ImportOutsideRoots;
         }
-        const read = aegis.own.readFileSentinel(self.io, std.Io.Dir.cwd(), canonical, self.a, .fromRaw(file_bytes), 0) catch |err| {
-            if (err == error.StreamTooLong) {
-                try tooLarge(self.problems, path);
-                try self.problems.flush();
-            }
-            return err;
-        };
+        const read = try aegis.own.readFileSentinel(self.io, std.Io.Dir.cwd(), canonical, self.a, .fromRaw(file_bytes), 0);
         // A file's bytes are input until the project's budget has taken them.
         const source = try aegis.input.Untrusted([:0]const u8).init(read).parse(self, Loader.take);
         const bytes = source.bytes;
@@ -183,7 +177,11 @@ const Loader = struct {
                 if (lexer.next().tag != .l_paren) continue;
                 const literal = lexer.next();
                 if (literal.tag != .string_literal) continue;
-                const spelling = try std.zig.string_literal.parseAlloc(self.a, sentinel[literal.loc.start..literal.loc.end]);
+                const spelling = std.zig.string_literal.parseAlloc(self.a, sentinel[literal.loc.start..literal.loc.end]) catch |err| switch (err) {
+                    // No string: std's lowering of the file refuses it, and says where.
+                    error.InvalidLiteral => continue,
+                    error.OutOfMemory => |e| return e,
+                };
                 if (lexer.next().tag != .r_paren) continue;
                 // The spelling is the source's: a path it names is parsed into one inside the
                 // roots before anything opens it.
@@ -196,7 +194,7 @@ const Loader = struct {
                 }
                 // A dependency's build script, by the name a build script imports it as.
                 for (self.options.build_modules.items) |module| if (std.mem.eql(u8, spelling, module.name)) {
-                    try self.map(from, spelling, try self.load(module.path, false), .build);
+                    try self.map(from, spelling, self.load(module.path, false) catch |err| return unopened(self.problems, module.path, err, file_bytes), .build);
                 };
                 // A program's module, by its name: each root a `--module` of the name gives, as
                 // modules of the program bind the name apart (a benchmark's `relic` is not the
@@ -204,7 +202,7 @@ const Loader = struct {
                 var by_module = false;
                 if (!std.mem.eql(u8, spelling, Project.std_module)) for (self.options.modules.items) |module| if (std.mem.eql(u8, spelling, module.name)) {
                     by_module = true;
-                    try self.map(from, spelling, try self.load(module.path, false), .program);
+                    try self.map(from, spelling, self.load(module.path, false) catch |err| return unopened(self.problems, module.path, err, file_bytes), .program);
                 };
                 if (by_module) continue;
                 const target_path = (aegis.input.Untrusted(Spelling).init(.{ .from = cursor, .text = spelling }).parse(self, Loader.importPath) catch |err| switch (err) {
@@ -213,7 +211,7 @@ const Loader = struct {
                 }) orelse continue;
                 const target = self.load(target_path, false) catch |err| switch (err) {
                     error.FileNotFound, error.NotDir, error.ImportOutsideRoots => return self.unread(from, token.loc.start, spelling, err),
-                    else => return err,
+                    else => return unopened(self.problems, target_path, err, file_bytes),
                 };
                 try self.map(from, spelling, target, .every);
             }
@@ -421,7 +419,7 @@ pub const Arguments = struct {
 /// the code options and the inputs.
 fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *std.Io.Writer) !Parsed {
     const document: ?[]const u8 = if (arguments.config) |path|
-        try aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(4 * 1024 * 1024))
+        aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, path, err, document_bytes)
     else if (arguments.only.len != 0)
         "{\"profile\": \"none\"}"
     else if (arguments.reviewed)
@@ -461,7 +459,7 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
     for (arguments.package) |mapping| try result.packages.append(a, named(mapping) orelse return error.InvalidPackage);
     try result.files.appendSlice(a, arguments.files);
     for (arguments.files_from) |from| {
-        const read = try aegis.own.readFile(io, std.Io.Dir.cwd(), from, a, .fromRaw(4 * 1024 * 1024));
+        const read = aegis.own.readFile(io, std.Io.Dir.cwd(), from, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, from, err, document_bytes);
         // A list is a file, which may be what a repository holds: its paths are parsed into
         // ones under the directory glint runs in before any is opened.
         try result.files.appendSlice(a, try aegis.input.Untrusted([]const u8).init(read).parse(a, fileList));
@@ -672,7 +670,6 @@ pub const ExecuteError = error{
     FileBudgetExceeded,
     ImportOutsideRoots,
     SourceBudgetExceeded,
-    InvalidLiteral,
     SourceTooLarge,
     SourceTooComplex,
     InvalidMapping,
@@ -780,23 +777,23 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     const places = try placesOf(a, configured.config, problems);
     record.outcome = .input_failure;
     var loader: Loader = .{ .a = a, .io = io, .options = &configured, .places = &places, .problems = problems };
-    for (configured.packages.items) |package| try loader.packages.append(a, .{ .name = package.name, .path = try std.Io.Dir.cwd().realPathFileAlloc(io, package.path, a) });
-    for (configured.roots.items) |root| try loader.roots.append(a, try std.Io.Dir.cwd().realPathFileAlloc(io, root, a));
+    for (configured.packages.items) |package| try loader.packages.append(a, .{ .name = package.name, .path = try canonicalOf(a, io, package.path, problems) });
+    for (configured.roots.items) |root| try loader.roots.append(a, try canonicalOf(a, io, root, problems));
     for (configured.files.items) |path| {
-        const position = try loader.load(path, true);
+        const position = loader.load(path, true) catch |err| return unopened(problems, path, err, file_bytes);
         const canonical = loader.canonical_paths.items[position];
         try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
     }
-    if (configured.zig_lib_path) |lib| try loader.roots.append(a, try std.Io.Dir.cwd().realPathFileAlloc(io, lib, a));
+    if (configured.zig_lib_path) |lib| try loader.roots.append(a, try canonicalOf(a, io, lib, problems));
     for ([_][]const Module{ configured.modules.items, configured.build_modules.items }) |modules| for (modules) |module| {
-        const canonical = try std.Io.Dir.cwd().realPathFileAlloc(io, module.path, a);
+        const canonical = try canonicalOf(a, io, module.path, problems);
         try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
     };
     record.outcome = .traversal_failure;
     try loader.imports();
     try loader.compile();
     for (configured.exported.items) |root| {
-        const canonical = try std.Io.Dir.cwd().realPathFileAlloc(io, root, a);
+        const canonical = try canonicalOf(a, io, root, problems);
         if (loader.paths.get(canonical)) |position| loader.inputs.items[position].exported = true;
     }
     record.outcome = .tool_failure;
@@ -808,7 +805,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
             if (err == error.SourceTooComplex)
                 try problems.print("{s}: brackets nested over {d} deep, or a statement of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
             else
-                try tooLarge(problems, name);
+                try tooLarge(problems, name, file_bytes);
             try problems.flush();
         }
         return err;
@@ -931,9 +928,30 @@ fn clashing(problems: *std.Io.Writer, project: *const Project, clash: PackageRul
 /// The most bytes of one file glint reads.
 const file_bytes = 16 * 1024 * 1024;
 
-/// Names a file over `file_bytes`, and what to do.
-fn tooLarge(problems: *std.Io.Writer, name: []const u8) std.Io.Writer.Error!void {
-    try problems.print("{s}: over the {d} bytes glint reads of one file: split it\n", .{ name, file_bytes });
+/// The most bytes of a configuration or a `--files-from` list glint reads.
+const document_bytes = 4 * 1024 * 1024;
+
+/// Names a file over the `limit` it is read to, and what to do.
+fn tooLarge(problems: *std.Io.Writer, name: []const u8, limit: usize) std.Io.Writer.Error!void {
+    try problems.print("{s}: over the {d} bytes glint reads of one file: split it\n", .{ name, limit });
+}
+
+/// The canonical path of one the command line gives; one that is not there is named.
+fn canonicalOf(a: std.mem.Allocator, io: std.Io, path: []const u8, problems: *std.Io.Writer) (std.Io.Dir.RealPathFileAllocError || std.Io.Writer.Error)![:0]const u8 {
+    return std.Io.Dir.cwd().realPathFileAlloc(io, path, a) catch |err| return unopened(problems, path, err, file_bytes);
+}
+
+/// Names the file at `path`, which the run could not read, with why, then fails with `err`. A
+/// cancel and the run's own memory are no file's, and one over the `limit` it is read to is named
+/// with what to do about it (`tooLarge`).
+fn unopened(problems: *std.Io.Writer, path: []const u8, err: anytype, limit: usize) (@TypeOf(err) || std.Io.Writer.Error) {
+    switch (@as(anyerror, err)) {
+        error.Canceled, error.OutOfMemory, error.WriteFailed => {},
+        error.StreamTooLong => try tooLarge(problems, path, limit),
+        else => try problems.print("glint: {s}: {t}\n", .{ path, err }),
+    }
+    try problems.flush();
+    return err;
 }
 
 /// The width help and messages wrap to.
