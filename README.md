@@ -58,13 +58,15 @@ _ = @import("glint").addCompiledRoots(b, &.{.{ .name = "tests", .module = tests.
 
 `zig build compiled-roots -Dtarget=x86_64-linux` then installs `zig-out/compiled-roots/0-tests.o`. preflight's lint
 collects a package's roots by itself: every test, every module the package exports and every artifact it builds for
-x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture, and a generic function nothing instantiates, no root
-compiles: its sites are not reached, as they are for the compiler.
+x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture,
+and a generic function nothing instantiates, no root compiles: its sites are not reached, as they are for the
+compiler.
 
 A package's `glint.json` names a profile (`standard` where it names none), sets single rules over it, and
 holds the seams, limits, vendored files and test paths; [docs/design.md](docs/design.md) lists its keys. The
-`build.zig.zon` beside it says what the package ships, which the bans hold; with none, every file given is held
-to them, and the run says so. `glint.Policy` reads both for a program that runs glint itself.
+`build.zig.zon` beside it says what the package ships, which P007, P008, P009 and the rules packages declare
+hold; with none, every file given is held to them, and the run says so. `glint.Policy` reads both for a program
+that runs glint itself.
 
 Exit 0 means a completed run with no finding at gate, 1 a finding at gate, and 2 a run error or a failure
 (arguments, configuration, input, output, tool or cancellation). A finding that only reports is printed with
