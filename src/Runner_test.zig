@@ -1078,6 +1078,32 @@ test "an import no mapping names stops the run, named at its file; Zig's own bui
     try std.testing.expect(!report.complete);
 }
 
+test "an import no mapping names is nothing where it is written under a branch, bound to a name there or in a container the branch gives" {
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "one.zig", .bytes =
+        \\const builtin = @import("builtin");
+        \\const console = if (builtin.os.tag == .windows) struct {
+        \\    const w = @import("winmod");
+        \\    fn open() void { w.open(); }
+        \\} else struct {
+        \\    fn open() void {}
+        \\};
+        \\pub fn f() void {
+        \\    if (builtin.os.tag == .windows) {
+        \\        const w = @import("winmod");
+        \\        w.go();
+        \\    }
+        \\    console.open();
+        \\}
+    }}, &.{}, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.set(.Z012, true);
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expectEqual(@as(usize, 0), report.errors.len);
+    try std.testing.expect(report.complete);
+}
+
 /// A run of aegis's A013, its drop-in `assert.invariant`, on `program`, beside `other.zig`, a
 /// file of the same package that imports aegis: the program's bytes after the run's fixes.
 fn dropInFixed(a: std.mem.Allocator, program: []const u8, findings: usize) ![]const u8 {

@@ -774,12 +774,12 @@ fn unmappedImports(self: *Context) RunError!void {
     }
 }
 
-/// Whether `node` is written under a branch of its declaration: an `if`, a `switch` or an `orelse`.
+/// Whether `node` is written under a branch, however deep: in an `if`, a `switch` or an `orelse`,
+/// bound to a name there or in a container or a function written there.
 fn underBranch(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
     var at = model.parentOf(node);
     while (at) |parent| : (at = model.parentOf(parent)) switch (tree.nodeTag(parent)) {
         .@"if", .if_simple, .@"switch", .switch_comma, .switch_case, .switch_case_one, .switch_case_inline, .switch_case_inline_one, .@"orelse" => return true,
-        .fn_decl, .simple_var_decl, .global_var_decl, .local_var_decl, .aligned_var_decl, .container_field, .container_field_init, .container_field_align => return false,
         else => {},
     };
     return false;
