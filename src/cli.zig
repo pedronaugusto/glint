@@ -398,7 +398,7 @@ pub const Arguments = struct {
             .max_function_lines = .{ .value_name = "N", .help = "The lines P003 allows a function; 120 by default" },
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
             .metrics = .{ .negatable = false, .help = "Count each file's functions and assertion calls into the report" },
-            .fix = .{ .negatable = false, .help = "Apply each finding's deterministic fix to its file (the aegis pack's), and remove escapes that cover nothing; the report is the run before them" },
+            .fix = .{ .negatable = false, .help = "Write each finding's fix to its file, and drop from each suppression the rules that met no site under it; the report is the run before them" },
             .zig_lib_path = .{ .value_name = "DIR", .hint = .directory, .section = "Inputs", .help = "Zig's library, for std's imports" },
             .module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A module the files import by name, and its root file, repeated; a name given several roots (modules that bind it apart) reaches each" },
             .build_module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A dependency's build script a build script imports by name (`@import(\"aegis\")` in build.zig), repeated: without one, a build script's import of a name only --module gives reaches nothing" },

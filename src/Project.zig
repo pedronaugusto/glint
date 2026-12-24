@@ -16,8 +16,8 @@ imports: []const Edge,
 identity: u64,
 /// Private: the store this project made for itself when its caller gave none.
 own: ?*Store,
-/// The store its files were read through: a project made of some of them (a unit's,
-/// `Taint`'s open world) reads them from it again, parsed once.
+/// The store its files were read through: a project made of some of them reads them from it
+/// again, parsed once.
 store: *Store,
 
 /// One source: its front end, its model (which refers only to this immutable file), and the
@@ -44,11 +44,11 @@ pub const NodeId = aegis.id.Id(struct {}, u32);
 pub const TokenId = aegis.id.Id(struct {}, u32);
 /// A source handle that cannot silently identify a replacement snapshot.
 pub const Handle = struct { file: FileId, snapshot: u64 };
-/// Explicit source data. `name` is a diagnostic label; `stem` is Zig file-struct naming input.
 /// The name Zig binds to its standard library in every module, which no build module can take:
 /// the one spelling std's files are known by (`binding.stdFiles`).
 pub const std_module = "std";
 
+/// Explicit source data. `name` is a diagnostic label; `stem` is Zig file-struct naming input.
 pub const Input = struct {
     name: []const u8,
     /// Where the file is, with no link or `..` on the way, for a caller whose names may hold
@@ -72,8 +72,8 @@ pub const Input = struct {
     /// disallowed declaration).
     package: []const u8 = "",
     /// That package's identity: the fingerprint its `build.zig.zon` gives, as the caller states
-    /// it. Null when unknown. A library the analyses know (aegis) is known by its name and
-    /// this, under whatever name a program imports it.
+    /// it. Null when unknown. Two revisions of a package that declares rules are one package by its
+    /// name and this, under whatever name a program imports it.
     fingerprint: ?u64 = null,
     /// The compilations that compile this file, as the caller's build has them. Each names its
     /// modules apart: a build script's `@import("aegis")` is the aegis dependency's build
@@ -82,8 +82,7 @@ pub const Input = struct {
     compilations: Compilations = .program,
     /// The root of a module the package exports (`b.addModule`'s root, as the caller's build has
     /// it): the public surface is what these roots reach through `pub` declarations. With none
-    /// stated, a hygiene rule that reads the surface (Z012) says nothing of file-level public
-    /// declarations.
+    /// stated, Z012 says nothing of file-level public declarations.
     exported: bool = false,
     /// A module whose bytes exist only after a build step runs (translate-c's output, a Run
     /// step's output file): bodiless, never linted. An import of it resolves to it and every

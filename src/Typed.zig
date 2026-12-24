@@ -1467,8 +1467,6 @@ pub fn isValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!b
             switch (record.kind) {
                 .parameter => {
                     if (record.token > 0 and tree.tokenTag(record.token - 1) == .keyword_comptime) return false;
-                    var buffer: [1]Ast.Node.Index = undefined;
-                    _ = &buffer;
                     const value = try self.declaration(.{ .file = file, .index = index });
                     return value == .instance or value == .pointer or (value == .primitive and !std.mem.eql(u8, value.primitive, "type"));
                 },

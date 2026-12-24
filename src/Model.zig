@@ -222,12 +222,12 @@ fn testCondition(a: std.mem.Allocator, tree: *const Ast, model: *const Model, no
     }
 }
 
-/// A condition's form, the one reading of a condition's structure every rule and solver folds
-/// its own meaning over: read through parentheses and `comptime`. `both` is `a and b`, whose
+/// A condition's form, the one reading of a condition's structure every rule folds its own
+/// meaning over: read through parentheses and `comptime`. `both` is `a and b`, whose
 /// right side is read only where its left is true; `either` is `a or b`, whose right side is
 /// read only where its left is false; `compare` is a comparison by its order; `other` is any
 /// other bool value (a name, a call, a member, `@hasDecl`), read by what it is. Whether a
-/// condition is known as the program compiles is `knownBool`'s.
+/// condition is known as the program compiles is `Written.comptimeKnown`'s.
 pub const Condition = union(enum) {
     not: Ast.Node.Index,
     both: [2]Ast.Node.Index,

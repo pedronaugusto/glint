@@ -14,8 +14,8 @@ const RuleContext = @This();
 
 allocator: std.mem.Allocator,
 /// An allocator that frees, under `allocator` (the run's arena, which keeps all it gives until the
-/// run ends): what a rule makes and drops within its own work, a scratch arena among them
-/// (`Bounds`' reading of one function), is made on it, so dropping it gives the memory back.
+/// run ends): what a rule makes and drops within its own work, a scratch arena among them, is
+/// made on it, so dropping it gives the memory back.
 backing: std.mem.Allocator = std.heap.page_allocator,
 project: *const Project,
 file: Project.FileId,

@@ -103,7 +103,6 @@ pub const parseRule = @import("Rule.zig").parseConfigured;
 /// how glint compares a file's name against what names it.
 pub const samePath = @import("Rule.zig").samePath;
 
-/// Conservative value shape exposed to project rules.
 /// What the source binds by its spelling alone, with no types, no compile and no rule run: the
 /// declaration an identifier or a member access names (`definition`), the one an alias leads to
 /// (`origin`), and a namespace's members. A language server's definition and references read it.
@@ -125,12 +124,11 @@ pub const binding = struct {
 /// source writes where none is compiled yet (`definitionSourced` says which). A language
 /// server's reader; no rule reads written types (`RuleContext.hold` refuses them).
 pub const Typed = @import("Typed.zig");
+/// What an expression or a type is, as far as glint can say: `Typed`'s answer to a project rule.
 pub const Value = @import("Typed.zig").Value;
 pub const Declaration = @import("Model.zig").Declaration;
 pub const Scope = @import("Model.zig").Scope;
 pub const Reference = @import("Model.zig").Reference;
 
-/// A library's published roles, found through the module a program imports it by.
-/// Optional configurable obligations for the published aegis contract.
 /// The filesystem command-line driver a project's own linter calls with its compiled rules.
 pub const cli = @import("cli.zig");

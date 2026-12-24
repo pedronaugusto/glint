@@ -28,7 +28,7 @@ fn ruled(comptime list: []const Allowed) [1]glint.ProjectRule {
 /// A function whose reads are syntactic by nature: its rule judges how code is written (a
 /// style rule), not what it does, so it reads spelling or shape on purpose. `file` is the rule
 /// file's path from glint's root, `function` the function by its name, inside the containers
-/// that hold it (`Walk.escaping`). The guard reports none of its reads; an entry no read of its
+/// that hold it (`Walk.frameAddress`). The guard reports none of its reads; an entry no read of its
 /// file's is in is a finding itself, so the list holds only what is still read.
 const Allowed = struct { file: []const u8, function: []const u8, reason: []const u8 };
 /// The reads that stay syntactic, each with its reason. A session adds an entry for its rule
@@ -163,8 +163,8 @@ fn namesAlternatives(tree: *const std.zig.Ast, full: std.zig.Ast.full.Switch) bo
 
 /// NAME_TABLES: a table keyed by text, anywhere in glint (the shared queries' files included). A
 /// declaration found by its spelling in one misses what resolution sees, as a rule's comparison
-/// does (`copiesBy`, a table of generics by name, answered a call through a parameter by any
-/// function so spelled). A table of text that names no declaration (a path, a rule's id) is
+/// does (a table of generics by name answers a call through a parameter by any function so
+/// spelled). A table of text that names no declaration (a path, a rule's id) is
 /// allowed with its reason; one of declarations is keyed by the declaration (`binding.Decl`).
 const name_tables: glint.Rule = @fromBackingInt(1001); // safe: this linter owns extension ID 1001, validated by glint.
 fn tabled(comptime list: []const Allowed) [1]glint.ProjectRule {
@@ -231,7 +231,7 @@ fn checkTables(context: *glint.RuleContext, list: []const Allowed) glint.RuleCon
 }
 
 /// Where `node` is made: its function (`enclosing`), or else the containers and the field or
-/// constant that hold it (`Scope.names`, `copier_names`).
+/// constant that hold it (`Scope.names`, `module_roots`).
 fn place(context: *glint.RuleContext, tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) glint.RuleContext.Error![]const u8 {
     const function = try enclosing(context, tree, node);
     if (function.len != 0) return function;
@@ -340,7 +340,7 @@ test "a rule file is found by its path's last parts, / or \\ between them, on ev
     try std.testing.expect(!inFile("Typed.zig", "src/Typed.zig"));
 }
 
-/// The function `node` is in, by its name inside the containers that hold it (`Walk.escaping`);
+/// The function `node` is in, by its name inside the containers that hold it (`Walk.frameAddress`);
 /// empty outside any function.
 fn enclosing(context: *glint.RuleContext, tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) glint.RuleContext.Error![]const u8 {
     const model = &context.project.at(context.file).model;
