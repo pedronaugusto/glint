@@ -11,8 +11,9 @@ A rule is one of two kinds, and says which:
 - **Ban.** A construct is not used outside a declared seam. The construct is named by its syntax, or by the
   declaration a reference resolves to. Every site is a finding: there is no excuse, no proof that a site is
   harmless, and no analysis to fool. A ban must never miss, and it reads nothing but its construct, so it
-  cannot. A reference that does not resolve, in a file the ban applies to, is a finding ("cannot show this is
-  not X") where its name belongs to no other declaration the program reaches, std's included. An enum literal
+  cannot. A reference spelling a banned name that glint does not resolve is never a pass: it is a run error where
+  the reason is glint's own, and counted where what it names is outside every ban's language (Unknowns, below),
+  unless nothing by that name could stand there (a call no such function takes). An enum literal
   or a struct-init label never spells a declaration, and a computed `@field` spells nothing: over a governed
   holder it is the reflection finding, once; over a holder that declares a `.replaces` target (or an alias of
   one) that is no field, it is counted, as only compile-time evaluation names the member.
@@ -38,9 +39,9 @@ Soundness is relative to the claim: every claim glint makes is one it can decide
 ## Rules
 
 Each construct list is closed: it is the whole set of forms the rule reads. Builtins are checked against the
-Zig 0.17 langref's list, and syntax against its grammar. "Test code" means lexically inside a `test` block, or
-an input classified as a test (by its name, or by the configuration's `test_support` and `test_inputs`). Nothing
-else counts: a file or a helper reached only from tests is production code.
+Zig 0.17 langref's list, and syntax against its grammar. "Test code" means lexically inside a `test` block or
+the branch of an `if` that only a test build takes (`builtin.is_test` of `@import("builtin")`, `!` read too), or an input classified as a test (by its name, or by the configuration's `test_support` and `test_inputs`).
+Nothing else counts: a file or a helper reached only from tests is production code.
 
 A rule marked "off by default" runs only where a setting or the command line names it, under every profile. Every
 other rule below runs under the `reviewed` profile; which of them `standard`, `strict` and `core` run, and at which
@@ -56,18 +57,18 @@ in its row with their defaults: `max_line_length` (Z024), `max_function_lines` (
 | Z003 | hygiene | Input that std's parser or lowering rejects. A form the release dropped (`a ** n`) is fixed where the rewrite keeps its meaning (`[_]T{e} ** n` -> `@as([n]T, @splat(e))`); any other site is reported with what to write by hand. |
 | Z024 | hygiene | A line longer than the configured byte length (`max_line_length`, default 100). |
 | Z034 | hygiene | Two binary operators the next Zig refuses to order without parentheses (a product and a remainder, two bitwise operators, arithmetic and bitwise, `and` and `or`, `orelse` or `catch` with any other), or a chained shift or remainder. The fix parenthesizes as 0.17 groups. |
-| P003 | hygiene | A function longer than the configured line count (`max_function_lines`, default 120). An exception (`function_exceptions`) names a function, the file it is in and its reason; one naming no function of that file, or a file that is not there, is a run error. |
+| P003 | hygiene | A function longer than the configured line count (`max_function_lines`, default 120); of a function that returns a type, the lines of the longest container it writes are not counted. An exception (`function_exceptions`) names a function, the file it is in and its reason; one naming no function of that file, or a file that is not there, is a run error. |
 | Z011 | hygiene | A reference to a declaration whose doc comment, or a paragraph of it, begins "deprecated" or "this function is deprecated", or has a line that begins so with a capital: a name that resolves to one, through the file's aliases and the holder's type (`list.getLastOrNull()`, `std.fs.path.join`), the function a value holds where its name is written (`&old`, `const f = old;`), or a call whose callee does where no name shows it (a choice of callees counts only when every alternative is deprecated). A reference by a deprecated name that does not resolve is no finding, and is counted not reached where no compiled root holds it. Fix: a member read of a deprecated alias reads the current declaration it stands for (its value's, through every deprecated alias on the way, where the file may name it; else the one its doc comment names in backticks, where that is the same container or function; none for an alias that writes a type of its own), by its name where it is the alias's container's, else spelled through the import the file makes of its package. An alias whose value is an enum literal stands for that field of the type it is written with, and an enum literal naming an alias takes the current name in the same type (`.ReleaseSafe` -> `.safe`). A call of a deprecated function whose one statement, `return f(...)` or `f(...);`, calls the declaration its doc comment names becomes that call with the call's arguments in place of the parameters (`std.fmt.allocPrint(a, f, x)` -> `a.print(f, x)`), as Go's `//go:fix inline` inlines a forward: where the body holds no capture, jump, `@This`, `@src`, `@returnAddress` or `@frameAddress`, a receiver the call binds is only read through, an argument with effects is evaluated once, on every way through the body, and in its order (the body then making no call of its own between them), an argument stands as written only where the body gives its parameter to a place of the parameter's own type as the two signatures write it or reads through a value that has one, and is converted to it anywhere else (`@as(u8, @truncate(v))`; no fix where the type is more than the language's names, pointers and optionals), the two results are of one type, what those effects or a call of the body's own may change (a `var`, a member, what the body reads through a parameter) is read on the side of them it was read on, and each other name is spelled through an import the file makes. A forward whose statement catches every error its replacement returns as null (`return f(x) catch null`, or a switch each of whose prongs is `null`) makes `old(x) orelse y` into `f(x) catch y`, and any other read, or any read where `f`'s payload is itself optional, into `f(x) catch null`. What Zig 0.17 deprecates that no source says how to follow is the release's set (src/Migrations.zig): a literal of `Build.LazyPath.cwd_relative` becomes the graph's `cwdRelativePath`, through the `*std.Build` its function takes and where no address is taken around it; std's `mem.copyForwards` and `mem.copyBackwards`, where the std read declares them `(comptime T: type, dest: []T, source: []const T)`, become `@memmove(dest[0..source.len], source)` where the type and the source have no effects; a member of the compiler's `@import("builtin")`, which no run reads, through the import and lexical aliases, is renamed (`os`, `cpu`, `abi` -> `target.os`, `target.cpu`, `target.abi`; `object_format` -> `target.ofmt`; `mode` -> `optimize`), each rename checked against the compiler glint is built with. std's `debug.runtime_safety` is the root module's mode, and becomes the module's own, `@import("builtin").optimize.runtimeSafety()`, in a test, which runs in the root module, or where the file's reads outside its tests all gate the module's own checks: each an `if`'s condition or a part of one `and` joins, there or through a private constant, whose branch leaves by no jump and whose `else` is none, `void` or `{}`, an assertion among what they gate (src/SafetyRead.zig). Any other read is reported with no fix. |
 | Z012 | hygiene | A type written by name in a public surface signature (parameter, return, a `pub const` annotation, a surface field) that resolves to a private container written in place with no public alias. The walk goes through parentheses, `?`, `E!`, pointers, slices, arrays, and a function prototype or container written in place. Calls, made types, comptime choices, builtins and inferred types are not read. The public surface is what the roots of the modules the package exports reach through `pub` declarations (a public alias's target included, a private alias exporting nothing; preflight states the roots, the command line `--exported FILE`): a container a private function makes, a file reached only through a private alias or a test block, and every file-level declaration when no root is stated, say nothing. |
 | Z013 | hygiene | A private `const X = @import("...")` whose name the file spells nowhere else: no identifier, member token, `.X` literal, or `@field` string. A file holding a computed `@field` name reports none. |
 | Z016 | hygiene | A call resolving to std's `debug.assert` whose argument, as written (parentheses and `comptime` stripped), is `a and b`. Nothing is followed. |
-| D001 | hygiene | A private function or variable at file or container level whose name its file spells nowhere outside its own declaration. Any spelling is a use. A file holding a computed `@field` name reports none. A declaration that only dead code names is used. |
+| D001 | hygiene | A private function or variable at file or container level whose name its file spells nowhere outside its own declaration. Any spelling is a use, but an identifier that resolves to another declaration. A file holding a computed `@field` name reports none. A declaration that only dead code names is used. |
 | Z026 | ban | A discarded error needs a written reason. An error handler (`catch`, an `if`'s or a `while`'s `else \|e\|`) whose body is empty: a block of empty statements (`{}`, a bare `break` to its own label, `_ = X` with no call), `void{}`, `@as(void, …)` of an empty one, an `if` or `switch` whose every branch is empty, `return`/`continue`/`break` with no operand. Also `catch unreachable`, and a handler that only traps: a block whose one statement is `unreachable`, a `switch` whose every prong is. A handler that returns a value, or calls anything, is not empty; this rule does not judge what it does with the error. `orelse unreachable` is not Z026's: a null is no error, and the safe build traps it. Test code is exempt. |
 | P005 | hygiene | A reference that resolves to std's `debug.print`, outside test code, on the `replaces` engine. A reference that does not resolve is silent. |
-| P006 | ban | A reference that resolves to a declaration (or an extern symbol) the project's `disallowed` list names, outside the packages the entry names as owners, on the `replaces` engine. An entry that resolves to nothing is a run error. |
-| P007 | ban | An operation Zig leaves unchecked, outside a seam, in production code: inline `asm`; `@setRuntimeSafety` off in a build that keeps the checks, or on a value the build mode does not decide; the pointer conversions no build checks (`@ptrCast`, `@alignCast`, `@constCast`, `@volatileCast`, `@ptrFromInt`); an `extern` declaration and `@extern`; `noalias`; `@setFloatMode(.optimized)`; arithmetic on, indexing or slicing of a many-item or C pointer (a slice's `.ptr` is one); std's `mem.bytesAsValue` and `mem.bytesAsSlice`; any member of `std.c`, `std.os.linux` or `std.os.windows`; and an `@import` of an external module (`--external NAME`: translate-c's C bindings, a Run step's output), which glint reads none of, so a C function reached through it would be no site: the import is the one site, and a seam answers it. A chain of casts written one inside another is one site, the outermost. Not read: the interface idiom, `@fieldParentPtr` bare or with the `@alignCast` around it, one claim in either spelling: neither proves the field pointer was taken from that parent, the `@alignCast` only adds a runtime check where Zig already proved the alignment, and it is std's own interface idiom, which glint cannot tell from a misuse; and `@ptrCast`/`@alignCast` from `*anyopaque` to a single-item pointer, either one optional or not; a cast to a slice or a many-item pointer stays a site. What the program runs only as it compiles is not read. (Was A019.) |
-| P008 | hygiene | Two or more identifying integers of one type meeting in one public signature or one public struct, where nothing keeps one from standing for the other, read from the shape alone. Two names are one integer when their types resolve to it, are spelled alike and are an integer whatever the build chooses, or one is an integer in every build that the other's per-build choice includes (both are it in the build that picks it). Not caught: ids whose type a caller binds (a `comptime T: type` parameter's, an `anytype` one's: `generic`), a type that does not resolve, and two per-build choices whose parts meet (each build chooses on its own). (Was A016.) |
-| P009 | hygiene | A pointer into a function's own frame carried out of the call in one statement: `return &local`, `return &local.f` or `&local[i]` of a part the local holds by value (a path through a pointer or a slice it holds, `&cursor.node.v`, reaches memory that is not the frame's), or a slice of a local array; and such an address assigned straight to a container's variable or a field of a pointer parameter, or given to `@atomicStore`, unless a defer of the function assigns that place again or names the local after, or a later statement of the store's block, or one around it, assigns it again with no `return`, `try` or jump out between; a store in the program's `main` is none, whose locals live as long as it does. A local is a runtime `var` the function declares, or a `const` whose value is known only at run time. The address of a literal of run-time values is one too (`&.{ term(a, n) }`, `&[_]T{n}`, `&S{ .v = n }`), and the statement carries each part of its value an aggregate literal holds or a choice gives: an `if`'s or a `switch`'s results, the `break`s out of a labeled block or loop, both sides of `orelse` and `catch` (`return .{ .@"or" = &.{ ... } }`, `return switch (n) { ..., else => &.{n} }`); a part under `comptime` is a constant. Test code is read too. A run-time value names a parameter not `comptime`, a `var` or such a `const` of the body, or calls a function of the file that is not `inline` and returns no type; a name read for its type, size or an array's `len` is not one. Nothing is followed: an alias, a pointer local, a callee, a constant, a literal of compile-time values, an `inline fn`'s literal or a comptime frame is silent, never a report; the frame of a function the run reads only compile-time calls of (`pub const squares = table(16);`) is one. (Was A014.) |
+| P006 | ban | A reference that resolves to a declaration (or an extern symbol) the project's `disallowed` list names, outside the packages the entry names as owners, on the `replaces` engine. An entry whose declaration is not in its source, or whose source is a `.zig` file the run was not given, is a run error; one naming a module no file of the run imports holds nothing, as nothing there can reach it, so that one configuration serves every run over a package's files. |
+| P007 | ban | An operation Zig leaves unchecked, outside a seam, in production code: inline `asm`; `@setRuntimeSafety` off in a build that keeps the checks, or on a value the build mode does not decide; the pointer conversions no build checks (`@ptrCast`, `@alignCast`, `@constCast`, `@volatileCast`, `@addrSpaceCast`, `@ptrFromInt`); an `extern` declaration and `@extern`; `noalias`; `@setFloatMode(.optimized)`; C variadic arguments (`@cVaStart`, `@cVaArg`, `@cVaCopy`, `@cVaEnd`); arithmetic on, indexing or slicing of a many-item or C pointer (the `.ptr` of a slice or of a pointer to an array is one); std's `mem.bytesAsValue` and `mem.bytesAsSlice`; any member of `std.c`, `std.os.linux`, `std.os.windows` or `std.posix.system`, one of them by target; and an `@import` of an external module (`--external NAME`: translate-c's C bindings, a Run step's output), which glint reads none of, so a C function reached through it would be no site: the import is the one site, and a seam answers it. A chain of casts written one inside another is one site, the outermost. Not read: the interface idiom, `@fieldParentPtr` bare or with the `@alignCast` around it, one claim in either spelling: neither proves the field pointer was taken from that parent, the `@alignCast` only adds a runtime check where Zig already proved the alignment, and it is std's own interface idiom, which glint cannot tell from a misuse; and `@ptrCast`/`@alignCast` from `*anyopaque` to a single-item pointer, either one optional or not; a cast to a slice or a many-item pointer stays a site. What the program runs only as it compiles is not read, but for assembly, `@extern` and `@ptrFromInt`, whose symbol or address the program uses as it runs. |
+| P008 | hygiene | Two or more identifying integers of one type meeting in one public signature or one public struct, where nothing keeps one from standing for the other, read from the shape alone. Two names are one integer when their types resolve to it, are spelled alike and are an integer whatever the build chooses, or one is an integer in every build that the other's per-build choice includes (both are it in the build that picks it). Not caught: ids whose type a caller binds (a `comptime T: type` parameter's, an `anytype` one's: `generic`), a type that does not resolve, and two per-build choices whose parts meet (each build chooses on its own). A union's fields are not read: one of them is active. |
+| P009 | hygiene | A pointer into a function's own frame carried out of the call in one statement: `return &local`, `return &local.f` or `&local[i]` of a part the local holds by value (a path through a pointer or a slice it holds, `&cursor.node.v`, reaches memory that is not the frame's), or a slice of a local array; and such an address assigned straight to a container's variable or a field of a pointer parameter, or given to `@atomicStore`, unless a defer of the function assigns that place again or names the local after, or a later statement of the store's block, or one around it, assigns it again with no `return`, `try` or jump out between; a store in the program's `main` is none, whose locals live as long as it does. A local is a runtime `var` the function declares, or a `const` whose value is known only at run time. The address of a literal of run-time values is one too (`&.{ term(a, n) }`, `&[_]T{n}`, `&S{ .v = n }`), and the statement carries each part of its value an aggregate literal holds or a choice gives: an `if`'s or a `switch`'s results, the `break`s out of a labeled block or loop, both sides of `orelse` and `catch` (`return .{ .@"or" = &.{ ... } }`, `return switch (n) { ..., else => &.{n} }`); a part under `comptime` is a constant. Test code is read too. A run-time value names a parameter not `comptime`, a `var` or such a `const` of the body, or calls a function of the file that is not `inline` and returns no type; a name read for its type, size or an array's `len` is not one. Nothing is followed: an alias, a pointer local, a callee, a constant, a literal of compile-time values, an `inline fn`'s literal or a comptime frame is silent, never a report; the frame of a function the run reads only compile-time calls of (`pub const squares = table(16);`) is one. |
 | Z035 | hygiene | Two operands written alike: `a OP a` for `and`, `or`, `-`, `^`, `|`, `&`; for a comparison only where `a`'s declaration writes an integer or `bool` type (a float's `x != x` is its NaN test). An operand that reads a member or an element through a pointer to volatile memory (`regs.status = regs.status`), by the type its declaration writes, is not read; one whose type is not known is undecided. |
 | Z036 | hygiene | An `if` / `else if` chain repeating an earlier condition token for token, or an `if` whose `else` body is written as its `then` body. A condition read through a pointer to volatile memory is not read, as Z035's operands. |
 | Z037 | hygiene | Arithmetic done narrow and then widened: `@as(u64, a * b)`, `@as(u64, a << n)`, `const x: u64 = a * b`, where the operands' declarations write narrower integer types. A product the compiler computes is not read: it refuses the overflow. |
@@ -176,7 +177,7 @@ declaration.
 Versions 2 and 3 are both read: 3 adds `.layouts` and nothing else, and a root and what it includes are of one
 version. A `lint_rules` of any other is read as no rules, its version a finding in the declarer. A part of
 `lint_rules` glint cannot read is a malformed entry where it is written, and the declaring package's run is a
-run error. In a consumer, an unresolved reference inside a banned file is a finding.
+run error.
 
 ## Configuration, seams and suppression
 
@@ -210,15 +211,16 @@ and a manifest Zig would refuse each end the run, named.
 | `function_exceptions` | `[]` | `{path, function, lines, reason}`: one function's own limit |
 | `vendored` | `[]` | `{path, upstream, verification, sha256}`: a file kept as its upstream wrote it |
 | `strict_suppressions`, `metrics` | true in `standard` and `strict` | whether a suppression that suppresses nothing makes a run incomplete; whether each file's functions and assertions are counted |
-| `seams`, `test_inputs`, `disallowed` | `[]` | below, and P006's declarations |
+| `seams`, `test_inputs` | `[]` | below |
+| `disallowed` | `[]` | `{source, declaration, reason, replacement, scope, owners}`: a declaration P006 keeps out. `source` is a module as programs import it, or a file; with none, `declaration` is an extern's symbol. `scope` `production` leaves out test code (`all` by default); `owners` are the packages that may use it |
 
 **Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006, and reports P003, P007, P008, P009,
 D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at
 gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
 In each but `none`, a rule a package declares on runs too: a ban at gate (`reviewed`: reported), hygiene reported.
 
-**What ships.** The bans P007, P008 and P009 and every rule a package declares hold what `.paths` ships, not the
-tools and benchmarks beside it. A rule named on the command line holds in every file given.
+**What ships.** P007, P008, P009 and every rule a package declares hold what `.paths` ships, not the tools and
+benchmarks beside it. A rule named on the command line holds in every file given.
 
 **A vendored file** is left out of the style and dead code rules, whose text is its upstream's. While its bytes have
 the digest, whatever is found in it is reported and fails nothing, its verification answering for it, and no fix
@@ -232,7 +234,9 @@ pattern or directory, for every caller: the command line and preflight alike.
 A pattern (`file` of a seam, `path` of a test input) is one of sweep's, in git's syntax, matched against the whole
 path from the configuration's directory: `*` and `?` stay within a part, `**/` stands for whole parts, `[` opens a
 class and `\` escapes. A name alone is the file at the root: `build.zig` is the package's own, `**/build.zig` one at
-any depth. A pattern sweep refuses ends the run, which names it and what is wrong with it.
+any depth. A leading `./` says nothing more, and a directory `.` is the whole package. A file is matched by where it
+is, with no link or `..` on the way (`Project.Input.path`), however the command line names it. A pattern sweep
+refuses ends the run, which names it and what is wrong with it.
 
 A single site is answered by one comment, inline or on the line before:
 
@@ -271,7 +275,8 @@ a failure is reported by name.
 | `computed_import` | outside | An `@import` whose name is computed as it compiles. |
 | `absent` | outside | Code this build does not compile: an import of a module the build does not have; a parameter no function of a reflected choice has; an element past the end of a tuple literal; a switch prong's capture naming no kind the subject may be; `field_types` of a type with no field; a part of a choice Zig refuses the access on. |
 | `external` | outside | Bytes a build step makes (translate-c's output, a Run step's file), and a call through a pointer `@extern` gives: foreign code glint never holds. The `extern` declaration itself is P007's, governed by its seams. |
-| `not_reached` | outside | Where compiled roots are given (`--compiled`), a site whose enclosing declaration no root holds: a function no root's build reaches, or one only another target's build compiles. The compiler established nothing of it. |
+| `not_reached` | outside | A site whose enclosing declaration no compiled root (`--compiled`) holds: a function no root's build reaches, one only another target's build compiles, or any where no root is given. The compiler established nothing of it. |
+| `untyped` | outside | A type the compiler fixes and its DWARF does not give: an expression's own, a value's fixed as it compiles, a result location's. |
 | `erased_callee` | outside | A call through a function value whose targets the program has only as it runs: one a field, a parameter or a `var` holds (or a capture of one), or a call's result whose functions are not read. A `const` naming functions, a call each of whose returns names functions, and a call on a receiver a `const` holds whose initializer is a literal of named functions (`StaticStringMap.initComptime(.{ .{ "x", f }, ... }).get(k)`) are the choice of those functions, each read as a callee. |
 
 **Soundness suite.** Each rule's `expected.zon` lists the cases glint does not pass yet (`open`) and, for a
@@ -284,14 +289,16 @@ flagging fails the run until the list says so. The rule's row above says why it 
 - an import no module mapping names: the import, the file, and how to map it (`--module NAME=FILE`, or the
   build's module graph through preflight, which maps the options modules, the roots a WriteFiles step embeds and
   the generated roots by their text); an import under a comptime branch the build does not take is nothing;
-- a configuration glint cannot read, a rule it does not have, a P003
-  exception naming no function, a P006 entry resolving to nothing.
+- a file over a budget: 16 MiB, brackets 256 deep, or 1,024 tokens in the statements open at once, a closed
+  bracket counted as one;
+- a configuration glint cannot read, `--reviewed` beside one, a rule it does not have, a P003 exception naming no
+  function or no file, a P006 entry whose declaration is not in its source.
 
 A module whose bytes the configuration holds (sources, copied files, a WriteFiles step's contents, an options
 module) is read and linted; a module whose bytes exist only after a build step runs (translate-c's output, a Run
 step's output file) is external (`Project.Input.external`, `--external NAME`): its import resolves to it, what is
-read through it is unknown, it is never linted, it is no run error, and a ban still reports a name spelling one
-of its targets as it does an unresolved reference.
+read through it is unknown, it is never linted, it is no run error, and a ban counts a name spelling one of its
+targets there as outside its language.
 
 Exit 0 means a completed run with no finding at gate, 1 a completed run with one, and 2 a run error or an
 argument, configuration, input, tool, output or cancellation failure. A `--result` record binds an invocation id, the exit
@@ -325,17 +332,15 @@ package; roots are x86_64-linux only), a site's types are the compiler's:
   it in the report (`Context.unknownAt`, `Context.undecidedAt`). A syntactic finding stands in every file, reached or not. What the run maps is no
   site question: an `@import`'s module or file is read in every file, as a file-scope import is comptime-only
   and in no root's DWARF.
-- Without roots, every file is reached and no site has a type: a ban counts each typed site it reads as not
-  reached, under a ban and under hygiene. The compiler's types are the only ones glint reads; it infers none
-  from the source (0.8's source-side reading is gone).
+- Without roots no site has a type: each one a rule reads the type of is counted as not reached, under a ban and
+  under hygiene. The compiler's types are the only ones a rule reads: glint infers none from the source.
 
 The soundness suite runs compiled alone: each case compiled as a plain object and as its tests, both read.
 
-**Test code** is lexical: inside a `test` block, or an input `test_inputs` names. A file or helper reached only
-from tests is production code.
-
-**Fixes.** `--fix` applies only a fix that follows from the site alone: Z034's parentheses, a package
-replacement's `.drop_in` call, and a suppression's rule that met no site dropped. No fix proves anything.
+**Fixes.** `--fix` applies each finding's fix: Z003's rewrite of a form the release dropped, Z011's of a deprecated
+name or a call to a forward, Z034's parentheses, Z040's `expectEqual`, and a package replacement's `.drop_in` call;
+and it drops from a suppression each rule that met no site under it. A finding carries a fix only where the source,
+and for Z011 the compiler's types, show that the program computes what it did, a `.drop_in` by its package's word.
 A fix is made whole or not at all: of two that overlap the first is made, and the other is the next run's.
 A fixed file is replaced whole, by a rename, and only while it holds the bytes the run read: one changed
 under the run is left as it is, and the run ends as an input failure (exit 2).
@@ -347,13 +352,14 @@ under the run is left as it is, and the run ends as an input failure (exit 2).
 | Concern | Owner |
 |---|---|
 | Parsing, scopes, import and call resolution, test context; code rules (bans, hygiene, a package's declared rules); assertion and function metrics | glint |
-| Dependency, layer, ownership and cycle graphs, the path dialect, other languages | gantry, over glint's references |
-| File selection, family rule levels, running the tools, the hardened jobs, the gate | preflight, through gantry's path dialect |
+| Dependency, layer, ownership and cycle graphs, other languages | gantry, which reads Zig itself |
+| Which files a package ships and keeps, rule levels, seams | `glint.json` and `build.zig.zon`, read by glint's `Policy` |
+| Running the tools, the hardened jobs, the gate | preflight |
 
-The production edges are glint → aegis → std, gantry → glint (lazy, its Zig front end), and preflight → gantry
-and glint. glint has no edge to gantry or preflight, its CLI runs without either, and it names no package: a
-package declares its rules in `lint_rules` and glint reads them. preflight fails a run on the bans a project
-selects; hygiene reports, and a project may gate it. There are no blanket warnings-as-errors.
+glint uses aegis, sweep (path patterns), ensign (its command line) and airlock (writing a fixed file). It has no
+edge to gantry or preflight, its CLI runs without either, and it names no package: a package declares its rules in
+`lint_rules` and glint reads them. A run fails on the findings at gate: the bans a project selects, and the hygiene
+it gates. There are no blanket warnings-as-errors.
 
 **Prior art.** From TigerStyle and its tidy: dead private declarations (D001, with Z013 the import case),
 disallowed declarations as one rule with a reason and a replacement (P006), split compound assertions (Z016),

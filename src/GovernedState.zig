@@ -7,9 +7,9 @@
 //! `@backingInt`, `@fromBackingInt`, `@bitCast`, `@ptrCast` and the pointer casts), reflection
 //! over it (`@typeInfo`, `@field`, `@hasField`, `@FieldType`, the offsets), and a library's
 //! reflective function given it (`std.mem.zeroes`, `asBytes`, `bytesToValue`, `std.meta.fieldInfo`).
-//! `@sizeOf` and `@alignOf` read no state. A reference spelling an internal field's name that
-//! does not resolve cannot be shown to be another field: a finding. A cast or reflection whose
-//! operand does not resolve spells no governed name and is silent.
+//! `@sizeOf` and `@alignOf` read no state. A reference spelling an internal field's name, or a
+//! cast or reflection that may be of a governed type, whose operand does not resolve is no pass
+//! under a ban (`Context.unknownAt`).
 //!
 //! A rule that reads `.exits` is hygiene: an exit's result (`raw()`) given straight to arithmetic, a
 //! comparison or a narrowing cast (into a type that cannot hold every value of the exit's, both

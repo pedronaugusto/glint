@@ -512,8 +512,9 @@ fn declarationData(self: *const RuleContext, start: u32) bool {
     const last = tree.lastToken(init);
     return start >= tree.tokenStart(tree.firstToken(init)) and start < tree.tokenStart(last) + tree.tokenSlice(last).len;
 }
-/// Whether a token is test code: inside a `test` block, or in an input the caller classifies as a
-/// test or the configuration's `test_inputs` names, whoever runs glint. Nothing else is: a file
+/// Whether a token is test code: inside a `test` block or the branch of an `if` only a test build
+/// takes (`builtin.is_test`), or in an input the caller classifies as a test or the
+/// configuration's `test_inputs` names, whoever runs glint. Nothing else is: a file
 /// only tests import, a private function only tests call and a fuzz target outside a `test` block
 /// are production code. The one answer for every rule that exempts test code.
 pub fn inTest(self: *const RuleContext, token: std.zig.Ast.TokenIndex) bool {
@@ -521,7 +522,7 @@ pub fn inTest(self: *const RuleContext, token: std.zig.Ast.TokenIndex) bool {
     if (self.test_input) return true;
     return inTestScope(held, token);
 }
-/// Whether a token of `held` is test code: a test input, or inside a `test` block.
+/// Whether a token of `held` is test code: a test input, or in a scope of tests (`inTest`).
 fn inTestScope(held: *const Project.Source, token: Ast.TokenIndex) bool {
     if (held.input.classification == .@"test") return true;
     var scope: ?Model.Scope.Id = held.model.scopeOf(token);

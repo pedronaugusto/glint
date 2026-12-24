@@ -1,6 +1,8 @@
 //! Assertion metrics: how many functions a file declares and the assertion calls in them, each
 //! counted by the declaration its callee resolves to (std's `debug.assert`, and each declaration a
-//! package's `lint_rules` names in its place, a `.with` of an entry replacing it), never by spelling. A call whose callee does not resolve counts as none. A report, never a proof or a gate: a count says nothing about what an assertion checks.
+//! package's `lint_rules` names in its place, a `.with` of an entry replacing it), never by
+//! spelling. A call whose callee does not resolve counts as none. A report, never a proof or a
+//! gate: a count says nothing about what an assertion checks.
 const std = @import("std");
 const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");

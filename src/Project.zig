@@ -87,7 +87,7 @@ pub const Input = struct {
     /// A module whose bytes exist only after a build step runs (translate-c's output, a Run
     /// step's output file): bodiless, never linted. An import of it resolves to it and every
     /// member read through it is unknown (`binding.Unknown.external`), with no run error; a ban
-    /// still reports a name that spells one of its targets, as it does an unresolved reference.
+    /// counts a name that spells one of its targets as outside its language.
     external: bool = false,
 
     /// What the paths a configuration writes are matched against.

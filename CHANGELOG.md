@@ -67,7 +67,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A drop-in fix adds its import below the file's `//!` comment also where a license line or a blank one stands above it: it was written at the file's first byte, and the file no longer parsed.
 - A seam and a test input hold a file given by an absolute path that goes through a link (`/tmp/pkg/src/uring.zig` on macOS) or holds `..`: it was matched as typed against the configuration's canonical directory, and never met it.
 - A seam's and a test input's directory or pattern written `./dir` names what `dir` does, and a directory `.` the whole package, as every other path of a `glint.json`: it was taken and held nothing.
-- A name reached through a pointer to its namespace (`const debug = &std.debug;`, then `debug.*.print` or `debug.print`) is the declaration it names: P005 and the other hygiene rules said nothing of it, and a ban reported it as a name that does not resolve.
+- A name reached through a pointer to its namespace (`const debug = &std.debug;`, then `debug.*.print` or `debug.print`) is the declaration it names: P005 said nothing of such a call, and a ban gave it no finding.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23
