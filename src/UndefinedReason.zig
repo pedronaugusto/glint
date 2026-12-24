@@ -1,7 +1,6 @@
 //! Ban, opt-in: `undefined` outside a `test` block. A value given `undefined` holds whatever the
 //! memory held; reading it before a write is undefined behaviour no build checks. Each site needs
-//! the reason it is written before it is read, at the site, or a seam. This is the ban form of the
-//! undefined-read flow 0.8 parked.
+//! the reason it is written before it is read, at the site, or a seam.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -18,10 +17,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: undefined reason: each undefined outside tests reported" {
-    try breadth.expectFindings(check, "pub fn f() u8 { var b: [4]u8 = undefined; b[0] = 1; return b[0]; }", 1);
-    try breadth.expectFindings(check, "pub fn f() u8 { return 0; }", 0);
-    try breadth.expectFindings(check, "test { var b: [4]u8 = undefined; _ = &b; }", 0);
+test "undefined reason: each undefined outside tests reported" {
+    try one_rule.expectFindings(check, "pub fn f() u8 { var b: [4]u8 = undefined; b[0] = 1; return b[0]; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() u8 { return 0; }", 0);
+    try one_rule.expectFindings(check, "test { var b: [4]u8 = undefined; _ = &b; }", 0);
 }

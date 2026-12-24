@@ -98,7 +98,7 @@ fn isKeyOf(tree: *const Ast, node: Ast.Node.Index, name: []const u8) bool {
     return fieldNamed(tree, pointer, "key_ptr") and isName(tree, tree.nodeData(pointer).node_and_token[0], name);
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 const Project = @import("Project.zig");
 
 fn checkFreed(c: *Context, rule: Rule) Context.Error!void {
@@ -110,17 +110,17 @@ fn expectFindings(source: []const u8, expected: usize) !void {
     const gpa = std.testing.allocator;
     var project = try Project.init(gpa, &.{
         .{ .name = "fixture", .stem = "Fixture", .bytes = source },
-        .{ .name = "standard", .bytes = breadth.fixture_std, .selected = false },
+        .{ .name = "standard", .bytes = one_rule.fixture_std, .selected = false },
     }, &.{.{ .from = 0, .target = 1, .spelling = "std" }}, .{});
     defer project.deinit();
-    var found = try breadth.run(gpa, &project, project.sources[0].id, checkFreed);
+    var found = try one_rule.run(gpa, &project, project.sources[0].id, checkFreed);
     defer found.deinit(gpa);
     try std.testing.expectEqual(expected, found.messages.items.len);
     for (found.messages.items) |message| try std.testing.expectEqualStrings("one pool holds them", message);
     try std.testing.expectEqual(@as(usize, 0), found.refused);
 }
 
-test "breadth: owned elements: an array of owned pointers or slices and a map owning its keys reported; a pool, values and borrowed keys not" {
+test "owned elements: an array of owned pointers or slices and a map owning its keys reported; a pool, values and borrowed keys not" {
     // An array of owned pointers, and of owned slices.
     try expectFindings("const T = struct { a: u8 }; pub fn f(gpa: anytype, list: []*T) void { for (list) |item| gpa.destroy(item); }", 1);
     try expectFindings("pub fn f(gpa: anytype, names: anytype) void { for (names.items) |name| { gpa.free(name); } }", 1);

@@ -27,17 +27,17 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 const Project = @import("Project.zig");
 
-test "breadth: public anytype: a public function's anytype parameter reported; a private one's, a typed one not" {
-    try breadth.expectFindings(check, "pub fn f(a: anytype, b: u8) void { _ = a; _ = b; }", 1);
-    try breadth.expectFindings(check, "fn f(a: anytype) void { _ = a; }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u8) void { _ = a; }", 0);
-    try breadth.expectFindings(check, "const S = struct { pub fn f(a: anytype) void { _ = a; } };", 0);
+test "public anytype: a public function's anytype parameter reported; a private one's, a typed one not" {
+    try one_rule.expectFindings(check, "pub fn f(a: anytype, b: u8) void { _ = a; _ = b; }", 1);
+    try one_rule.expectFindings(check, "fn f(a: anytype) void { _ = a; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u8) void { _ = a; }", 0);
+    try one_rule.expectFindings(check, "const S = struct { pub fn f(a: anytype) void { _ = a; } };", 0);
 }
 
-test "breadth: public anytype: a file only another file imports is on the surface only through a pub import" {
+test "public anytype: a file only another file imports is on the surface only through a pub import" {
     const gpa = std.testing.allocator;
     for ([_]struct { []const u8, usize }{
         .{ "pub const util = @import(\"util.zig\");", 1 },
@@ -48,7 +48,7 @@ test "breadth: public anytype: a file only another file imports is on the surfac
             .{ .name = "util.zig", .bytes = "pub fn each(x: anytype) void { _ = x; }" },
         }, &.{.{ .from = 0, .target = 1, .spelling = "util.zig" }}, .{});
         defer project.deinit();
-        var found = try breadth.run(gpa, &project, project.sources[1].id, check);
+        var found = try one_rule.run(gpa, &project, project.sources[1].id, check);
         defer found.deinit(gpa);
         try std.testing.expectEqual(case[1], found.messages.items.len);
     }

@@ -97,34 +97,34 @@ fn joined(a: ?Width, b: ?Width) ?Width {
     };
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: narrow widened: a product and a shift widened after, reported; widened first or as wide, not" {
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a * b); }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: u32) u64 { return @as(u64, a * 1000); }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: u32, n: u5) u64 { return @as(u64, a << n); }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: u16, b: u16) u64 { const x: u64 = a * b; return x; }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a) * b; }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u64, b: u32) u64 { return @as(u64, a * b); }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: u32) u32 { return @as(u32, a * b); }", 0);
+test "narrow widened: a product and a shift widened after, reported; widened first or as wide, not" {
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a * b); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(a: u32) u64 { return @as(u64, a * 1000); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(a: u32, n: u5) u64 { return @as(u64, a << n); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(a: u16, b: u16) u64 { const x: u64 = a * b; return x; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a) * b; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u64, b: u32) u64 { return @as(u64, a * b); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: u32) u32 { return @as(u32, a * b); }", 0);
     // A width the target decides, or a type not written, is not read.
-    try breadth.expectFindings(check, "pub fn f(a: usize, b: usize) u64 { return @as(u64, a * b); }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: anytype, b: u32) u64 { return @as(u64, a * b); }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a + b); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: usize, b: usize) u64 { return @as(u64, a * b); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: anytype, b: u32) u64 { return @as(u64, a * b); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: u32) u64 { return @as(u64, a + b); }", 0);
     // Constants: computed, and checked, as the program compiles.
-    try breadth.expectFindings(check, "const a: u32 = 1000; const b: u32 = 1000; pub const product: u64 = a * b;", 0);
-    try breadth.expectFindings(check, "pub fn f() u64 { const a: u32 = 7; return @as(u64, a * 1000); }", 0);
-    try breadth.expectFindings(check, "pub fn f(b: u32) u64 { const a: u32 = 7; return @as(u64, a * b); }", 1);
+    try one_rule.expectFindings(check, "const a: u32 = 1000; const b: u32 = 1000; pub const product: u64 = a * b;", 0);
+    try one_rule.expectFindings(check, "pub fn f() u64 { const a: u32 = 7; return @as(u64, a * 1000); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(b: u32) u64 { const a: u32 = 7; return @as(u64, a * b); }", 1);
 }
 
-test "breadth: narrow widened: a product the compiler computes, not reported; one with an operand known as the program runs, or a shift, is" {
-    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub const n: u64 = a * b; }; }", 0);
-    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub fn n() u64 { return @as(u64, a * b); } }; }", 0);
-    try breadth.expectFindings(check, "pub fn G(comptime a: u32) type { return struct { pub fn n(b: u32) u64 { return @as(u64, a * b); } }; }", 1);
-    try breadth.expectFindings(check, "pub fn f() u64 { comptime var a: u32 = 2; a += 1; return @as(u64, a * a); }", 0);
-    try breadth.expectFindings(check, "pub fn f() u64 { var a: u32 = 2; a += 1; return @as(u64, a * a); }", 1);
-    try breadth.expectFindings(check, "fn size() u32 { return 3; } const a: u32 = size(); const b: u32 = size(); pub fn f() u64 { return @as(u64, a * b); }", 0);
-    try breadth.expectFindings(check, "pub fn f() u64 { return comptime blk: { var a: u32 = 2; a += 1; break :blk @as(u64, a * a); }; }", 0);
-    try breadth.expectFindings(check, "extern const a: u32; pub fn f() u64 { return @as(u64, a * a); }", 1);
-    try breadth.expectFindings(check, "pub fn G(comptime a: u32, comptime n: u5) type { return struct { pub const x: u64 = a << n; }; }", 1);
+test "narrow widened: a product the compiler computes, not reported; one with an operand known as the program runs, or a shift, is" {
+    try one_rule.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub const n: u64 = a * b; }; }", 0);
+    try one_rule.expectFindings(check, "pub fn G(comptime a: u32, comptime b: u32) type { return struct { pub fn n() u64 { return @as(u64, a * b); } }; }", 0);
+    try one_rule.expectFindings(check, "pub fn G(comptime a: u32) type { return struct { pub fn n(b: u32) u64 { return @as(u64, a * b); } }; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() u64 { comptime var a: u32 = 2; a += 1; return @as(u64, a * a); }", 0);
+    try one_rule.expectFindings(check, "pub fn f() u64 { var a: u32 = 2; a += 1; return @as(u64, a * a); }", 1);
+    try one_rule.expectFindings(check, "fn size() u32 { return 3; } const a: u32 = size(); const b: u32 = size(); pub fn f() u64 { return @as(u64, a * b); }", 0);
+    try one_rule.expectFindings(check, "pub fn f() u64 { return comptime blk: { var a: u32 = 2; a += 1; break :blk @as(u64, a * a); }; }", 0);
+    try one_rule.expectFindings(check, "extern const a: u32; pub fn f() u64 { return @as(u64, a * a); }", 1);
+    try one_rule.expectFindings(check, "pub fn G(comptime a: u32, comptime n: u5) type { return struct { pub const x: u64 = a << n; }; }", 1);
 }

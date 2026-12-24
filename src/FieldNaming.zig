@@ -64,14 +64,14 @@ fn callable(tree: *const Ast, node: Ast.Node.Index) bool {
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: field naming: a camel field, a snake type field and an upper tag reported; the guide's forms, extern and quoted not" {
-    try breadth.expectFindings(check, "pub const S = struct { someField: u32 };", 1);
-    try breadth.expectFindings(check, "pub const S = struct { some_field: u32, Kind: type, kind: type, drawFrame: *const fn () void, draw_frame: *const fn () void };", 0);
-    try breadth.expectFindings(check, "pub const S = struct { DrawFrame: *const fn () void };", 1);
-    try breadth.expectFindings(check, "const Kind = enum { a }; pub const T = struct { []const u8, Kind };", 0);
-    try breadth.expectFindings(check, "pub const E = enum { ok, Bad, _ };", 1);
-    try breadth.expectFindings(check, "pub const C = extern struct { someField: u32 };", 0);
-    try breadth.expectFindings(check, "pub const S = struct { @\"Quoted\": u32 };", 0);
+test "field naming: a camel field, a snake type field and an upper tag reported; the guide's forms, extern and quoted not" {
+    try one_rule.expectFindings(check, "pub const S = struct { someField: u32 };", 1);
+    try one_rule.expectFindings(check, "pub const S = struct { some_field: u32, Kind: type, kind: type, drawFrame: *const fn () void, draw_frame: *const fn () void };", 0);
+    try one_rule.expectFindings(check, "pub const S = struct { DrawFrame: *const fn () void };", 1);
+    try one_rule.expectFindings(check, "const Kind = enum { a }; pub const T = struct { []const u8, Kind };", 0);
+    try one_rule.expectFindings(check, "pub const E = enum { ok, Bad, _ };", 1);
+    try one_rule.expectFindings(check, "pub const C = extern struct { someField: u32 };", 0);
+    try one_rule.expectFindings(check, "pub const S = struct { @\"Quoted\": u32 };", 0);
 }

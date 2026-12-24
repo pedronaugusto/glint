@@ -38,13 +38,13 @@ fn literal(tree: *const Ast, node: Ast.Node.Index) bool {
     };
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: expectEqual order: a literal second reported; literal first, two literals, two values not" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expectEqual(a, 1); try std.testing.expectEqual(a, .x); }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: ?u32 = null; try std.testing.expectEqual(a, null); try std.testing.expectEqual(a, -1); }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expectEqual(1, a); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { try std.testing.expectEqual(1, 1); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; const b: u32 = 1; try std.testing.expectEqual(a, b); }", 0);
-    try breadth.expectFindings(check, "fn expectEqual(a: u32, b: u32) !void { _ = a; _ = b; } test { const a: u32 = 1; try expectEqual(a, 1); }", 0);
+test "expectEqual order: a literal second reported; literal first, two literals, two values not" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expectEqual(a, 1); try std.testing.expectEqual(a, .x); }", 2);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: ?u32 = null; try std.testing.expectEqual(a, null); try std.testing.expectEqual(a, -1); }", 2);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expectEqual(1, a); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { try std.testing.expectEqual(1, 1); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; const b: u32 = 1; try std.testing.expectEqual(a, b); }", 0);
+    try one_rule.expectFindings(check, "fn expectEqual(a: u32, b: u32) !void { _ = a; _ = b; } test { const a: u32 = 1; try expectEqual(a, 1); }", 0);
 }

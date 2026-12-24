@@ -4,8 +4,8 @@
 //! through aliases, a member of every alternative of a per-build choice, `@field` with a written
 //! name. Any reference to a declaration spells its name, and an alias spells it where it is
 //! made, so only sites spelling a governed name are resolved; one that does not resolve is
-//! the caller's to judge, never passed. P006 reads a project's policy through it; the aegis pack's danger
-//! rules read the std declarations their predicates name.
+//! the caller's to judge, never passed. P006 reads a project's policy through it, and P005 and a
+//! package's `.replaces` the declarations they name.
 const std = @import("std");
 const binding = @import("binding.zig");
 const Context = @import("RuleContext.zig");

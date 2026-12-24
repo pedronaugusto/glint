@@ -51,20 +51,20 @@ fn continues(tree: *const Ast, model: *const @import("Model.zig"), loop: Ast.Nod
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: never loops: a body ending in break or return reported; a continue to it, an inner loop's, a conditional exit not" {
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { return b; } return 0; }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { var i: u32 = 0; while (i < n) { i += 1; break; } return i; }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { var i: u32 = 0; while (i < n) : (i += 1) { if (i == 3) continue; break; } return i; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { if (b == 0) return b; } return 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { outer: for (s) |b| { for (s) |c| { if (c == b) continue :outer; } return b; } return 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { for (s) |c| { if (c == b) continue; } return b; } return 0; }", 1);
+test "never loops: a body ending in break or return reported; a continue to it, an inner loop's, a conditional exit not" {
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { return b; } return 0; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { var i: u32 = 0; while (i < n) { i += 1; break; } return i; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { var i: u32 = 0; while (i < n) : (i += 1) { if (i == 3) continue; break; } return i; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { if (b == 0) return b; } return 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { outer: for (s) |b| { for (s) |c| { if (c == b) continue :outer; } return b; } return 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { for (s) |c| { if (c == b) continue; } return b; } return 0; }", 1);
 }
 
-test "breadth: never loops: a break out of the loop's labeled body starts its next pass; one out of the loop does not" {
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| blk: { if (b == 0) break :blk; return b; } return 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; for (s) |b| blk: { n +%= b; break :blk; } return n; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; while (n < s.len) : (n += 1) blk: { for (s) |c| if (c == n) break :blk; return n; } return 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { blk: { if (b == 0) break :blk; } return b; } return 0; }", 1);
+test "never loops: a break out of the loop's labeled body starts its next pass; one out of the loop does not" {
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| blk: { if (b == 0) break :blk; return b; } return 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; for (s) |b| blk: { n +%= b; break :blk; } return n; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; while (n < s.len) : (n += 1) blk: { for (s) |c| if (c == n) break :blk; return n; } return 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { blk: { if (b == 0) break :blk; } return b; } return 0; }", 1);
 }

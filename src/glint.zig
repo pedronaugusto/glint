@@ -71,7 +71,7 @@ test {
     _ = @import("PackageRules.zig");
     _ = @import("Unchecked.zig");
     _ = @import("fuzz_test.zig");
-    _ = @import("breadth_test.zig");
+    _ = @import("one_rule_test.zig");
     _ = cli;
 }
 

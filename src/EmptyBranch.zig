@@ -29,12 +29,12 @@ fn body(c: *Context, rule: Rule, tree: *const Ast, node: Ast.Node.Index, message
     try c.at(rule, open, message);
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: empty branch: an empty if or else body reported; one with a comment, a loop, a prong not" {
-    try breadth.expectFindings(check, "pub fn f(a: bool) void { if (a) {} }", 1);
-    try breadth.expectFindings(check, "fn g() void {} pub fn f(a: bool) void { if (a) g() else {} }", 1);
-    try breadth.expectFindings(check, "pub fn f(a: bool) void { if (a) {\n    // nothing to do when a holds\n} }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: *bool) void { while (a.*) {} }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u8) void { switch (a) { 0 => {}, else => {} } }", 0);
+test "empty branch: an empty if or else body reported; one with a comment, a loop, a prong not" {
+    try one_rule.expectFindings(check, "pub fn f(a: bool) void { if (a) {} }", 1);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f(a: bool) void { if (a) g() else {} }", 1);
+    try one_rule.expectFindings(check, "pub fn f(a: bool) void { if (a) {\n    // nothing to do when a holds\n} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: *bool) void { while (a.*) {} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u8) void { switch (a) { 0 => {}, else => {} } }", 0);
 }

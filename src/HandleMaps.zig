@@ -238,7 +238,7 @@ fn within(tree: *const Ast, token: Ast.TokenIndex, body: Ast.Node.Index) bool {
     return token >= tree.firstToken(body) and token <= tree.lastToken(body);
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
 /// A std holding the hash map types, as std's root aliases them.
 const fixture_std =
@@ -289,7 +289,7 @@ fn expectFindings(source: []const u8, why: []const u8, expected: usize) !void {
         .{ .name = "pools", .package = "pools", .fingerprint = 7, .bytes = fixture_pools, .selected = false },
     }, &.{ .{ .from = 0, .target = 1, .spelling = "std" }, .{ .from = 0, .target = 2, .spelling = "pools" } }, .{});
     defer project.deinit();
-    var found = try breadth.run(gpa, &project, project.sources[0].id, checkDeclared);
+    var found = try one_rule.run(gpa, &project, project.sources[0].id, checkDeclared);
     defer found.deinit(gpa);
     try std.testing.expectEqual(expected, found.messages.items.len);
     for (found.messages.items) |message| try std.testing.expectEqualStrings(why, message);
@@ -298,16 +298,16 @@ fn expectFindings(source: []const u8, why: []const u8, expected: usize) !void {
 
 const prelude = "const std = @import(\"std\"); const pools = @import(\"pools\"); const Tag = struct {};\n";
 
-test "breadth: handle maps: a std map keyed by another container's keys reported" {
+test "handle maps: a std map keyed by another container's keys reported" {
     try expectFindings(prelude ++ "const Things = pools.Dense(u32, Tag); const S = struct { names: std.AutoHashMapUnmanaged(Things.Key, []const u8) = .empty };", "beside", 1);
     try expectFindings(prelude ++ "const Pool = pools.Slots(u32, Tag, .{ .generation = u64 }); const Key = Pool.Key; const S = struct { a: std.AutoHashMapUnmanaged(Key, u8) = .empty, b: std.AutoHashMap(Pool.Key, u8) };", "beside", 2);
 }
 
-test "breadth: handle maps: a std map keyed by a value, or by a Key the package does not declare, not reported" {
+test "handle maps: a std map keyed by a value, or by a Key the package does not declare, not reported" {
     try expectFindings(prelude ++ "const Mine = struct { pub const Key = u32; }; const S = struct { m: std.AutoHashMapUnmanaged(Mine.Key, u8) = .empty, n: std.AutoHashMapUnmanaged([4]u8, u8) = .empty };", "dense", 0);
 }
 
-test "breadth: handle maps: a std map keyed by ids its owner issues reported" {
+test "handle maps: a std map keyed by ids its owner issues reported" {
     // A local map, the counter stepped after the put.
     try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 0; try map.put(gpa, next, 1); next += 1; }", "dense", 1);
     // A managed map made by init, the key the counter itself.
@@ -316,18 +316,18 @@ test "breadth: handle maps: a std map keyed by ids its owner issues reported" {
     try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const Ids = std.AutoHashMapUnmanaged(Id, u8); pub fn f(gpa: anytype) !void { var ids: Ids = .empty; var next: u32 = 0; const id: Id = @enumFromInt(next); next +%= 1; try ids.put(gpa, id, 0); }", "dense", 1);
 }
 
-test "breadth: handle maps: ids handed in, stepped elsewhere or down, and a put on another value not reported" {
+test "handle maps: ids handed in, stepped elsewhere or down, and a put on another value not reported" {
     try expectFindings(prelude ++ "pub fn f(gpa: anytype, id: u32) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, id, 0); }", "dense", 0);
     try expectFindings(prelude ++ "var next: u32 = 0; fn step() void { next += 1; } pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u32, u8) = .empty; try map.put(gpa, next, 0); }", "dense", 0);
     try expectFindings(prelude ++ "pub fn f(gpa: anytype) !void { var map: std.AutoHashMapUnmanaged(u64, u64) = .empty; var next: u64 = 9; try map.put(gpa, next, 1); next -= 1; }", "dense", 0);
     try expectFindings(prelude ++ "const Fs = struct { pub fn put(_: *Fs, id: u32, v: u8) !void { _ = id; _ = v; } }; pub fn f(fs: *Fs) !void { var id: u32 = 0; try fs.put(id, 0); id += 1; }", "dense", 0);
 }
 
-test "breadth: handle maps: an indexed pool's handle, a bare index, not reported" {
+test "handle maps: an indexed pool's handle, a bare index, not reported" {
     try expectFindings(prelude ++ "const Pool = pools.Slots(u32, Tag, .{}); const S = struct { m: std.AutoHashMapUnmanaged(Pool.Handle, u8) = .empty };", "dense", 0);
 }
 
-test "breadth: handle maps: a field reached through a parameter is the compilation's to type, so a plain run is silent" {
+test "handle maps: a field reached through a parameter is the compilation's to type, so a plain run is silent" {
     // test/soundness/X005/field/issued_ids reports it with the compiled facts.
     try expectFindings(prelude ++ "const Id = enum(u32) { _ }; const S = struct { ids: std.AutoHashMapUnmanaged(Id, u8) = .empty, next: u32 = 0, pub fn add(self: *S, gpa: anytype) !Id { const id: Id = @enumFromInt(self.next); self.next += 1; try self.ids.put(gpa, id, 0); return id; } };", "dense", 0);
 }

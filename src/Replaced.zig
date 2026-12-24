@@ -868,7 +868,7 @@ pub fn assertions(c: *Context) Context.Error![]const binding.Decl {
     return found.items;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
 test "a choice of types holds the target where a part does, and is unknown where none does and a part is not known" {
     const choices = struct {
@@ -889,5 +889,5 @@ test "a choice of types holds the target where a part does, and is unknown where
             }
         }
     };
-    try breadth.expectFindings(choices.check, "const x: u8 = 1;", 0);
+    try one_rule.expectFindings(choices.check, "const x: u8 = 1;", 0);
 }

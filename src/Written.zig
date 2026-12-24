@@ -1,6 +1,6 @@
-//! What the breadth hygiene rules read of the syntax: the type a name's declaration writes, the
-//! primitive a type's spelling names, whether two expressions are written alike, whether one may
-//! read volatile memory, and what the syntax shows Zig computes as it compiles. Nothing here
+//! What the rules that have a file each read of the syntax: the type a name's declaration writes,
+//! the primitive a type's spelling names, whether two expressions are written alike, whether one
+//! may read volatile memory, and what the syntax shows Zig computes as it compiles. Nothing here
 //! follows a value: a name with no written type, or a spelling that names no primitive, is null,
 //! and a rule reading it reports nothing there.
 const std = @import("std");

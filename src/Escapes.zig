@@ -1,4 +1,4 @@
-//! P009 (0.8), hygiene: a pointer into a function's own frame carried out of the call, reported
+//! P009, hygiene: a pointer into a function's own frame carried out of the call, reported
 //! only where the statement itself shows it. Nothing is followed through a copy, an alias or a
 //! call: what a statement writes is what is read.
 //!

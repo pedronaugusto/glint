@@ -98,17 +98,17 @@ fn chosen(c: *Context, tree: *const Ast, node: Ast.Node.Index) Context.Error!boo
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: fixed comparison: an unsigned name against 0 reported both ways and either side; a len the compilation types, signed, other fields, other bounds not" {
-    try breadth.expectFindings(check, "pub fn f(x: u32) bool { return x < 0; }", 1);
-    try breadth.expectFindings(check, "pub fn f(x: usize) bool { return x >= 0; }", 1);
-    try breadth.expectFindings(check, "pub fn f(x: u8) bool { return 0 > x or 0 <= x; }", 2);
+test "fixed comparison: an unsigned name against 0 reported both ways and either side; a len the compilation types, signed, other fields, other bounds not" {
+    try one_rule.expectFindings(check, "pub fn f(x: u32) bool { return x < 0; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(x: usize) bool { return x >= 0; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(x: u8) bool { return 0 > x or 0 <= x; }", 2);
     // A `len` is a `usize` only where the holder's type says so, which a plain run does not have.
-    try breadth.expectFindings(check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: [4]u8) bool { return a.len >= 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: i32) bool { return x < 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: u32) bool { return x > 0 and x <= 0; }", 0);
-    try breadth.expectFindings(check, "const S = struct { len: i32 }; pub fn f(s: S) bool { return s.len < 0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: anytype) bool { return x < 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: [4]u8) bool { return a.len >= 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: i32) bool { return x < 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: u32) bool { return x > 0 and x <= 0; }", 0);
+    try one_rule.expectFindings(check, "const S = struct { len: i32 }; pub fn f(s: S) bool { return s.len < 0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: anytype) bool { return x < 0; }", 0);
 }

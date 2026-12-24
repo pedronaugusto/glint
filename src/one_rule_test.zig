@@ -1,7 +1,6 @@
-//! The breadth rules (glint 0.8): twenty-five hygiene rules and opt-in bans, each in its own file, that
-//! read the syntax and the type a declaration writes, and report only what is certain. Registered as
-//! built-in rules (`Rule.zig`, run from `Builtins.check`); their unit tests run each one alone, as a
-//! project rule of the id below, which the measuring tool also uses.
+//! Runs one rule's check alone over sources a test writes, as a project rule of the id below: what
+//! the unit tests of the rules that have a file each stand on. In a run those rules are glint's
+//! own (`Rule.zig`, run from `Builtins.check`).
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
@@ -44,23 +43,23 @@ pub const PositionalStream = @import("PositionalStream.zig");
 pub const OwnedElements = @import("OwnedElements.zig");
 pub const HandleMaps = @import("HandleMaps.zig");
 
-/// A rule's check, as each breadth rule exports it.
+/// A rule's check, as each rule's file exports it.
 pub const Check = fn (*Context, Rule) Context.Error!void;
 
-/// The id the breadth rules run under as project rules, in tests and measurements.
+/// The id a check runs under as a project rule.
 pub const test_id: Rule = @fromBackingInt(2001); // safe: an extension id this file owns, validated by glint.
 
-/// The breadth rule `check` as a project rule under `test_id`.
+/// `check` as a project rule under `test_id`.
 pub fn projectRule(comptime check: Check) Context.Rule {
     const wrapped = struct {
         fn run(c: *Context) Context.Error!void {
             return check(c, test_id);
         }
     };
-    return .{ .definition = .{ .id = test_id, .name = "BREADTH", .group = .zig_style, .purpose = "breadth hygiene rule under test" }, .check = wrapped.run };
+    return .{ .definition = .{ .id = test_id, .name = "ONE_RULE", .group = .zig_style, .purpose = "the rule under test" }, .check = wrapped.run };
 }
 
-/// A small std the breadth rules' tests resolve `@import("std")` to: what they read of it.
+/// A small std the rules' tests resolve `@import("std")` to: what they read of it.
 pub const fixture_std =
     \\pub const testing = struct {
     \\    pub fn expect(ok: bool) !void { if (!ok) return error.TestUnexpectedResult; }
@@ -121,7 +120,7 @@ pub const fixture_std =
     \\};
 ;
 
-/// What a run of one breadth rule over one file found (`run`): its findings' messages and any
+/// What a run of one rule over one file found (`run`): its findings' messages and any
 /// run error it raised.
 pub const Found = struct {
     messages: std.ArrayList([]const u8) = .empty,
@@ -256,7 +255,7 @@ pub fn expectNotReached(comptime check: Check, source: []const u8, expected: usi
     try std.testing.expectEqual(expected, found.not_reached);
 }
 
-test "breadth: a site that needs a type, in a run without compiled roots, is counted not reached by the rule that cannot read it; one the source decides is not" {
+test "a site that needs a type, in a run without compiled roots, is counted not reached by the rule that cannot read it; one the source decides is not" {
     const prelude = "const std = @import(\"std\"); ";
     try expectNotReached(DiscardedCount.check, prelude ++ "pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.write(b); }", 1);
     try expectNotReached(DiscardedCount.check, prelude ++ "pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.other(b); try w.writeAll(b); }", 0);
@@ -269,7 +268,7 @@ test "breadth: a site that needs a type, in a run without compiled roots, is cou
     try expectNotReached(WriteOnlyHandle.check, prelude ++ "pub fn f(io: std.Io, dir: std.Io.Dir) !void { const file = try dir.createFile(io, \"x\", .{}); _ = try file.stat(io); }", 1);
 }
 
-test "breadth: an enum literal spelled like a constant in its scope is no read of it" {
+test "an enum literal spelled like a constant in its scope is no read of it" {
     const kind = "const Kind = enum { x, y }; ";
     try expectFindings(UndefinedConst.check, kind ++ "pub fn f(k: Kind) bool { const x: u32 = undefined; _ = @TypeOf(x); return k == .x; }", 0);
     try expectFindings(UndefinedConst.check, kind ++ "pub fn f(k: Kind) bool { const x: u32 = undefined; return k == .x and x == 1; }", 1);

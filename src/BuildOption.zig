@@ -58,14 +58,14 @@ fn isAny(c: *Context, decls: []const @import("binding.zig").Decl, path: []const 
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: build option: silent in a plain run, where a module call's receiver is typed by no compilation; the option passed, or no standard option, not" {
+test "build option: silent in a plain run, where a module call's receiver is typed by no compilation; the option passed, or no standard option, not" {
     const head = "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    const optimize = b.standardOptimizeOption(.{});\n    const target = b.standardTargetOptions(.{});\n";
     // A plain run (no compiled roots): `b`'s type is the compilation's, so which `createModule`
     // a call reaches is not known, and hygiene says nothing.
-    try breadth.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n    _ = b.createModule(.{ .target = b.resolveTargetQuery(.{}), .optimize = optimize });\n}\n", 0);
-    try breadth.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = optimize });\n}\n", 0);
-    try breadth.expectFindingsNamed(check, "build.zig", "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.createModule(.{ .optimize = .ReleaseFast });\n}\n", 0);
-    try breadth.expectFindingsNamed(check, "tool.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n}\n", 0);
+    try one_rule.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n    _ = b.createModule(.{ .target = b.resolveTargetQuery(.{}), .optimize = optimize });\n}\n", 0);
+    try one_rule.expectFindingsNamed(check, "build.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = optimize });\n}\n", 0);
+    try one_rule.expectFindingsNamed(check, "build.zig", "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.createModule(.{ .optimize = .ReleaseFast });\n}\n", 0);
+    try one_rule.expectFindingsNamed(check, "tool.zig", head ++ "    _ = b.createModule(.{ .target = target, .optimize = .ReleaseFast });\n}\n", 0);
 }

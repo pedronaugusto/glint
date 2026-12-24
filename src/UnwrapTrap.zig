@@ -40,16 +40,16 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: unwrap trap: .? and orelse unreachable reported; another orelse and test code not" {
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return o.? + (o orelse unreachable); }", 2);
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return o orelse 0; }", 0);
-    try breadth.expectFindings(check, "test { const o: ?u8 = 1; _ = o.?; }", 0);
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return if (o) |v| v else unreachable; }", 1);
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return if (o) |v| v else 0; }", 0);
+test "unwrap trap: .? and orelse unreachable reported; another orelse and test code not" {
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return o.? + (o orelse unreachable); }", 2);
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return o orelse 0; }", 0);
+    try one_rule.expectFindings(check, "test { const o: ?u8 = 1; _ = o.?; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return if (o) |v| v else unreachable; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return if (o) |v| v else 0; }", 0);
     // The trap written as a block: the same unwrap.
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return (o orelse { unreachable; }) + if (o) |v| v else { unreachable; }; }", 2);
-    try breadth.expectFindings(check, "pub fn f(o: ?u8) u8 { return o orelse { return 0; }; }", 0);
-    try breadth.expectFindings(check, "fn g() !u8 { return 1; } pub fn f() u8 { return if (g()) |v| v else |_| unreachable; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return (o orelse { unreachable; }) + if (o) |v| v else { unreachable; }; }", 2);
+    try one_rule.expectFindings(check, "pub fn f(o: ?u8) u8 { return o orelse { return 0; }; }", 0);
+    try one_rule.expectFindings(check, "fn g() !u8 { return 1; } pub fn f() u8 { return if (g()) |v| v else |_| unreachable; }", 0);
 }

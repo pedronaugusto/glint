@@ -131,45 +131,45 @@ fn appendLiteral(tree: *const Ast, node: Ast.Node.Index, buffer: *[32]u8, writte
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: leftover debugging: a breakpoint and an unfinished panic reported; a real panic message not" {
-    try breadth.expectFindings(check, "pub fn f() void { @breakpoint(); }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { @panic(\"TODO: decode\"); }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { @panic(\"not implemented yet\"); }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { @panic(\"index out of range\"); }", 0);
+test "leftover debugging: a breakpoint and an unfinished panic reported; a real panic message not" {
+    try one_rule.expectFindings(check, "pub fn f() void { @breakpoint(); }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { @panic(\"TODO: decode\"); }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { @panic(\"not implemented yet\"); }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { @panic(\"index out of range\"); }", 0);
     // Literals joined by `++` are the one message the compiler makes of them.
-    try breadth.expectFindings(check, "pub fn f() void { @panic(\"TO\" ++ \"DO: decode\"); }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { @panic(\"TO\" ++ \"DO: decode\"); }", 1);
     // A `const` written as such a message, through the consts that alias it, is the message.
-    try breadth.expectFindings(check, "const message = \"todo: the rest\"; pub fn f() void { @panic(message); }", 1);
-    try breadth.expectFindings(check, "const first = \"FIX\" ++ \"ME\"; const message = first; pub fn f() void { @panic(message); }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { const message = \"unimplemented\"; @panic(message); }", 1);
+    try one_rule.expectFindings(check, "const message = \"todo: the rest\"; pub fn f() void { @panic(message); }", 1);
+    try one_rule.expectFindings(check, "const first = \"FIX\" ++ \"ME\"; const message = first; pub fn f() void { @panic(message); }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { const message = \"unimplemented\"; @panic(message); }", 1);
     // A parameter, a `var` and a call's result are no message the source writes: silent.
-    try breadth.expectFindings(check, "pub fn f(message: []const u8) void { @panic(message); }", 0);
-    try breadth.expectFindings(check, "var message: []const u8 = \"todo\"; pub fn f() void { @panic(message); }", 0);
-    try breadth.expectFindings(check, "fn text() []const u8 { return \"todo\"; } pub fn f() void { @panic(text()); }", 0);
-    try breadth.expectFindings(check, "const message = \"index out of range\"; pub fn f() void { @panic(message); }", 0);
-    try breadth.expectFindings(check, "pub fn f() void { @panic((\"not \" ++ \"implemented\")); }", 1);
-    try breadth.expectFindings(check, "const m = \"x\"; pub fn f() void { @panic(\"index \" ++ m); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(message: []const u8) void { @panic(message); }", 0);
+    try one_rule.expectFindings(check, "var message: []const u8 = \"todo\"; pub fn f() void { @panic(message); }", 0);
+    try one_rule.expectFindings(check, "fn text() []const u8 { return \"todo\"; } pub fn f() void { @panic(text()); }", 0);
+    try one_rule.expectFindings(check, "const message = \"index out of range\"; pub fn f() void { @panic(message); }", 0);
+    try one_rule.expectFindings(check, "pub fn f() void { @panic((\"not \" ++ \"implemented\")); }", 1);
+    try one_rule.expectFindings(check, "const m = \"x\"; pub fn f() void { @panic(\"index \" ++ m); }", 0);
     // std's formatted panic, its message the format: as written and through an alias.
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const panic = std.debug.panic; pub fn f(n: u8) void { std.debug.panic(\"TODO: {d}\", .{n}); panic(\"fixme\", .{}); }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(n: u8) void { std.debug.panic(\"index {d} out of range\", .{n}); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const panic = std.debug.panic; pub fn f(n: u8) void { std.debug.panic(\"TODO: {d}\", .{n}); panic(\"fixme\", .{}); }", 2);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(n: u8) void { std.debug.panic(\"index {d} out of range\", .{n}); }", 0);
 }
 
-test "breadth: leftover debugging: a const that holds a member of a value is no message; one glint cannot read is asked for only where the call may be a panic" {
+test "leftover debugging: a const that holds a member of a value is no message; one glint cannot read is asked for only where the call may be a panic" {
     const holder = "const S = struct { a: u32, text: []const u8 }; fn g(a: u32, b: u32) void { _ = a; _ = b; } ";
-    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; g(a, 1); }", 0, 0, 0);
-    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; const b = (a); g(b, 1); }", 0, 0, 0);
-    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const text = s.text; @panic(text); }", 0, 0, 0);
-    try breadth.expectUnknowns(check, holder ++ "pub fn f(s: *S, cb: *const fn ([]const u8, u32) void) void { const text = s.text; cb(text, 1); }", 0, 0, 0);
+    try one_rule.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; g(a, 1); }", 0, 0, 0);
+    try one_rule.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const a = s.a; const b = (a); g(b, 1); }", 0, 0, 0);
+    try one_rule.expectUnknowns(check, holder ++ "pub fn f(s: *S) void { const text = s.text; @panic(text); }", 0, 0, 0);
+    try one_rule.expectUnknowns(check, holder ++ "pub fn f(s: *S, cb: *const fn ([]const u8, u32) void) void { const text = s.text; cb(text, 1); }", 0, 0, 0);
     // A name whose module no mapping gives: no message of a call that is no panic, and a site
     // the run cannot read of one that is.
     const unmapped = "const gone = @import(\"gone\").text; fn g(a: []const u8, b: u32) void { _ = a; _ = b; } ";
-    try breadth.expectUnknowns(check, unmapped ++ "pub fn f() void { g(gone, 1); }", 0, 0, 0);
+    try one_rule.expectUnknowns(check, unmapped ++ "pub fn f() void { g(gone, 1); }", 0, 0, 0);
     const imported = "const std = @import(\"std\"); " ++ unmapped;
-    try breadth.expectUnknowns(check, imported ++ "pub fn f() void { std.debug.panic(gone, .{}); }", 0, 1, 0);
+    try one_rule.expectUnknowns(check, imported ++ "pub fn f() void { std.debug.panic(gone, .{}); }", 0, 1, 0);
     // A callee a parameter holds may be the panic: outside the ban, as with a message that reads.
     const held = "pub fn f(cb: *const fn ([]const u8, u32) void) void ";
-    try breadth.expectUnknowns(check, imported ++ held ++ "{ cb(gone, 1); }", 0, 0, 1);
-    try breadth.expectUnknowns(check, imported ++ held ++ "{ cb(\"todo\", 1); }", 0, 0, 1);
+    try one_rule.expectUnknowns(check, imported ++ held ++ "{ cb(gone, 1); }", 0, 0, 1);
+    try one_rule.expectUnknowns(check, imported ++ held ++ "{ cb(\"todo\", 1); }", 0, 0, 1);
 }

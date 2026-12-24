@@ -89,15 +89,15 @@ fn exact(text: []const u8, bits: u8) ?bool {
     return 128 - @clz(value) <= bits;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: inexact float: 0.1 and 1e-3 against a float reported; 0.5, 0, 1e3, an integer type not" {
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x == 0.1 or 1e-3 != x; }", 2);
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x == 0.5 or x == 0.0 or x != 1e3 or x == 0.25; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: f32) bool { return x == 16777217.0; }", 1);
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x == 16777217.0; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: anytype) bool { return x == 0.1; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x < 0.1; }", 0);
+test "inexact float: 0.1 and 1e-3 against a float reported; 0.5, 0, 1e3, an integer type not" {
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x == 0.1 or 1e-3 != x; }", 2);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x == 0.5 or x == 0.0 or x != 1e3 or x == 0.25; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: f32) bool { return x == 16777217.0; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x == 16777217.0; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: anytype) bool { return x == 0.1; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x < 0.1; }", 0);
     // An exponent the sum cannot hold is not read (it overflowed an i32 here before).
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x == 10.0e-2147483648; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x == 10.0e-2147483648; }", 0);
 }

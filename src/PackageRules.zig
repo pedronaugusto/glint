@@ -1,7 +1,7 @@
-//! The rules a package declares in a module root (glint-design §12): `pub const lint_rules = .{
-//! .version = 3, ... }`, read once per root as the caller states the root's package (its name and
-//! fingerprint), every reference through the one resolver. A rule asks this reader; none reads a
-//! declaration's spelling to know what a package declares.
+//! The rules a package declares in a module root (docs/design.md, "The package vocabulary"):
+//! `pub const lint_rules = .{ .version = 3, ... }`, read once per root as the caller states the
+//! root's package (its name and fingerprint), every reference through the one resolver. A rule
+//! asks this reader; none reads a declaration's spelling to know what a package declares.
 //!
 //! Version 2 is the rules and what they read: `.rules` (each rule's id, name, kind, what it reads,
 //! its default), `.governed` (a type, its internal fields, its exits) and `.replaces` (a

@@ -27,10 +27,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: constant condition: if (true), if (false), while (false) reported; while (true) and a name not" {
-    try breadth.expectFindings(check, "pub fn f() u8 { if (true) return 1; if ((false)) return 2; while (false) {} return 0; }", 3);
-    try breadth.expectFindings(check, "pub fn f(n: u8) u8 { var i: u8 = 0; while (true) { i += 1; if (i == n) break; } return i; }", 0);
-    try breadth.expectFindings(check, "const debug = true; pub fn f() u8 { if (debug) return 1; return 0; }", 0);
+test "constant condition: if (true), if (false), while (false) reported; while (true) and a name not" {
+    try one_rule.expectFindings(check, "pub fn f() u8 { if (true) return 1; if ((false)) return 2; while (false) {} return 0; }", 3);
+    try one_rule.expectFindings(check, "pub fn f(n: u8) u8 { var i: u8 = 0; while (true) { i += 1; if (i == n) break; } return i; }", 0);
+    try one_rule.expectFindings(check, "const debug = true; pub fn f() u8 { if (debug) return 1; return 0; }", 0);
 }

@@ -141,44 +141,44 @@ fn uncast(tree: *const Ast, argument: Ast.Node.Index) Ast.Node.Index {
     return node;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: lost update: a call on the right handed the place the left side updates" {
+test "lost update: a call on the right handed the place the left side updates" {
     // The form packages met: a pointer the left side dereferences, handed to the call.
-    try breadth.expectFindings(check, "fn f(b: []const u8, at: *usize) usize { at.* += 1; return b.len; } pub fn g(b: []const u8, at: *usize) void { at.* += f(b, at); }", 1);
-    try breadth.expectFindings(check, "const R = struct { bytes: usize }; fn f(at: *usize) !R { at.* += 1; return .{ .bytes = 2 }; } pub fn g(at: *usize) !void { at.* += (try f(at)).bytes; }", 1);
+    try one_rule.expectFindings(check, "fn f(b: []const u8, at: *usize) usize { at.* += 1; return b.len; } pub fn g(b: []const u8, at: *usize) void { at.* += f(b, at); }", 1);
+    try one_rule.expectFindings(check, "const R = struct { bytes: usize }; fn f(at: *usize) !R { at.* += 1; return .{ .bytes = 2 }; } pub fn g(at: *usize) !void { at.* += (try f(at)).bytes; }", 1);
     // The address of the left side, or of a place it is written through.
-    try breadth.expectFindings(check, "fn f(x: *u32) u32 { x.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += f(&x); return x; }", 1);
-    try breadth.expectFindings(check, "const S = struct { a: struct { b: u32 } }; fn f(a: anytype) u32 { _ = a; return 1; } pub fn g(s: *S) void { var x: S = s.*; x.a.b -= f(&x.a); s.* = x; }", 1);
+    try one_rule.expectFindings(check, "fn f(x: *u32) u32 { x.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += f(&x); return x; }", 1);
+    try one_rule.expectFindings(check, "const S = struct { a: struct { b: u32 } }; fn f(a: anytype) u32 { _ = a; return 1; } pub fn g(s: *S) void { var x: S = s.*; x.a.b -= f(&x.a); s.* = x; }", 1);
     // A field reached through a pointer the name's declaration writes, or an index into a slice.
-    try breadth.expectFindings(check, "const S = struct { n: u32 }; fn f(s: *S) u32 { s.n = 0; return 1; } pub fn g(s: *S) void { s.n += f(s); }", 1);
-    try breadth.expectFindings(check, "fn f(s: []u32) u32 { s[0] = 0; return 1; } pub fn g(s: []u32) void { s[0] |= f(s); }", 1);
-    try breadth.expectFindings(check, "const S = struct { n: u32 }; fn f(p: *S) u32 { _ = p; return 1; } pub fn g(p: *S) void { p.*.n *= f(p); }", 1);
+    try one_rule.expectFindings(check, "const S = struct { n: u32 }; fn f(s: *S) u32 { s.n = 0; return 1; } pub fn g(s: *S) void { s.n += f(s); }", 1);
+    try one_rule.expectFindings(check, "fn f(s: []u32) u32 { s[0] = 0; return 1; } pub fn g(s: []u32) void { s[0] |= f(s); }", 1);
+    try one_rule.expectFindings(check, "const S = struct { n: u32 }; fn f(p: *S) u32 { _ = p; return 1; } pub fn g(p: *S) void { p.*.n *= f(p); }", 1);
     // The address behind a cast that keeps it.
-    try breadth.expectFindings(check, "fn f(x: *u32) u32 { x.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += f(@as(*u32, &x)); return x; }", 1);
+    try one_rule.expectFindings(check, "fn f(x: *u32) u32 { x.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += f(@as(*u32, &x)); return x; }", 1);
 }
 
-test "breadth: lost update: a slice's own len is no place a copy of the slice reaches; its elements, and the len a pointer to it reaches, are" {
+test "lost update: a slice's own len is no place a copy of the slice reaches; its elements, and the len a pointer to it reaches, are" {
     const f = "fn f(s: []u8) u8 { return s[0]; }\nfn g(s: *[]u8) usize { return s.len; }\n";
-    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { var s: []u8 = b[0..0]; s.len += f(s); _ = &s; }", 0);
-    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { b[0] += f(b); }", 1);
-    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { b.ptr[0] += f(b); }", 1);
-    try breadth.expectFindings(check, f ++ "pub fn h(b: *[]u8) void { b.len += g(b); }", 1);
+    try one_rule.expectFindings(check, f ++ "pub fn h(b: []u8) void { var s: []u8 = b[0..0]; s.len += f(s); _ = &s; }", 0);
+    try one_rule.expectFindings(check, f ++ "pub fn h(b: []u8) void { b[0] += f(b); }", 1);
+    try one_rule.expectFindings(check, f ++ "pub fn h(b: []u8) void { b.ptr[0] += f(b); }", 1);
+    try one_rule.expectFindings(check, f ++ "pub fn h(b: *[]u8) void { b.len += g(b); }", 1);
 }
 
-test "breadth: lost update: what the syntax does not show is not read" {
+test "lost update: what the syntax does not show is not read" {
     // The call is handed something else, or a copy.
-    try breadth.expectFindings(check, "fn f(b: []const u8, at: usize) usize { return b.len + at; } pub fn g(b: []const u8, at: *usize) void { at.* += f(b, at.*); }", 0);
-    try breadth.expectFindings(check, "const S = struct { n: u32 }; fn f(s: S) u32 { return s.n; } pub fn g() void { var s: S = .{ .n = 1 }; s.n += f(s); _ = &s; }", 0);
-    try breadth.expectFindings(check, "fn f(a: [2]u32) u32 { return a[0]; } pub fn g() void { var a: [2]u32 = .{ 1, 2 }; a[0] += f(a); _ = &a; }", 0);
+    try one_rule.expectFindings(check, "fn f(b: []const u8, at: usize) usize { return b.len + at; } pub fn g(b: []const u8, at: *usize) void { at.* += f(b, at.*); }", 0);
+    try one_rule.expectFindings(check, "const S = struct { n: u32 }; fn f(s: S) u32 { return s.n; } pub fn g() void { var s: S = .{ .n = 1 }; s.n += f(s); _ = &s; }", 0);
+    try one_rule.expectFindings(check, "fn f(a: [2]u32) u32 { return a[0]; } pub fn g() void { var a: [2]u32 = .{ 1, 2 }; a[0] += f(a); _ = &a; }", 0);
     // The call's result named first: the load comes after it.
-    try breadth.expectFindings(check, "fn f(at: *usize) usize { at.* += 1; return 1; } pub fn g(at: *usize) void { const n = f(at); at.* += n; }", 0);
+    try one_rule.expectFindings(check, "fn f(at: *usize) usize { at.* += 1; return 1; } pub fn g(at: *usize) void { const n = f(at); at.* += n; }", 0);
     // A pointer whose type is not written, a method's receiver, and a plain assignment.
-    try breadth.expectFindings(check, "fn f(p: *u32) u32 { p.* = 0; return 1; } pub fn g(x: *u32) void { const q = x; q.* += f(x); }", 0);
-    try breadth.expectFindings(check, "const S = struct { n: u32, fn f(s: *S) u32 { s.n = 0; return 1; } }; pub fn g(s: *S) void { s.n += s.f(); }", 0);
-    try breadth.expectFindings(check, "fn f(at: *usize) usize { at.* += 1; return 1; } pub fn g(at: *usize) void { at.* = at.* + f(at); }", 0);
+    try one_rule.expectFindings(check, "fn f(p: *u32) u32 { p.* = 0; return 1; } pub fn g(x: *u32) void { const q = x; q.* += f(x); }", 0);
+    try one_rule.expectFindings(check, "const S = struct { n: u32, fn f(s: *S) u32 { s.n = 0; return 1; } }; pub fn g(s: *S) void { s.n += s.f(); }", 0);
+    try one_rule.expectFindings(check, "fn f(at: *usize) usize { at.* += 1; return 1; } pub fn g(at: *usize) void { at.* = at.* + f(at); }", 0);
     // An address held in a field of an argument: excluded, an aggregate's fields are not searched.
-    try breadth.expectFindings(check, "const W = struct { p: *u32 }; fn fw(w: W) u32 { w.p.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += fw(.{ .p = &x }); return x; }", 0);
+    try one_rule.expectFindings(check, "const W = struct { p: *u32 }; fn fw(w: W) u32 { w.p.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += fw(.{ .p = &x }); return x; }", 0);
     // An index that runs code is not read.
-    try breadth.expectFindings(check, "fn i() usize { return 0; } fn f(s: []u32) u32 { _ = s; return 1; } pub fn g(s: []u32) void { s[i()] += f(s); }", 0);
+    try one_rule.expectFindings(check, "fn i() usize { return 0; } fn f(s: []u32) u32 { _ = s; return 1; } pub fn g(s: []u32) void { s[i()] += f(s); }", 0);
 }

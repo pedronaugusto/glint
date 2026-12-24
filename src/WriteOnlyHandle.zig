@@ -148,23 +148,23 @@ fn readThrough(c: *Context, rule: Rule, model: *const Model, reference: Ast.Node
     return null;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: write-only stat: silent in a plain run, where `dir.createFile`'s receiver is typed by no compilation; .read = true, .read_write, length and non-literal options not" {
+test "write-only stat: silent in a plain run, where `dir.createFile`'s receiver is typed by no compilation; .read = true, .read_write, length and non-literal options not" {
     const prelude =
         \\const std = @import("std");
         \\
     ;
     // A plain run: `dir`'s type is the compilation's, so which `createFile` and `openFile` the
     // calls reach is not known, and hygiene says nothing.
-    try breadth.expectFindings(check, prelude ++
+    try one_rule.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
         \\    const file = try dir.createFile(io, "out", .{});
         \\    defer file.close(io);
         \\    return (try file.stat(io)).size;
         \\}
     , 0);
-    try breadth.expectFindings(check, prelude ++
+    try one_rule.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io, buffer: []u8) !usize {
         \\    const file = dir.openFile(io, "in", .{ .mode = .write_only }) catch |err| return err;
         \\    defer file.close(io);
@@ -172,7 +172,7 @@ test "breadth: write-only stat: silent in a plain run, where `dir.createFile`'s 
         \\    return file.readPositional(io, &.{buffer}, 0);
         \\}
     , 0);
-    try breadth.expectFindings(check, prelude ++
+    try one_rule.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
         \\    const file = try dir.createFile(io, "out", .{ .read = true, .truncate = false });
         \\    defer file.close(io);
@@ -182,7 +182,7 @@ test "breadth: write-only stat: silent in a plain run, where `dir.createFile`'s 
         \\    return (try file.stat(io)).size;
         \\}
     , 0);
-    try breadth.expectFindings(check, prelude ++
+    try one_rule.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io, options: std.Io.Dir.CreateFileOptions) !u64 {
         \\    const file = try dir.createFile(io, "out", .{});
         \\    defer file.close(io);

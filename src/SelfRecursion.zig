@@ -79,27 +79,27 @@ fn branches(tree: *const Ast, node: Ast.Node.Index) bool {
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: self recursion: a call of itself first reported; one after a branch, a call or a try not" {
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(n + 1); }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) void { const m = n * 2; f(m); }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) !void { _ = n; try f(1); }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { if (n == 0) return 0; return f(n - 1); }", 0);
-    try breadth.expectFindings(check, "fn g() void {} pub fn f(n: u32) void { g(); f(n); }", 0);
-    try breadth.expectFindings(check, "pub fn f(stop: ?*const fn () void) void { stop.?(); f(stop); }", 0);
-    try breadth.expectFindings(check, "fn g() !void {} pub fn f(n: u32) !void { try g(); try f(n); }", 0);
-    try breadth.expectFindings(check, "fn other(n: u32) u32 { return n; } pub fn f(n: u32) u32 { return other(n); }", 0);
+test "self recursion: a call of itself first reported; one after a branch, a call or a try not" {
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { return f(n + 1); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) void { const m = n * 2; f(m); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) !void { _ = n; try f(1); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { if (n == 0) return 0; return f(n - 1); }", 0);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f(n: u32) void { g(); f(n); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(stop: ?*const fn () void) void { stop.?(); f(stop); }", 0);
+    try one_rule.expectFindings(check, "fn g() !void {} pub fn f(n: u32) !void { try g(); try f(n); }", 0);
+    try one_rule.expectFindings(check, "fn other(n: u32) u32 { return n; } pub fn f(n: u32) u32 { return other(n); }", 0);
 }
 
-test "breadth: self recursion: a call whose arguments may leave, branch or run code before it is made is not reported" {
-    try breadth.expectFindings(check, "const N = struct { next: ?*N }; pub fn f(n: ?*N) void { return f((n orelse return).next); }", 0);
-    try breadth.expectFindings(check, "fn next(n: u32) !u32 { return n; } pub fn f(n: u32) !void { try f(try next(n)); }", 0);
-    try breadth.expectFindings(check, "fn stop() u32 { @panic(\"done\"); } pub fn f(n: u32) void { _ = n; f(stop()); }", 0);
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(if (n == 0) return 0 else n - 1); }", 0);
+test "self recursion: a call whose arguments may leave, branch or run code before it is made is not reported" {
+    try one_rule.expectFindings(check, "const N = struct { next: ?*N }; pub fn f(n: ?*N) void { return f((n orelse return).next); }", 0);
+    try one_rule.expectFindings(check, "fn next(n: u32) !u32 { return n; } pub fn f(n: u32) !void { try f(try next(n)); }", 0);
+    try one_rule.expectFindings(check, "fn stop() u32 { @panic(\"done\"); } pub fn f(n: u32) void { _ = n; f(stop()); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { return f(if (n == 0) return 0 else n - 1); }", 0);
     // A literal and a member read decide nothing.
-    try breadth.expectFindings(check, "const P = struct { x: u32 }; pub fn f(p: P) void { f(.{ .x = p.x + 1 }); }", 1);
+    try one_rule.expectFindings(check, "const P = struct { x: u32 }; pub fn f(p: P) void { f(.{ .x = p.x + 1 }); }", 1);
     // An argument that is the function's own call recurses before the outer one is made.
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(n)); }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(if (n == 0) return 0 else n - 1)); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(n)); }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) u32 { return f(f(if (n == 0) return 0 else n - 1)); }", 0);
 }

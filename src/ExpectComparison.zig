@@ -161,31 +161,31 @@ fn literal(tree: *const Ast, node: Ast.Node.Index) bool {
     };
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: expect comparison: the fix writes expectEqual with the literal first, only with one literal side" {
-    try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a == 1); }", 1, &.{ "expectEqual", "1, a" });
-    try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: ?u32 = 1; try std.testing.expect(null == a); }", 1, &.{ "expectEqual", "null, a" });
+test "expect comparison: the fix writes expectEqual with the literal first, only with one literal side" {
+    try one_rule.expectFixes(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a == 1); }", 1, &.{ "expectEqual", "1, a" });
+    try one_rule.expectFixes(check, "const std = @import(\"std\"); test { const a: ?u32 = 1; try std.testing.expect(null == a); }", 1, &.{ "expectEqual", "null, a" });
     // A multiline string's line ends before the other side.
-    try breadth.expectFixes(check, "const std = @import(\"std\"); test { const a: [*:0]const u8 = \"x\"; try std.testing.expect(a ==\n    \\\\x\n); }", 1, &.{ "expectEqual", "\\\\x\n, a" });
-    try breadth.expectFixes(check, "const std = @import(\"std\"); test { try std.testing.expect(1 == 1); }", 1, &.{});
-    try breadth.expectFixes(check, "const std = @import(\"std\"); const expect = std.testing.expect; test { const a: u32 = 1; try expect(a == 1); }", 1, &.{});
+    try one_rule.expectFixes(check, "const std = @import(\"std\"); test { const a: [*:0]const u8 = \"x\"; try std.testing.expect(a ==\n    \\\\x\n); }", 1, &.{ "expectEqual", "\\\\x\n, a" });
+    try one_rule.expectFixes(check, "const std = @import(\"std\"); test { try std.testing.expect(1 == 1); }", 1, &.{});
+    try one_rule.expectFixes(check, "const std = @import(\"std\"); const expect = std.testing.expect; test { const a: u32 = 1; try expect(a == 1); }", 1, &.{});
 }
 
-test "breadth: expect comparison: an equality reported, through an alias too; another argument or callee not" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a == 1); try std.testing.expect((a == 2)); try std.testing.expect(a != 2); }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const expect = std.testing.expect; test { const a: u32 = 1; try expect(a == 1); }", 1);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a < 2); try std.testing.expectEqual(1, a); }", 0);
-    try breadth.expectFindings(check, "fn expect(ok: bool) !void { _ = ok; } test { const a: u32 = 1; try expect(a == 1); }", 0);
+test "expect comparison: an equality reported, through an alias too; another argument or callee not" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a == 1); try std.testing.expect((a == 2)); try std.testing.expect(a != 2); }", 2);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const expect = std.testing.expect; test { const a: u32 = 1; try expect(a == 1); }", 1);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); test { const a: u32 = 1; try std.testing.expect(a < 2); try std.testing.expectEqual(1, a); }", 0);
+    try one_rule.expectFindings(check, "fn expect(ok: bool) !void { _ = ok; } test { const a: u32 = 1; try expect(a == 1); }", 0);
 }
 
-test "breadth: expect comparison: an enum literal side, or no literal side, not reported: either may be a tagged union's tag" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union(enum) { a: u32, b }; test { const u: U = .b; try std.testing.expect(u == .b); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union(enum) { a: u32, b }; test { const u: U = .b; const t: std.meta.Tag(U) = .b; try std.testing.expect(u == t); }", 0);
+test "expect comparison: an enum literal side, or no literal side, not reported: either may be a tagged union's tag" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const U = union(enum) { a: u32, b }; test { const u: U = .b; try std.testing.expect(u == .b); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const U = union(enum) { a: u32, b }; test { const u: U = .b; const t: std.meta.Tag(U) = .b; try std.testing.expect(u == t); }", 0);
 }
 
-test "breadth: expect comparison: beside null, a payload expectEqual may refuse is not reported; a primitive's or a pointer's is" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?U { return null; } test { const u: ?U = find(); try std.testing.expect(u == null); try std.testing.expect((null) == u); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?*const U { return null; } fn next() ?u8 { return null; } test { const u: ?*const U = find(); const n: ?u8 = next(); try std.testing.expect(u == null); try std.testing.expect(n == null); }", 2);
-    try breadth.expectNotReached(check, "const std = @import(\"std\"); fn next() ?u8 { return null; } test { try std.testing.expect(next() == null); }", 1);
+test "expect comparison: beside null, a payload expectEqual may refuse is not reported; a primitive's or a pointer's is" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?U { return null; } test { const u: ?U = find(); try std.testing.expect(u == null); try std.testing.expect((null) == u); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); const U = union { a: u32, b: f32 }; fn find() ?*const U { return null; } fn next() ?u8 { return null; } test { const u: ?*const U = find(); const n: ?u8 = next(); try std.testing.expect(u == null); try std.testing.expect(n == null); }", 2);
+    try one_rule.expectNotReached(check, "const std = @import(\"std\"); fn next() ?u8 { return null; } test { try std.testing.expect(next() == null); }", 1);
 }

@@ -49,8 +49,8 @@ pub const Rule = enum(u16) {
     P005 = 44,
     P006 = 45,
     D001 = 46,
-    // The breadth rules (glint 0.8). Their numbers meet the ones above (Z042 and P003, Z046 and
-    // D001), so their ids are 100 + the number for a Z, 200 + the number for a P.
+    // The numbers of the rules below meet the ones above (Z042 and P003, Z046 and D001), so their
+    // ids are 100 + the number for a Z, 200 + the number for a P.
     Z035 = 135,
     Z036 = 136,
     Z037 = 137,

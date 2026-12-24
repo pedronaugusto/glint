@@ -44,12 +44,12 @@ fn neverError(tree: *const Ast, node: Ast.Node.Index) bool {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: dead errdefer: in a void, an integer or an optional function reported; an error union's not" {
-    try breadth.expectFindings(check, "fn g() void {} pub fn f() void { errdefer g(); }", 1);
-    try breadth.expectFindings(check, "fn g() void {} pub fn f() ?u8 { errdefer g(); return null; }", 1);
-    try breadth.expectFindings(check, "fn g() void {} pub fn f() !void { errdefer g(); }", 0);
-    try breadth.expectFindings(check, "fn g() void {} pub fn f() error{X}!u8 { errdefer g(); return 1; }", 0);
-    try breadth.expectFindings(check, "const R = error{X}!u8; fn g() void {} pub fn f() R { errdefer g(); return 1; }", 0);
+test "dead errdefer: in a void, an integer or an optional function reported; an error union's not" {
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() void { errdefer g(); }", 1);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() ?u8 { errdefer g(); return null; }", 1);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() !void { errdefer g(); }", 0);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() error{X}!u8 { errdefer g(); return 1; }", 0);
+    try one_rule.expectFindings(check, "const R = error{X}!u8; fn g() void {} pub fn f() R { errdefer g(); return 1; }", 0);
 }

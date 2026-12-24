@@ -47,14 +47,14 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: discarded count: a partial read or write's count dropped, reported; the All forms and a kept count not" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(b: []u8) !void { _ = try std.posix.read(0, b); }", 1);
+test "discarded count: a partial read or write's count dropped, reported; the All forms and a kept count not" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(b: []u8) !void { _ = try std.posix.read(0, b); }", 1);
     // A plain run: a method's receiver is typed by no compilation, so its callee is not known: silent.
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.write(b); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(r: *std.Io.Reader, b: []u8) void { _ = r.readSliceShort(b) catch 0; }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(r: *std.Io.Reader, b: []u8) !void { _ = try r.readSliceShort(b); }", 0);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(w: *std.Io.Writer, b: []const u8) !usize { try w.writeAll(b); return try w.write(b); }", 0);
-    try breadth.expectFindings(check, "fn read(b: []u8) !usize { return b.len; } pub fn f(b: []u8) !void { _ = try read(b); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(w: *std.Io.Writer, b: []const u8) !void { _ = try w.write(b); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(r: *std.Io.Reader, b: []u8) void { _ = r.readSliceShort(b) catch 0; }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(r: *std.Io.Reader, b: []u8) !void { _ = try r.readSliceShort(b); }", 0);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(w: *std.Io.Writer, b: []const u8) !usize { try w.writeAll(b); return try w.write(b); }", 0);
+    try one_rule.expectFindings(check, "fn read(b: []u8) !usize { return b.len; } pub fn f(b: []u8) !void { _ = try read(b); }", 0);
 }

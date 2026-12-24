@@ -65,12 +65,12 @@ pub fn check(context: *Context) RunError!void {
     try functionLengths(context);
     try Disallowed.check(context);
     try DeadDeclarations.check(context);
-    try breadth(context);
+    try ruleFiles(context);
     try unmappedImports(context);
 }
 
-/// The breadth rules (glint 0.8), each in its own file, each run where it is selected.
-fn breadth(context: *Context) RunError!void {
+/// The rules that have a file each, each run where it is selected.
+fn ruleFiles(context: *Context) RunError!void {
     if (context.config.has(.Z035)) try SameOperands.check(context, .Z035);
     if (context.config.has(.Z036)) try RepeatedCondition.check(context, .Z036);
     if (context.config.has(.Z037)) try NarrowWidened.check(context, .Z037);
@@ -791,9 +791,7 @@ fn underBranch(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool
     return false;
 }
 
-/// P005: each call by meaning (`Typed.calls`) of std's `debug.print`, wherever the file reaches
-/// it from (std imported here, or through another file's alias); a call of a choice one of
-/// which is it is one; one whose callee may be any function is undecided.
+/// P003: each function longer than the lines its file's configuration allows.
 fn functionLengths(self: *Context) RunError!void {
     if (!self.config.has(.P003)) return;
     const file = self.project.at(self.file).file;

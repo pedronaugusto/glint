@@ -67,39 +67,39 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: narrow counter: a u8 counter to a u16 or usize bound reported; as wide, or another step, not" {
-    try breadth.expectFindings(check, "pub fn f(n: u16) void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: usize) void { var i: u8 = 0; while (n > i) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: u16) void { var i: u16 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "pub fn f(n: usize) void { var i: u32 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "pub fn f(n: u16) void { var i: u8 = 0; var j: u8 = 0; while (i < n) : (j += 1) { i += 1; } }", 0);
+test "narrow counter: a u8 counter to a u16 or usize bound reported; as wide, or another step, not" {
+    try one_rule.expectFindings(check, "pub fn f(n: u16) void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: usize) void { var i: u8 = 0; while (n > i) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: u16) void { var i: u16 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: usize) void { var i: u32 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: u16) void { var i: u8 = 0; var j: u8 = 0; while (i < n) : (j += 1) { i += 1; } }", 0);
     // The largest i32 is the largest u31, and half the largest u32.
-    try breadth.expectFindings(check, "pub fn f(n: i32) void { var i: u31 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "pub fn f(n: u32) void { var i: i32 = 0; while (i < n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "pub fn f(n: isize) void { var i: u15 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: i32) void { var i: u31 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "pub fn f(n: u32) void { var i: i32 = 0; while (i < n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "pub fn f(n: isize) void { var i: u15 = 0; while (i < n) : (i += 1) {} }", 0);
     // A constant bound the counter holds through its last step, and one it does not.
-    try breadth.expectFindings(check, "const n: usize = 10; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i <= n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "const n: usize = 10; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i <= n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "const n: usize = 255; pub fn f() void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 0);
 }
 
-test "breadth: narrow counter: a loop that runs as the program compiles is not reported" {
-    try breadth.expectFindings(check, "pub fn f(comptime n: usize) u32 { comptime var total: u32 = 0; comptime var i: u8 = 0; inline while (i < n) : (i += 1) total += i; return total; }", 0);
-    try breadth.expectFindings(check, "pub fn f(comptime n: usize) u32 { return comptime blk: { var total: u32 = 0; var i: u8 = 0; while (i < n) : (i += 1) total += i; break :blk total; }; }", 0);
-    try breadth.expectFindings(check, "pub fn G(comptime n: usize) type { var i: u8 = 0; while (i < n) : (i += 1) {} return [i]u8; }", 0);
-    try breadth.expectFindings(check, "pub fn f(comptime n: usize) void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "test { var n: usize = 9; n += 1; var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
+test "narrow counter: a loop that runs as the program compiles is not reported" {
+    try one_rule.expectFindings(check, "pub fn f(comptime n: usize) u32 { comptime var total: u32 = 0; comptime var i: u8 = 0; inline while (i < n) : (i += 1) total += i; return total; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(comptime n: usize) u32 { return comptime blk: { var total: u32 = 0; var i: u8 = 0; while (i < n) : (i += 1) total += i; break :blk total; }; }", 0);
+    try one_rule.expectFindings(check, "pub fn G(comptime n: usize) type { var i: u8 = 0; while (i < n) : (i += 1) {} return [i]u8; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(comptime n: usize) void { var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "test { var n: usize = 9; n += 1; var i: u8 = 0; while (i < n) : (i += 1) {} }", 1);
 }
 
-test "breadth: narrow counter: a counter of any width Zig has is read, against a constant bound" {
+test "narrow counter: a counter of any width Zig has is read, against a constant bound" {
     // The most a u128 holds.
     const most = "(1 << 64) * 18446744073709551615 + 18446744073709551615";
-    try breadth.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: u128 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: i129 = 0; while (i < n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u128 = 0; while (i <= n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u200 = 0; while (i <= n) : (i += 1) {} }", 0);
-    try breadth.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: i0 = 0; while (i < n) : (i += 1) {} }", 1);
-    try breadth.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: u0 = 0; while (i < n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: u128 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "const n: u256 = 10; pub fn f() void { var i: i129 = 0; while (i < n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u128 = 0; while (i <= n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u200 = 0; while (i <= n) : (i += 1) {} }", 0);
+    try one_rule.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: i0 = 0; while (i < n) : (i += 1) {} }", 1);
+    try one_rule.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: u0 = 0; while (i < n) : (i += 1) {} }", 1);
 }

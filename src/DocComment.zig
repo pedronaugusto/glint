@@ -94,17 +94,17 @@ pub fn publicPath(tree: *const Ast, model: *const Model, node: Ast.Node.Index) b
     return true;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: doc comment: a public declaration on the surface without one reported; documented, private, nested in a private type not" {
-    try breadth.expectFindings(check, "pub fn f() void {}\npub const x: u32 = 1;", 2);
-    try breadth.expectFindings(check, "/// Does f.\npub fn f() void {}\n/// One.\npub const x: u32 = 1;", 0);
-    try breadth.expectFindings(check, "fn f() void {}\nconst x: u32 = 1;", 0);
-    try breadth.expectFindings(check, "/// S.\npub const S = struct {\n    pub fn g() void {}\n    /// Documented.\n    pub fn h() void {}\n};", 1);
-    try breadth.expectFindings(check, "const S = struct {\n    pub fn g() void {}\n};\n/// Uses S.\npub fn f() void { S.g(); }", 0);
+test "doc comment: a public declaration on the surface without one reported; documented, private, nested in a private type not" {
+    try one_rule.expectFindings(check, "pub fn f() void {}\npub const x: u32 = 1;", 2);
+    try one_rule.expectFindings(check, "/// Does f.\npub fn f() void {}\n/// One.\npub const x: u32 = 1;", 0);
+    try one_rule.expectFindings(check, "fn f() void {}\nconst x: u32 = 1;", 0);
+    try one_rule.expectFindings(check, "/// S.\npub const S = struct {\n    pub fn g() void {}\n    /// Documented.\n    pub fn h() void {}\n};", 1);
+    try one_rule.expectFindings(check, "const S = struct {\n    pub fn g() void {}\n};\n/// Uses S.\npub fn f() void { S.g(); }", 0);
 }
 
-test "breadth: doc comment: a file only another file imports is on the surface only through a pub import" {
+test "doc comment: a file only another file imports is on the surface only through a pub import" {
     const gpa = std.testing.allocator;
     const cases = [_]struct { []const u8, usize }{
         .{ "/// Lib.\npub const lib = @import(\"lib.zig\");", 1 },
@@ -116,7 +116,7 @@ test "breadth: doc comment: a file only another file imports is on the surface o
             .{ .name = "lib.zig", .bytes = "pub fn g() void {}" },
         }, &.{.{ .from = 0, .target = 1, .spelling = "lib.zig" }}, .{});
         defer project.deinit();
-        var found = try breadth.run(gpa, &project, project.sources[1].id, check);
+        var found = try one_rule.run(gpa, &project, project.sources[1].id, check);
         defer found.deinit(gpa);
         try std.testing.expectEqual(case[1], found.messages.items.len);
     }

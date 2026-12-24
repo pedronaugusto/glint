@@ -75,23 +75,23 @@ fn inRuntimeFunction(tree: *const Ast, model: *const @import("Model.zig"), node:
     return false;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: large stack array: a local var over the limit reported; a const, a small one, a container's, a type function's not" {
-    try breadth.expectFindings(check, "pub fn f() u8 { var buf: [1 << 20]u8 = undefined; buf[0] = 1; return buf[0]; }", 1);
-    try breadth.expectFindings(check, "pub fn f() u32 { var buf: [256][256]u32 = undefined; buf[0][0] = 1; return buf[0][0]; }", 1);
-    try breadth.expectFindings(check, "pub fn f() u8 { var buf: [4096]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
-    try breadth.expectFindings(check, "pub fn f() u8 { const buf: [1 << 20]u8 = @splat(0); return buf[0]; }", 0);
-    try breadth.expectFindings(check, "var buf: [1 << 20]u8 = undefined; pub fn f() u8 { return buf[0]; }", 0);
-    try breadth.expectFindings(check, "pub fn T() type { var n: [1 << 20]u8 = undefined; _ = &n; return u8; }", 0);
-    try breadth.expectFindings(check, "const N = 1 << 20; pub fn f() u8 { var buf: [N]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
+test "large stack array: a local var over the limit reported; a const, a small one, a container's, a type function's not" {
+    try one_rule.expectFindings(check, "pub fn f() u8 { var buf: [1 << 20]u8 = undefined; buf[0] = 1; return buf[0]; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() u32 { var buf: [256][256]u32 = undefined; buf[0][0] = 1; return buf[0][0]; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() u8 { var buf: [4096]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
+    try one_rule.expectFindings(check, "pub fn f() u8 { const buf: [1 << 20]u8 = @splat(0); return buf[0]; }", 0);
+    try one_rule.expectFindings(check, "var buf: [1 << 20]u8 = undefined; pub fn f() u8 { return buf[0]; }", 0);
+    try one_rule.expectFindings(check, "pub fn T() type { var n: [1 << 20]u8 = undefined; _ = &n; return u8; }", 0);
+    try one_rule.expectFindings(check, "const N = 1 << 20; pub fn f() u8 { var buf: [N]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
 }
 
-test "breadth: large stack array: the limit is the configuration's" {
+test "large stack array: the limit is the configuration's" {
     var tight: @import("Rule.zig").Config = .none();
     tight.max_stack_array = 1024;
-    try breadth.expectFindingsWith(check, tight, "pub fn f() u8 { var buf: [4096]u8 = undefined; buf[0] = 1; return buf[0]; }", 1);
+    try one_rule.expectFindingsWith(check, tight, "pub fn f() u8 { var buf: [4096]u8 = undefined; buf[0] = 1; return buf[0]; }", 1);
     var loose: @import("Rule.zig").Config = .none();
     loose.max_stack_array = 2 << 20;
-    try breadth.expectFindingsWith(check, loose, "pub fn f() u8 { var buf: [1 << 20]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
+    try one_rule.expectFindingsWith(check, loose, "pub fn f() u8 { var buf: [1 << 20]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
 }

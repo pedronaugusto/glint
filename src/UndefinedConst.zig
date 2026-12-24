@@ -106,25 +106,25 @@ fn readsLength(c: *Context, tree: *const Ast, holder: Ast.Node.Index, written: ?
     return if (read) .yes else .no;
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: undefined const: a constant read as a value reported; one read only in @TypeOf, or a var, not" {
-    try breadth.expectFindings(check, "pub fn f() u32 { const x: u32 = undefined; return x; }", 1);
-    try breadth.expectFindings(check, "const S = struct { f: u8 }; pub fn f() type { const x: S = undefined; return @TypeOf(x.f); }", 0);
-    try breadth.expectFindings(check, "pub fn f() u32 { var x: u32 = undefined; x = 1; return x; }", 0);
-    try breadth.expectFindings(check, "const scratch: [16]u8 = undefined; pub fn f() usize { return scratch.len; }", 0);
-    try breadth.expectFindings(check, "const scratch: [16]u8 = undefined; pub fn f() u8 { return scratch[0]; }", 1);
+test "undefined const: a constant read as a value reported; one read only in @TypeOf, or a var, not" {
+    try one_rule.expectFindings(check, "pub fn f() u32 { const x: u32 = undefined; return x; }", 1);
+    try one_rule.expectFindings(check, "const S = struct { f: u8 }; pub fn f() type { const x: S = undefined; return @TypeOf(x.f); }", 0);
+    try one_rule.expectFindings(check, "pub fn f() u32 { var x: u32 = undefined; x = 1; return x; }", 0);
+    try one_rule.expectFindings(check, "const scratch: [16]u8 = undefined; pub fn f() usize { return scratch.len; }", 0);
+    try one_rule.expectFindings(check, "const scratch: [16]u8 = undefined; pub fn f() u8 { return scratch[0]; }", 1);
 }
 
-test "breadth: undefined const: a length a part's type states and an address taken read no byte; a slice's length and a member through a pointer do" {
-    try breadth.expectFindings(check, "const S = struct { path: [108]u8 }; const probe: S = undefined; pub fn f() usize { return probe.path.len; }", 0);
-    try breadth.expectFindings(check, "const Buffer = [16]u8; const scratch: Buffer = undefined; pub fn f() usize { return scratch.len; }", 0);
-    try breadth.expectFindings(check, "const p: *const [4]u8 = undefined; pub fn f() usize { return p.len; }", 0);
-    try breadth.expectFindings(check, "const N = struct { n: u32 }; const tombstone: N = undefined; pub fn f(p: *const N) bool { return p == &tombstone or &p.n == &tombstone.n; }", 0);
-    try breadth.expectFindings(check, "const none: [0]u8 = undefined; pub fn f() []const u8 { return none[0..]; }", 0);
-    try breadth.expectFindings(check, "const s: []const u8 = undefined; pub fn f() usize { return s.len; }", 1);
-    try breadth.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f() usize { return s.len; }", 1);
-    try breadth.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f(p: *const usize) bool { return p == &s.len or p == &(s.len); }", 0);
-    try breadth.expectFindings(check, "const N = struct { n: u32 }; const p: *const N = undefined; pub fn f() *const u32 { return &p.n; }", 1);
-    try breadth.expectFindings(check, "const S = struct { path: [108]u8 }; const probe: S = undefined; pub fn f(i: usize) u8 { return probe.path[i]; }", 1);
+test "undefined const: a length a part's type states and an address taken read no byte; a slice's length and a member through a pointer do" {
+    try one_rule.expectFindings(check, "const S = struct { path: [108]u8 }; const probe: S = undefined; pub fn f() usize { return probe.path.len; }", 0);
+    try one_rule.expectFindings(check, "const Buffer = [16]u8; const scratch: Buffer = undefined; pub fn f() usize { return scratch.len; }", 0);
+    try one_rule.expectFindings(check, "const p: *const [4]u8 = undefined; pub fn f() usize { return p.len; }", 0);
+    try one_rule.expectFindings(check, "const N = struct { n: u32 }; const tombstone: N = undefined; pub fn f(p: *const N) bool { return p == &tombstone or &p.n == &tombstone.n; }", 0);
+    try one_rule.expectFindings(check, "const none: [0]u8 = undefined; pub fn f() []const u8 { return none[0..]; }", 0);
+    try one_rule.expectFindings(check, "const s: []const u8 = undefined; pub fn f() usize { return s.len; }", 1);
+    try one_rule.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f() usize { return s.len; }", 1);
+    try one_rule.expectFindings(check, "const S = struct { len: usize }; const s: S = undefined; pub fn f(p: *const usize) bool { return p == &s.len or p == &(s.len); }", 0);
+    try one_rule.expectFindings(check, "const N = struct { n: u32 }; const p: *const N = undefined; pub fn f() *const u32 { return &p.n; }", 1);
+    try one_rule.expectFindings(check, "const S = struct { path: [108]u8 }; const probe: S = undefined; pub fn f(i: usize) u8 { return probe.path[i]; }", 1);
 }

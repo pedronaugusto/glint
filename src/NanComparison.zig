@@ -29,10 +29,10 @@ fn isNan(c: *Context, rule: Rule, tree: *const Ast, node: Ast.Node.Index) Contex
     return Governed.callsStd(c, rule, at, "math.nan");
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: nan comparison: a comparison with std.math.nan reported; isNan and another call not" {
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(x: f64) bool { return x == std.math.nan(f64) or std.math.nan(f64) != x; }", 2);
-    try breadth.expectFindings(check, "const std = @import(\"std\"); pub fn f(x: f64) bool { return std.math.isNan(x); }", 0);
-    try breadth.expectFindings(check, "fn nan(comptime T: type) T { return 0; } pub fn f(x: f64) bool { return x == nan(f64); }", 0);
+test "nan comparison: a comparison with std.math.nan reported; isNan and another call not" {
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(x: f64) bool { return x == std.math.nan(f64) or std.math.nan(f64) != x; }", 2);
+    try one_rule.expectFindings(check, "const std = @import(\"std\"); pub fn f(x: f64) bool { return std.math.isNan(x); }", 0);
+    try one_rule.expectFindings(check, "fn nan(comptime T: type) T { return 0; } pub fn f(x: f64) bool { return x == nan(f64); }", 0);
 }

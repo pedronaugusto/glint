@@ -68,40 +68,40 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-const breadth = @import("breadth_test.zig");
+const one_rule = @import("one_rule_test.zig");
 
-test "breadth: same operands: each form reported, a float compared with itself and an operand that runs code not" {
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: bool) bool { return a == a or (b and b); }", 2);
-    try breadth.expectFindings(check, "pub fn f(a: u32) u32 { return (a ^ a) | (a & a); }", 2);
-    try breadth.expectFindings(check, "pub fn f(a: u32) u32 { return a - a; }", 1);
-    try breadth.expectFindings(check, "pub fn f(x: f64) bool { return x != x; }", 0);
-    try breadth.expectFindings(check, "pub fn f(x: f64) f64 { return x - x; }", 0);
-    try breadth.expectFindings(check, "fn g() u32 { return 1; } pub fn f() bool { return g() == g(); }", 0);
-    try breadth.expectFindings(check, "pub fn f(g: ?*const fn () bool) bool { return g.?() and g.?(); }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: ?bool) bool { return a.? and a.?; }", 1);
-    try breadth.expectFindings(check, "pub fn f() bool { return asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)) and asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)); }", 0);
-    try breadth.expectFindings(check, "pub fn f(p: *u32) bool { return p.* == p.*; }", 0);
+test "same operands: each form reported, a float compared with itself and an operand that runs code not" {
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: bool) bool { return a == a or (b and b); }", 2);
+    try one_rule.expectFindings(check, "pub fn f(a: u32) u32 { return (a ^ a) | (a & a); }", 2);
+    try one_rule.expectFindings(check, "pub fn f(a: u32) u32 { return a - a; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) bool { return x != x; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(x: f64) f64 { return x - x; }", 0);
+    try one_rule.expectFindings(check, "fn g() u32 { return 1; } pub fn f() bool { return g() == g(); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(g: ?*const fn () bool) bool { return g.?() and g.?(); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: ?bool) bool { return a.? and a.?; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() bool { return asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)) and asm volatile (\"rdrand\" : [r] \"=r\" (-> bool)); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(p: *u32) bool { return p.* == p.*; }", 0);
     // A comparison whose operand's type is not written is not read.
-    try breadth.expectFindings(check, "pub fn f(a: anytype) bool { return a == a; }", 0);
-    try breadth.expectFindings(check, "pub fn f(a: u32, b: u32) bool { return a == b; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: anytype) bool { return a == a; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u32, b: u32) bool { return a == b; }", 0);
 }
 
-test "breadth: same operands: a self-assignment and a swap written without a temporary" {
-    try breadth.expectFindings(check, "pub fn f() void { var x: u32 = 1; x = x; _ = &x; }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; a = b; b = a; _ = &a; _ = &b; }", 1);
-    try breadth.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; const t = a; a = b; b = t; _ = &a; _ = &b; }", 0);
-    try breadth.expectFindings(check, "pub fn f(s: *[2]u32) void { s[0] = s[1]; s[1] = s[0]; }", 1);
+test "same operands: a self-assignment and a swap written without a temporary" {
+    try one_rule.expectFindings(check, "pub fn f() void { var x: u32 = 1; x = x; _ = &x; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; a = b; b = a; _ = &a; _ = &b; }", 1);
+    try one_rule.expectFindings(check, "pub fn f() void { var a: u32 = 1; var b: u32 = 2; const t = a; a = b; b = t; _ = &a; _ = &b; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(s: *[2]u32) void { s[0] = s[1]; s[1] = s[0]; }", 1);
 }
 
-test "breadth: same operands: a member or an element read through a pointer to volatile memory is not reported, through any other it is" {
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) void { r.s = r.s; }", 0);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) u32 { return r.s | r.s; }", 0);
-    try breadth.expectFindings(check, "pub fn f(p: [*]volatile u32) void { p[0] = p[0]; p[1] = p[2]; p[2] = p[1]; }", 0);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *volatile R) void { p[0].s = p[0].s; }", 0);
+test "same operands: a member or an element read through a pointer to volatile memory is not reported, through any other it is" {
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) void { r.s = r.s; }", 0);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *volatile R) u32 { return r.s | r.s; }", 0);
+    try one_rule.expectFindings(check, "pub fn f(p: [*]volatile u32) void { p[0] = p[0]; p[1] = p[2]; p[2] = p[1]; }", 0);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *volatile R) void { p[0].s = p[0].s; }", 0);
     // A pointer whose type is not written, and a field's, which only a compilation gives.
-    try breadth.expectFindings(check, "pub fn f(r: anytype) void { r.s = r.s; }", 0);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; const B = struct { r: *volatile R }; pub fn f(b: B) void { b.r.s = b.r.s; }", 0);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) void { r.s = r.s; }", 1);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f() void { var r: R = .{ .s = 1 }; r.s = r.s; }", 1);
-    try breadth.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *R) void { p[0].s = p[0].s; }", 1);
+    try one_rule.expectFindings(check, "pub fn f(r: anytype) void { r.s = r.s; }", 0);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; const B = struct { r: *volatile R }; pub fn f(b: B) void { b.r.s = b.r.s; }", 0);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) void { r.s = r.s; }", 1);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f() void { var r: R = .{ .s = 1 }; r.s = r.s; }", 1);
+    try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *R) void { p[0].s = p[0].s; }", 1);
 }
