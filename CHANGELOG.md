@@ -61,6 +61,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `glint.follow` that runs out of memory leaves the root to be followed again and freed once: a copy it had freed stayed in the root.
 - Z051 compares what the counter and the bound can hold, not their widths: a `u31` counter to an `i32` bound cannot overflow and was reported, an `i32` counter to a `u32` bound can and was not.
 - Z055 reads the files on the public surface, as Z045 does: a `pub fn` of a file no public declaration leads to was reported.
+- `.freed_each` reads the iterator a loop names by its declaration: another function's `it` from a `keyIterator` made this one's entries or values read as keys.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23

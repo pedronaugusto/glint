@@ -10,6 +10,7 @@ const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
+const Model = @import("Model.zig");
 
 const Element = enum { array, keys };
 
@@ -23,7 +24,7 @@ pub fn check(c: *Context, rule: Rule, why: []const u8) Context.Error!void {
             if (freesEach(tree, loop.ast.then_expr, capture, .array)) try c.at(rule, tree.nodeMainToken(node), why);
         } else if (tree.fullWhile(node)) |loop| {
             const capture = captured(tree, loop.payload_token orelse continue) orelse continue;
-            const keys = keyIterated(tree, loop.ast.cond_expr);
+            const keys = keyIterated(tree, &c.project.at(c.file).model, loop.ast.cond_expr);
             if (freesEach(tree, loop.ast.then_expr, capture, if (keys) .array else .keys)) try c.at(rule, tree.nodeMainToken(node), why);
         }
     }
@@ -37,24 +38,18 @@ fn captured(tree: *const Ast, token: Ast.TokenIndex) ?[]const u8 {
 }
 
 /// Whether the loop condition is `X.next()` on an iterator made by `.keyIterator()`, in the
-/// condition itself or bound to a local the function made from one.
-fn keyIterated(tree: *const Ast, condition: Ast.Node.Index) bool {
+/// condition itself or in the value of the variable it names.
+fn keyIterated(tree: *const Ast, model: *const Model, condition: Ast.Node.Index) bool {
     var buffer: [1]Ast.Node.Index = undefined;
     const call = tree.fullCall(&buffer, condition) orelse return false;
     if (!fieldNamed(tree, call.ast.fn_expr, "next")) return false;
     const receiver = tree.nodeData(call.ast.fn_expr).node_and_token[0];
     if (madeBy(tree, receiver, "keyIterator")) return true;
     if (tree.nodeTag(receiver) != .identifier) return false;
-    const name = tree.tokenSlice(tree.nodeMainToken(receiver));
-    // A local of the same name made from a keyIterator before the loop.
-    for (0..tree.nodes.len) |i| {
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        const declaration = tree.fullVarDecl(node) orelse continue;
-        if (tree.firstToken(node) > tree.firstToken(condition)) continue;
-        if (!std.mem.eql(u8, tree.tokenSlice(declaration.ast.mut_token + 1), name)) continue;
-        if (madeBy(tree, declaration.ast.init_node.unwrap() orelse continue, "keyIterator")) return true;
-    }
-    return false;
+    const reference = model.reference(receiver) orelse return false;
+    const declared = model.declarations[@backingInt(reference.declaration orelse return false)];
+    const variable = tree.fullVarDecl(declared.node) orelse return false;
+    return madeBy(tree, variable.ast.init_node.unwrap() orelse return false, "keyIterator");
 }
 
 fn madeBy(tree: *const Ast, node: Ast.Node.Index, method: []const u8) bool {
@@ -132,6 +127,9 @@ test "breadth: owned elements: an array of owned pointers or slices and a map ow
     // A map's keys freed through its entries, and through a key iterator.
     try expectFindings("pub fn f(gpa: anytype, map: anytype) void { var it = map.iterator(); while (it.next()) |entry| gpa.free(entry.key_ptr.*); }", 1);
     try expectFindings("pub fn f(gpa: anytype, map: anytype) void { var it = map.keyIterator(); while (it.next()) |key| gpa.free(key.*); }", 1);
+    // Another function's iterator of the same name is not the loop's.
+    try expectFindings("fn a(m: anytype) void { var it = m.keyIterator(); _ = it.next(); } pub fn f(gpa: anytype, m: anytype) void { var it = m.iterator(); while (it.next()) |entry| gpa.free(entry.key_ptr.*); }", 1);
+    try expectFindings("fn a(m: anytype) void { var it = m.keyIterator(); _ = it.next(); } pub fn f(gpa: anytype, m: anytype) void { var it = m.valueIterator(); while (it.next()) |v| gpa.free(v.*); }", 0);
     // Values freed through entries, a pointer capture, another name freed, a loop that frees nothing.
     try expectFindings("pub fn f(gpa: anytype, map: anytype) void { var it = map.iterator(); while (it.next()) |entry| gpa.free(entry.value_ptr.*); }", 0);
     try expectFindings("pub fn f(gpa: anytype, list: anytype) void { for (list.items) |*item| gpa.destroy(item); }", 0);
