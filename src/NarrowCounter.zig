@@ -50,7 +50,6 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // A bound the program states, which the counter holds through its last step: the
         // loop ends before the counter can overflow.
         if (Written.constantInteger(tree, model, bound)) |limit| if (Written.constantInteger(tree, model, tree.nodeData(step).node_and_node[1])) |by| {
-
             // Past 128 bits it holds the sum of any bound and step read here.
             if (bits > 128) continue;
             const max: u128 = if (bits == 128) std.math.maxInt(u128) else (@as(u128, 1) << @intCast(bits)) - 1;
