@@ -256,9 +256,9 @@ const Walk = struct {
     }
 
     /// What of `function`'s own frame the written value is a pointer into: a local of its body
-    /// (a `var`, or a `const` known only at run time; not `comptime`), by `&x`, `&x.f`, `&x[i]` of
-    /// a value `x` that is no pointer or by a slice of an array `x`; or a literal of run-time
-    /// values whose address is taken, outside an `inline fn`.
+    /// (a `var`, or a `const` known only at run time; not `comptime`), by `&x`, by `&x.f` or `&x[i]`
+    /// where `x` and each member on the way is held by value, or by a slice of an array `x`; or a
+    /// literal of run-time values whose address is taken, outside an `inline fn`.
     fn frameAddress(self: Walk, written: Ast.Node.Index, function: Ast.Node.Index) Context.Error!?Frame {
         const tree = self.tree;
         const node = syntax.ungrouped(tree, written);
@@ -270,15 +270,13 @@ const Walk = struct {
                     if (self.inlined(function) or !self.runTime(at, function, 0)) return null;
                     return .literal;
                 }
-                var steps: usize = 0;
-                while (true) : (steps += 1) switch (tree.nodeTag(at)) {
-                    .field_access => at = syntax.ungrouped(tree, tree.nodeData(at).node_and_token[0]),
-                    .array_access => at = syntax.ungrouped(tree, tree.nodeData(at).node_and_node[0]),
-                    else => break,
-                };
+                const place = at;
+                while (self.holderOf(at)) |holder| at = holder;
                 const d = self.variable(at, function) orelse return null;
-                // A path through a pointer the local holds reaches the pointed memory.
-                if (steps != 0 and !try self.held(at, false)) return null;
+                // Zig follows a pointer a holder on the path is, the local or a member of it, and
+                // indexes through a slice: the part is in the frame where each holder is a value.
+                at = place;
+                while (self.holderOf(at)) |holder| : (at = holder) if (!try self.held(holder, false)) return null;
                 return .{ .local = d };
             },
             .slice_open, .slice, .slice_sentinel => {
@@ -288,6 +286,15 @@ const Walk = struct {
             },
             else => return null,
         }
+    }
+
+    /// What the member or the element at `node` is read of; null for any other node.
+    fn holderOf(self: Walk, node: Ast.Node.Index) ?Ast.Node.Index {
+        return syntax.ungrouped(self.tree, switch (self.tree.nodeTag(node)) {
+            .field_access => self.tree.nodeData(node).node_and_token[0],
+            .array_access => self.tree.nodeData(node).node_and_node[0],
+            else => return null,
+        });
     }
 
     /// The local an identifier names, declared in `function`'s body, not `comptime`: a `var`, or a
@@ -408,17 +415,17 @@ const Walk = struct {
         return false;
     }
 
-    /// Whether the local's value is held in its own memory in every build: its type is known
-    /// and no pointer (`array`, an array). A local in code no compiled root holds is no pass:
-    /// its site is counted not reached (`Context.unknownAt`).
-    fn held(self: Walk, identifier: Ast.Node.Index, array: bool) Context.Error!bool {
-        const value = try self.c.resolveIn(self.c.file, identifier);
+    /// Whether the value of `holder`, a local or a part of one, is held in the local's own memory
+    /// in every build: its type is known and no pointer (`array`, an array). One in code no
+    /// compiled root holds is no pass: its site is counted not reached (`Context.unknownAt`).
+    fn held(self: Walk, holder: Ast.Node.Index, array: bool) Context.Error!bool {
+        const value = try self.c.resolveIn(self.c.file, holder);
         var each: Typed.Join = .{};
         for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
             .array => true,
             .instance, .primitive, .optional, .error_union => !array,
             .unknown => |why| blk: {
-                if (why == .not_reached) try self.c.unknownAt(self.rule, self.tree.nodeMainToken(identifier), why);
+                if (why == .not_reached) try self.c.unknownAt(self.rule, self.tree.nodeMainToken(holder), why);
                 break :blk null;
             },
             .alternatives => unreachable, // unreachable: valueParts gives no choice as a part

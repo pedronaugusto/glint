@@ -37,6 +37,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - A file whose statements nest with no bracket left open is refused before std's parser runs out of stack on it: the budget (1,024 tokens) started again at every bracket, so operators before each of 128 parentheses, a long `[][]T`, `a()()()` or chain of `else if` passed it, and any closing bracket closed any open one. It counts the tokens of all statements open at once, a closed bracket as one, and what stood within the old budget and does not nest so is read as before.
 - A slice's `len` and `ptr`, and an array's `len`, are the language's, whatever the element declares: `items.len` of a `[]S` whose `S` has a deprecated `len` was Z011's, and the same of a banned member was the ban's. `Typed.containersOf` answers no container for a slice, a many-item pointer or an array, and `Typed.definition` answers `.none` for such a member.
+- P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23
 

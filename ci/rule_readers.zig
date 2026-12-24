@@ -37,6 +37,7 @@ const allowed = [_]Allowed{
     .{ .file = "src/Builtins.zig", .function = "unusedImports", .reason = "a member read is written `a.b` or `@field` (read apart by Typed.reflected); Typed.definition decides what each names" },
     .{ .file = "src/Builtins.zig", .function = "privateType", .reason = "Z012 judges a signature as written: a type written there is what callers must name; each name is decided by Typed.definition" },
     .{ .file = "src/Escapes.zig", .function = "Walk.frameAddress", .reason = "Zig makes a pointer into a frame only by `&` or slicing a local, as the statement writes it; the local's type is the compilation's (Walk.held)" },
+    .{ .file = "src/Escapes.zig", .function = "Walk.holderOf", .reason = "the path of the place an address is taken of, as written; whether each holder on it is held by value is the compilation's (Walk.held)" },
     .{ .file = "src/Escapes.zig", .function = "Walk.outlives", .reason = "the place a statement stores into, as written: a container's variable or a path through a parameter, each named by the binder" },
     .{ .file = "src/BuildOption.zig", .function = "check", .reason = "a build script is the file Zig's build runner reads, named `build.zig`: a file's name, no declaration's" },
     .{ .file = "src/UndefinedConst.zig", .function = "readsValue", .reason = "what is written around a constant's name, as written: a `.len`, `&` or a slice of it reads no byte of it; the holder's type decides a `.len` (readsLength)" },
