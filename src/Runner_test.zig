@@ -1188,6 +1188,16 @@ test "A013's drop-in fix spells the answer through the file's own import of the 
     try std.testing.expectEqualStrings("pub const std = @import(\"std\");\nconst contract = @import(\"aegis\");\npub fn f(x: u8) void { contract.assert.invariant(x > 1, \"x > 1\"); }\n", try dropInFixed(arena.allocator(), public, 1));
 }
 
+test "A013's drop-in fix adds its import after the file's `//!` comment, under a license line and in a file that makes none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = "const assert = @import(\"std\").debug.assert;\npub fn f(x: u8) void { assert(x > 1); }\n";
+    const fixed = "const aegis = @import(\"aegis\");\nconst assert = aegis.assert.invariant;\npub fn f(x: u8) void { assert(x > 1, \"x > 1\"); }\n";
+    inline for ([_][]const u8{ "", "// License: MIT\n//! Checks.\n", "\n//! Checks,\n//! twice.\n", "// License: MIT\n" }) |head| {
+        try std.testing.expectEqualStrings(head ++ fixed, try dropInFixed(arena.allocator(), head ++ program, 1));
+    }
+}
+
 test "A013's drop-in fix adds the message after the line of a multiline string that ends the call's arguments" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

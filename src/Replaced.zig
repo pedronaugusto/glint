@@ -703,8 +703,9 @@ fn answerSpelling(c: *Context, entry: Entry, answer: binding.Decl) Context.Error
     };
 }
 
-/// Where an added import goes: the line after the file's last container-level import, or
-/// after its leading `//!` comment lines where it makes none.
+/// Where an added import goes: the line after the file's last container-level import; where it
+/// makes none, the line after its `//!` comment, which may stand only before the first member, or
+/// the line its first token is on.
 fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Typed.Container) u32 {
     var after: ?u32 = null;
     for (model.declarations) |record| {
@@ -714,12 +715,15 @@ fn importOffset(c: *Context, tree: *const Ast, model: *const Model, root: Typed.
         if (after == null or end > after.?) after = end;
     }
     const bytes = tree.source;
-    var at: usize = after orelse 0;
-    if (after == null) {
-        while (std.mem.startsWith(u8, bytes[at..], "//!")) at = if (std.mem.findScalarPos(u8, bytes, at, '\n')) |newline| newline + 1 else bytes.len;
-        return @intCast(at);
-    }
-    return @intCast(if (std.mem.findScalarPos(u8, bytes, at, '\n')) |newline| newline + 1 else bytes.len);
+    var token: Ast.TokenIndex = 0;
+    if (after == null) while (tree.tokenTag(token) == .container_doc_comment) : (token += 1) {
+        after = tree.tokenToSpan(token).end;
+    };
+    const at = after orelse {
+        const first = tree.tokenToSpan(0).start;
+        return @intCast(if (std.mem.findScalarLast(u8, bytes[0..first], '\n')) |newline| newline + 1 else 0); // safe: a source's offsets are counted in u32
+    };
+    return @intCast(if (std.mem.findScalarPos(u8, bytes, at, '\n')) |newline| newline + 1 else bytes.len); // safe: as above
 }
 
 /// The container alias of the target whose value a site is. Only a private one, so every use
