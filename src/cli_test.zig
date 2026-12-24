@@ -210,9 +210,52 @@ test "completion lexical resource budget refuses a completed run" {
     try std.testing.expectError(error.SourceTooComplex, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "budget", input }, &output.writer, &problems.writer, .{}));
     try expectOutcome(&tmp, "analysis_incomplete");
     // The file is named, with what to do.
-    const said = try a.print("{s}: brackets nested over 256 deep, or an expression of over 1024 tokens, which glint does not read: split it\n", .{input});
+    const said = try a.print("{s}: brackets nested over 256 deep, or a statement of over 1024 tokens, which glint does not read: split it\n", .{input});
     defer a.free(said);
     try std.testing.expectEqualStrings(said, problems.written());
+}
+
+test "the deepest files glint reads are judged by every rule" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const input = try resultPath(a, &tmp, "input.zig");
+    defer a.free(input);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{\"profile\": \"strict\"}" });
+    const config = try resultPath(a, &tmp, "glint.json");
+    defer a.free(config);
+    // Each just below what `File.Limits` refuses: its parts, how many, and what is around them.
+    const Shape = struct { before: []const u8, part: []const u8, count: usize, middle: []const u8 = "", additions: usize = 0, closer: []const u8 = "", after: []const u8 };
+    for ([_]Shape{
+        .{ .before = "pub const x = ", .part = "(", .count = 255, .middle = "1", .additions = 500, .closer = ")", .after = ";\n" },
+        .{ .before = "pub const x = ", .part = "-%", .count = 1000, .after = "@as(u8, 1);\n" },
+        .{ .before = "pub const x = 1", .part = " + 1", .count = 500, .after = ";\n" },
+        .{ .before = "pub const T = ", .part = "[]", .count = 1000, .after = "u8;\n" },
+        .{ .before = "pub const T = ", .part = "fn () ", .count = 500, .after = "void;\n" },
+        .{ .before = "extern fn g() fn () void;\npub fn f() void { g()", .part = "()", .count = 1000, .after = "; }\n" },
+        .{ .before = "pub fn f(a: bool) u8 { return ", .part = "if (a) ", .count = 500, .middle = "1", .after = " else 2; }\n" },
+        .{ .before = "pub fn f(a: bool) void { ", .part = "if (a) ", .count = 500, .after = "{}; }\n" },
+        .{ .before = "pub fn f(a: bool) void { ", .part = "while (a) ", .count = 500, .after = "{}; }\n" },
+        .{ .before = "pub fn f(a: u32) void { if (a == 0) {}", .part = " else if (a == 1) {}", .count = 250, .after = " }\n" },
+        .{ .before = "pub fn f(a: bool) void { ", .part = "if (a) { ", .count = 250, .closer = "}", .after = " }\n" },
+        .{ .before = "", .part = "pub const S = struct { ", .count = 200, .closer = "};", .after = "\n" },
+    }) |shape| {
+        errdefer std.debug.print("the shape: {s}{s}\n", .{ shape.before, shape.part });
+        var text: std.Io.Writer.Allocating = .init(a);
+        defer text.deinit();
+        try text.writer.writeAll(shape.before);
+        try text.writer.splatBytesAll(shape.part, shape.count);
+        try text.writer.writeAll(shape.middle);
+        try text.writer.splatBytesAll(" + 1", shape.additions);
+        try text.writer.splatBytesAll(shape.closer, shape.count);
+        try text.writer.writeAll(shape.after);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = text.written() });
+        var output: std.Io.Writer.Allocating = .init(a);
+        defer output.deinit();
+        // What it finds is no matter here, nor whether each lowers: it ends, and says so.
+        _ = try cli.execute(a, std.testing.io, &.{ "glint", "--config", config, input }, &output.writer, &quiet.writer, .{});
+        try std.testing.expect(output.written().len != 0);
+    }
 }
 
 test "completion help write failure is an output failure" {

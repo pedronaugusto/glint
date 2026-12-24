@@ -806,7 +806,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         if (over) |position| {
             const name = loader.inputs.items[position].name;
             if (err == error.SourceTooComplex)
-                try problems.print("{s}: brackets nested over {d} deep, or an expression of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
+                try problems.print("{s}: brackets nested over {d} deep, or a statement of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
             else
                 try tooLarge(problems, name);
             try problems.flush();

@@ -21,7 +21,9 @@ pub const Limits = struct {
     bytes: usize = 16 * 1024 * 1024,
     nodes: usize = 1_000_000,
     instructions: usize = 2_000_000,
+    /// The most brackets open at once.
     nesting: usize = 256,
+    /// The most tokens in the statements open at once, a closed bracket counted as one.
     expression_tokens: usize = 1024,
 };
 pub const Comment = struct { start: u32, end: u32, line: u32 };
@@ -72,7 +74,7 @@ const Reading = struct { a: std.mem.Allocator, limits: Limits, kind: Kind };
 /// tables, and every line start and comment span this scan records is a position in the source. What the rules read of
 /// them is the tree's, not a peer's choice.
 fn parseSource(reading: Reading, source: [:0]const u8) InitError!Front {
-    try sourceComplexity(source, reading.limits);
+    try sourceComplexity(reading.a, source, reading.limits);
     const tree = try std.zig.Ast.parse(reading.a, source, .{ .mode = reading.kind });
     var lines: std.ArrayList(u32) = .empty;
     try lines.append(reading.a, 0);
@@ -295,37 +297,94 @@ fn scanDigits(s: []const u8, offset: *usize, underscores: *usize, digits: *usize
     };
 }
 
-fn sourceComplexity(source: [:0]const u8, limits: Limits) InitError!void {
-    // Lexical resource budgets, not syntax or type judgments. They keep std's
-    // recursive parse/lowering work bounded even on malformed input.
+/// Refuses what std's parser, its lowering or glint would recurse into too deep, before any of
+/// them reads it: over `limits.nesting` brackets open, or over `limits.expression_tokens` tokens in
+/// the statements open at once.
+///
+/// It reads tokens alone, so it holds for malformed input too. Each of the three may recurse at a
+/// token, and that frame lasts until the statement or the item the token is in ends. So a token
+/// counts until then, and a closed bracket counts one, with all it held given back: `a()()()`,
+/// `[][]T`, `if (a) if (b) c` and a chain of `else if` nest, though none of their brackets stays
+/// open. A bracket closes its own kind alone: at any other the parser reads on in what is open.
+fn sourceComplexity(a: std.mem.Allocator, source: [:0]const u8, limits: Limits) InitError!void {
     var lexer: std.zig.Tokenizer = .init(source);
-    var depth: usize = 0;
-    var expression: usize = 0;
+    // An open bracket: what closes it, and the tokens of the statement it stands in, up to it.
+    const Outer = struct { closer: std.zig.Token.Tag, tokens: usize };
+    var brackets: std.ArrayList(Outer) = .empty;
+    defer brackets.deinit(a);
+    // The tokens of the innermost statement, and of all that are open.
+    var statement: usize = 0;
+    var open: usize = 0;
     var last: std.zig.Token.Tag = .invalid;
+    var payload = false;
     while (true) {
-        const token = lexer.next();
-        if (token.tag == .eof) return;
-        defer last = token.tag;
-        // One literal, however many lines it is written on: std reads them in a loop.
-        if (token.tag == .multiline_string_literal_line and last == .multiline_string_literal_line) continue;
-        switch (token.tag) {
-            .l_paren, .l_bracket, .l_brace => {
-                depth += 1;
-                if (depth > limits.nesting) return error.SourceTooComplex;
-                expression = 0;
-            },
-            .r_paren, .r_bracket, .r_brace => {
-                depth -|= 1;
-                expression = 0;
-            },
-            .semicolon, .comma => expression = 0,
-            .doc_comment, .container_doc_comment => {},
-            else => {
-                expression += 1;
-                if (expression > limits.expression_tokens) return error.SourceTooComplex;
-            },
+        const tag = lexer.next().tag;
+        switch (tag) {
+            .eof => return,
+            .doc_comment, .container_doc_comment => continue,
+            // One literal, however many lines it is written on: std reads them in a loop.
+            .multiline_string_literal_line => if (last == .multiline_string_literal_line) continue,
+            else => {},
         }
+        defer last = tag;
+        // `|a, *b|`: its commas end nothing, the loop or the prong it belongs to is still open.
+        payload = switch (tag) {
+            .pipe => !payload and switch (last) {
+                .r_paren, .equal_angle_bracket_right, .keyword_else, .keyword_catch, .keyword_errdefer => true,
+                else => false,
+            },
+            .identifier, .asterisk, .comma => payload,
+            else => false,
+        };
+        // A block or a declaration's body ends with no semicolon where something new follows it.
+        const ended = switch (tag) {
+            .semicolon => true,
+            .comma => !payload,
+            else => last == .r_brace and startsStatement(tag),
+        };
+        if (ended) {
+            open -= statement;
+            statement = 0;
+        }
+        const closer: std.zig.Token.Tag = switch (tag) {
+            .semicolon, .comma => continue,
+            .l_paren => .r_paren,
+            .l_bracket => .r_bracket,
+            .l_brace => .r_brace,
+            .r_paren, .r_bracket, .r_brace => {
+                const outer = brackets.getLastOrNull() orelse continue;
+                if (outer.closer != tag) continue;
+                _ = brackets.pop();
+                open = open - statement + 1;
+                statement = outer.tokens + 1;
+                if (open > limits.expression_tokens) return error.SourceTooComplex;
+                continue;
+            },
+            else => {
+                statement += 1;
+                open += 1;
+                if (open > limits.expression_tokens) return error.SourceTooComplex;
+                continue;
+            },
+        };
+        if (brackets.items.len >= limits.nesting) return error.SourceTooComplex;
+        try brackets.append(a, .{ .closer = closer, .tokens = statement });
+        statement = 0;
     }
+}
+
+/// Whether `tag`, after a closing brace, begins a statement or a member, where any other token
+/// goes on with what the brace is part of (`else`, an operator, a call).
+fn startsStatement(tag: std.zig.Token.Tag) bool {
+    return switch (tag) {
+        .identifier, .builtin, .l_brace => true,
+        .keyword_pub, .keyword_const, .keyword_var, .keyword_threadlocal, .keyword_comptime => true,
+        .keyword_fn, .keyword_extern, .keyword_export, .keyword_inline, .keyword_noinline, .keyword_test => true,
+        .keyword_if, .keyword_for, .keyword_while, .keyword_switch, .keyword_asm => true,
+        .keyword_defer, .keyword_errdefer, .keyword_suspend, .keyword_nosuspend, .keyword_resume => true,
+        .keyword_return, .keyword_break, .keyword_continue, .keyword_try, .keyword_unreachable => true,
+        else => false,
+    };
 }
 
 pub fn deinit(self: *File) void {
@@ -436,6 +495,90 @@ test "front end rejects excessive nesting and expression work before std recursi
     defer a.free(chain);
     @memset(chain, '!');
     try std.testing.expectError(error.SourceTooComplex, init(a, chain, .{}));
+}
+
+/// `before`, `part` as many times as `count` says, and `after`.
+fn repeated(a: std.mem.Allocator, before: []const u8, part: []const u8, count: usize, after: []const u8) ![]const u8 {
+    var text: std.Io.Writer.Allocating = .init(a);
+    defer text.deinit();
+    try text.writer.writeAll(before);
+    try text.writer.splatBytesAll(part, count);
+    try text.writer.writeAll(after);
+    return text.toOwnedSlice();
+}
+
+test "what nests without an open bracket is held to the budget, and read just below it" {
+    const a = std.testing.allocator;
+    // Each part nests in std's parser or its lowering, though its brackets are closed or its commas
+    // separate nothing. `tokens` is what one part leaves open.
+    const Shape = struct { before: []const u8, part: []const u8, tokens: usize, after: []const u8 };
+    const shapes = [_]Shape{
+        .{ .before = "const T = ", .part = "[]", .tokens = 1, .after = "u8;" },
+        .{ .before = "const T = ", .part = "[1]", .tokens = 1, .after = "u8;" },
+        .{ .before = "const x = f", .part = "()", .tokens = 1, .after = ";" },
+        .{ .before = "const x = f", .part = "[0]", .tokens = 1, .after = ";" },
+        .{ .before = "const x = f", .part = ".a(0)", .tokens = 3, .after = ";" },
+        .{ .before = "const x = ", .part = "f() + ", .tokens = 3, .after = "1;" },
+        .{ .before = "const x = ", .part = "if (true) ", .tokens = 2, .after = "1 else 2;" },
+        .{ .before = "fn f() void { ", .part = "if (true) ", .tokens = 2, .after = "{}; }" },
+        .{ .before = "fn f() void { ", .part = "while (true) ", .tokens = 2, .after = "{}; }" },
+        .{ .before = "fn f() void { if (true) {}", .part = " else if (true) {}", .tokens = 4, .after = " }" },
+        .{ .before = "fn f(s: []const u8) void { ", .part = "for (s, 0..) |_, _| ", .tokens = 6, .after = "{}; }" },
+        .{ .before = "const T = ", .part = "fn () ", .tokens = 2, .after = "void;" },
+        .{ .before = "const T = ", .part = "error{A}!", .tokens = 3, .after = "void;" },
+    };
+    for (shapes) |shape| {
+        errdefer std.debug.print("the shape: {s}{s}{s}\n", .{ shape.before, shape.part, shape.after });
+        const over = try repeated(a, shape.before, shape.part, 1024 / shape.tokens + 1, shape.after);
+        defer a.free(over);
+        try std.testing.expectError(error.SourceTooComplex, init(a, over, .{}));
+        // Sixteen tokens are more than any shape has around its parts.
+        const under = try repeated(a, shape.before, shape.part, (1024 - 16) / shape.tokens, shape.after);
+        defer a.free(under);
+        var file = try init(a, under, .{});
+        defer file.deinit();
+        try std.testing.expect(file.status != .invalid_syntax and file.status != .budget_exhausted);
+    }
+}
+
+test "operators before open brackets are counted together" {
+    const a = std.testing.allocator;
+    // 128 parentheses, each after 1,000 of them: std's parser runs out of stack on it.
+    const operators = try repeated(a, "", "!", 1000, "(");
+    defer a.free(operators);
+    const source = try repeated(a, "const x = ", operators, 128, "");
+    defer a.free(source);
+    try std.testing.expectError(error.SourceTooComplex, init(a, source, .{}));
+}
+
+test "a bracket closes its own kind alone" {
+    const a = std.testing.allocator;
+    // std's parser is past `)` at the semicolon, still in the block: the next one nests in it.
+    const source = try repeated(a, "fn f() void ", "{ ) ; ", 300, "");
+    defer a.free(source);
+    try std.testing.expectError(error.SourceTooComplex, init(a, source, .{}));
+}
+
+test "statements, members and items beside each other are not counted together" {
+    const a = std.testing.allocator;
+    const parts = [_][3][]const u8{
+        .{ "fn f() void { ", "if (true) {} ", "}" },
+        .{ "fn f() void { ", "for (0..1) |_| {} else {} ", "}" },
+        .{ "fn f() void { ", "{} ", "}" },
+        .{ "", "test { _ = 1; } ", "" },
+        .{ "", "/// Of it.\nfn f() void {}\n", "" },
+        .{ "const x = .{ ", "f(1, 2), ", "};" },
+        .{ "const x = .{ ", ".{ .a = 1 }, ", "};" },
+        .{ "fn f(x: u8) void { switch (x) { ", "1 => {}, ", "else => {} } }" },
+    };
+    for (parts) |part| {
+        errdefer std.debug.print("the part: {s}\n", .{part[1]});
+        const source = try repeated(a, part[0], part[1], 3000, part[2]);
+        defer a.free(source);
+        var file = try init(a, source, .{});
+        defer file.deinit();
+        try std.testing.expect(file.status != .invalid_syntax and file.status != .budget_exhausted);
+    }
 }
 
 test "a multiline string is one operand of its expression, however many lines it has" {
