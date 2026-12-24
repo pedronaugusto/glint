@@ -1,8 +1,8 @@
 //! Hygiene: a loop whose body leaves it on the first pass whatever happens: a `while` or `for`
 //! whose body ends, as its last statement at the body's own level, in a `break` or a `return`,
-//! with no `continue` anywhere in the body that goes to this loop (`syntax.breakTarget`).
-//! Its body runs once at most: a labeled block, or an `if`, says that. A body that is a single
-//! `break` or `return` is one such body.
+//! with nothing in the body that starts the loop's next pass (`syntax.breakTarget`): a `continue`
+//! of it, or a `break` out of the body's own labeled block. Its body runs once at most: a labeled
+//! block, or an `if`, says that. A body that is a single `break` or `return` is one such body.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
@@ -34,18 +34,19 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     }
 }
 
-/// Whether a `continue` in `body` goes to `loop`.
+/// Whether a jump in `body` starts the next pass of `loop`: a `continue` that goes to it, or a
+/// `break` that leaves the body itself (`for (s) |b| blk: { if (b == 0) break :blk; ... }`).
 fn continues(tree: *const Ast, model: *const @import("Model.zig"), loop: Ast.Node.Index, body: Ast.Node.Index) bool {
     const first = tree.firstToken(body);
     const last = tree.lastToken(body);
     for (tree.nodes.items(.tag), 0..) |tag, i| {
-        if (tag != .@"continue") continue;
+        if (tag != .@"continue" and tag != .@"break") continue;
         const jump: Ast.Node.Index = @fromBackingInt(@intCast(i));
         const token = tree.nodeMainToken(jump);
         if (token < first or token > last) continue;
         // One whose target is not found may go to this loop.
         const target = syntax.breakTarget(tree, model, jump) orelse return true;
-        if (target == loop) return true;
+        if (target == if (tag == .@"continue") loop else body) return true;
     }
     return false;
 }
@@ -59,4 +60,11 @@ test "breadth: never loops: a body ending in break or return reported; a continu
     try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { if (b == 0) return b; } return 0; }", 0);
     try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { outer: for (s) |b| { for (s) |c| { if (c == b) continue :outer; } return b; } return 0; }", 0);
     try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { for (s) |c| { if (c == b) continue; } return b; } return 0; }", 1);
+}
+
+test "breadth: never loops: a break out of the loop's labeled body starts its next pass; one out of the loop does not" {
+    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| blk: { if (b == 0) break :blk; return b; } return 0; }", 0);
+    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; for (s) |b| blk: { n +%= b; break :blk; } return n; }", 0);
+    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { var n: u8 = 0; while (n < s.len) : (n += 1) blk: { for (s) |c| if (c == n) break :blk; return n; } return 0; }", 0);
+    try breadth.expectFindings(check, "pub fn f(s: []const u8) u8 { for (s) |b| { blk: { if (b == 0) break :blk; } return b; } return 0; }", 1);
 }

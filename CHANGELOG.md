@@ -42,6 +42,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A ban counts a call on a receiver whose type is not known where the call gives the banned method a value of a primitive type (`db.file().setSync(true)`, a `u32` parameter): the value was read as the type itself, which that parameter does not take, and the site vanished from the report. `RuleContext.accepts` answers so for a project's rule too.
 - P007 reports arithmetic on, an index into and a slice of the `ptr` of a pointer to an array (`(&buffer).ptr + i`, `buffer[0..8].ptr[i]`): it is a many-item pointer, as a slice's is, and was counted outside.
 - A slice with a sentinel (`[:0]const u8`) has its type: a local, a parameter, a field or a result of one had none, so P007 reported no `z.ptr[i]` and no hygiene rule read it.
+- Z043 reads a `break` out of a loop's own labeled body (`for (s) |b| blk: { if (b == 0) break :blk; return b; }`) as the start of its next pass, which it is.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23
