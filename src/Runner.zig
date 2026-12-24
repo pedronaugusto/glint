@@ -203,7 +203,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     std.mem.sort(Report.Diagnostic, runner.diagnostics.items, project, diagnosticLess);
     // Everything the report holds is made before the arena is handed to it: what is allocated
     // after the copy would be lost with the arena's earlier state.
-    const seams = try runner.seamCounts(config, base_places);
+    const seams = try runner.seamCounts(try withDefaults(a, config, definitions), base_places);
     const test_inputs = try testInputCounts(a, project, config, base_places);
     const outside = try runner.byName(&runner.outside);
     const not_reached = try runner.byName(&runner.not_reached);

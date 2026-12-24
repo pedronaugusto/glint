@@ -979,6 +979,36 @@ test "a seam holds a rule's sites in its files and counts them per rule; one who
     try std.testing.expect(!report.seams[2].stale);
 }
 
+test "a seam of a package's rule the run takes by the package's default is stale where the rule ran over its files and it held none" {
+    const pkg =
+        \\const std = @import("std");
+        \\pub fn check(ok: bool) void { if (!ok) @panic("check"); }
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = "checks", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X002, .decl = std.debug.assert, .with = .{check}, .why = "w" }} };
+    ;
+    for ([_]struct { []const u8, bool }{ .{ "pub fn f() void {}", true }, .{ "pub fn f(x: u8) void { std.debug.assert(x != 0); }", false } }) |case| {
+        const program = try std.testing.allocator.print("const std = @import(\"std\");\nconst pkg = @import(\"pkg\");\n{s}\n", .{case[0]});
+        defer std.testing.allocator.free(program);
+        var project = try glint.Project.init(std.testing.allocator, &.{
+            .{ .name = "src/a.zig", .bytes = program },
+            .{ .name = "pkg.zig", .bytes = pkg, .selected = false, .package = "pkg", .fingerprint = 9 },
+            .{ .name = "std.zig", .bytes = "pub const debug = @import(\"debug.zig\");", .selected = false },
+            .{ .name = "debug.zig", .bytes = "pub fn assert(ok: bool) void { if (!ok) unreachable; }", .selected = false },
+        }, &.{
+            .{ .from = 0, .spelling = "pkg", .target = 1 },
+            .{ .from = 0, .spelling = "std", .target = 2 },
+            .{ .from = 1, .spelling = "std", .target = 2 },
+            .{ .from = 2, .spelling = "debug.zig", .target = 3 },
+        }, .{});
+        defer project.deinit();
+        var config = glint.Config.none();
+        config.package_defaults = true;
+        config.seams = &.{.{ .file = "src/a.zig", .rules = &.{"X002"}, .reason = "the program's own checks" }};
+        var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+        defer report.deinit();
+        try std.testing.expectEqual(case[1], report.seams[0].stale);
+    }
+}
+
 test "a report holds its own copy of what its configuration says of a seam and a test input" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
