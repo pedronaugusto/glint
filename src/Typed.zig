@@ -774,7 +774,7 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
     return switch (holder) {
         .unknown => holder,
         .pointer => |p| switch (p.size) {
-            .one => self.memberOf(p.child.*, name, depth + 1),
+            .one => self.memberThrough(p.child, name, depth + 1),
             .slice => if (std.mem.eql(u8, name, "len"))
                 .{ .primitive = "usize" }
             else if (std.mem.eql(u8, name, "ptr"))
@@ -790,7 +790,7 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
         .alternatives => |each| blk: {
             var parts: std.ArrayList(Value) = .empty;
             for (each) |one| {
-                if (try self.refuses(one, name)) continue;
+                if (try self.refuses(one, name, false)) continue;
                 try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
             }
             if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
@@ -802,11 +802,33 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
     };
 }
 
-/// Whether Zig refuses the read of the member `name` of `holder`: a container, or a value of
-/// one, that declares no such member (nor, a type function's instance, computes one), a
-/// slice's member but `len` and `ptr`, an array's but `len`, or such a thing's through a
-/// single pointer. False where the read may be one Zig analyzes, or `holder` is not known.
-fn refuses(self: *Typed, holder: Value, name: []const u8) Error!bool {
+/// What the member `name` of what a single pointer points at is: an array's `ptr` is the
+/// language's there, a many-item pointer to its elements, where an array's own value has none.
+fn memberThrough(self: *Typed, child: *const Value, name: []const u8, depth: usize) Error!Value {
+    return switch (child.*) {
+        .array => |element| if (std.mem.eql(u8, name, "ptr"))
+            .{ .pointer = .{ .child = element, .size = .many } }
+        else
+            self.memberOf(child.*, name, depth),
+        .alternatives => |each| blk: {
+            var parts: std.ArrayList(Value) = .empty;
+            for (each) |*one| {
+                if (try self.refuses(one.*, name, true)) continue;
+                try parts.append(self.gpa, try self.memberThrough(one, name, depth));
+            }
+            if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
+            break :blk self.choose(parts.items);
+        },
+        else => self.memberOf(child.*, name, depth),
+    };
+}
+
+/// Whether Zig refuses the read of the member `name` of `holder`, `through` a single pointer or
+/// not: a container, or a value of one, that declares no such member (nor, a type function's
+/// instance, computes one), a slice's member but `len` and `ptr`, an array's but `len`, and its
+/// `ptr` through a pointer. False where the read may be one Zig analyzes, or `holder` is not
+/// known.
+fn refuses(self: *Typed, holder: Value, name: []const u8, through: bool) Error!bool {
     return switch (holder) {
         .container => |c| binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) == null,
         .instance => |c| {
@@ -815,11 +837,11 @@ fn refuses(self: *Typed, holder: Value, name: []const u8) Error!bool {
             return try answers.member(self.gpa, self.project, made, name) == null;
         },
         .pointer => |p| switch (p.size) {
-            .one => self.refuses(p.child.*, name),
+            .one => self.refuses(p.child.*, name, true),
             .slice => !std.mem.eql(u8, name, "len") and !std.mem.eql(u8, name, "ptr"),
             else => false,
         },
-        .array => !std.mem.eql(u8, name, "len"),
+        .array => !std.mem.eql(u8, name, "len") and !(through and std.mem.eql(u8, name, "ptr")),
         else => false,
     };
 }
@@ -987,20 +1009,20 @@ pub fn definitionSourced(self: *Typed, file: Project.FileId, node: Ast.Node.Inde
 }
 
 /// Whether `name` is a member the language gives `holder`, which no declaration is: a slice's
-/// `len` or `ptr`, an array's `len`, or such a thing's through a pointer to one. Null where the
-/// parts of a choice differ.
-fn languageMember(holder: Value, name: []const u8) ?bool {
+/// `len` or `ptr`, an array's `len`, or such a thing's through a pointer to one, which has an
+/// array's `ptr` too (`through`). Null where the parts of a choice differ.
+fn languageMember(holder: Value, name: []const u8, through: bool) ?bool {
     return switch (holder) {
-        .array => std.mem.eql(u8, name, "len"),
+        .array => std.mem.eql(u8, name, "len") or (through and std.mem.eql(u8, name, "ptr")),
         .pointer => |p| switch (p.size) {
-            .one => languageMember(p.child.*, name),
+            .one => languageMember(p.child.*, name, true),
             .slice => std.mem.eql(u8, name, "len") or std.mem.eql(u8, name, "ptr"),
             .many, .c => false,
         },
         .alternatives => |parts| blk: {
             var all: ?bool = null;
             for (parts) |part| {
-                const one = languageMember(part, name) orelse return null;
+                const one = languageMember(part, name, through) orelse return null;
                 if (all) |seen| if (seen != one) return null;
                 all = one;
             }
@@ -1014,7 +1036,7 @@ fn languageMember(holder: Value, name: []const u8) ?bool {
 fn memberDecl(self: *Typed, holder: Value, name: []const u8) Error!Named {
     if (holder == .unknown) return .{ .unknown = holder.unknown };
     // A choice's parts may differ: the slice of one build, the container of another.
-    if (languageMember(holder, name) orelse return .{ .unknown = .unsupported }) return .none;
+    if (languageMember(holder, name, false) orelse return .{ .unknown = .unsupported }) return .none;
     var found: std.ArrayList(Container) = .empty;
     try self.containersOf(holder, &found);
     // No container: a primitive has no member, in every build.
@@ -2107,7 +2129,7 @@ pub fn pathOf(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Pa
 /// and a struct's two fields do, a union's fields share theirs. Null where `holder` is not known
 /// to be one of these.
 fn apart(self: *Typed, holder: Value, x: []const u8, y: []const u8) Error!?bool {
-    if (languageMember(holder, x) == true and languageMember(holder, y) == true) return true;
+    if (languageMember(holder, x, false) == true and languageMember(holder, y, false) == true) return true;
     var held: std.ArrayList(Container) = .empty;
     try self.containersOf(holder, &held);
     if (held.items.len != 1) return null;
@@ -2299,6 +2321,18 @@ test "a slice's len and ptr and an array's len are the language's, whatever the 
         try testing.expect(try typed.memberDecl(holder, "len") == .none);
     }
     try testing.expect(try typed.memberDecl(slice, "ptr") == .none);
+    // A pointer to an array has its `ptr`, a many-item pointer to its elements, whichever of
+    // several arrays a build points it at.
+    const wide: Value = .{ .primitive = "u32" };
+    const wides: Value = .{ .array = &wide };
+    const arrays: Value = .{ .alternatives = &.{ array, wides } };
+    try testing.expect(try typed.memberDecl(.{ .pointer = .{ .child = &array, .size = .one } }, "ptr") == .none);
+    const start = try typed.memberOf(.{ .pointer = .{ .child = &array, .size = .one } }, "ptr", 0);
+    try testing.expect(same(start, .{ .pointer = .{ .child = &item, .size = .many } }));
+    const starts = try typed.memberOf(.{ .pointer = .{ .child = &arrays, .size = .one } }, "ptr", 0);
+    try testing.expectEqual(2, valueParts(&starts).len);
+    for (valueParts(&starts)) |part| try testing.expectEqual(Size.many, part.pointer.size);
+    try testing.expect(try typed.memberOf(array, "ptr", 0) == .unknown);
     // Zig refuses these: no declaration is named.
     try testing.expect(try typed.memberDecl(array, "ptr") == .unknown);
     try testing.expect(try typed.memberDecl(.{ .pointer = .{ .child = &item, .size = .many } }, "len") == .unknown);
