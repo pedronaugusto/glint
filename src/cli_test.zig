@@ -125,6 +125,16 @@ test "an import whose string does not decode is its file's error, told with the 
     try std.testing.expect(std.mem.find(u8, output.written(), "input.zig") != null);
 }
 
+test "--reviewed beside --config is refused: a document says its own profile" {
+    const a = std.testing.allocator;
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    try std.testing.expectError(error.InvalidArguments, cli.execute(a, std.testing.io, &.{ "glint", "--config", "glint.json", "--reviewed", "input.zig" }, &output.writer, &problems.writer, .{}));
+    try std.testing.expect(std.mem.find(u8, problems.written(), "--reviewed") != null);
+}
+
 test "completion unread required import is a traversal failure" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

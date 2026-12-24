@@ -411,7 +411,8 @@ pub const Arguments = struct {
             .compiled = .{ .value_name = "BINARY", .hint = .file, .section = "Inputs", .help = "A test root the package's build compiled with Zig's self-hosted x86_64 backend (-fno-llvm -fno-lld), its files named relative to this directory, repeated: a local's or parameter's type is what its DWARF gives, and one of a function no binary holds is not reached" },
         },
         // A run of some rules sees only what they cover: it never names an older escape.
-        .conflicts = &.{&.{ .only, .reviewed }},
+        // A document says its own profile.
+        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed } },
     };
 };
 
