@@ -10,7 +10,7 @@
 //! - a pointer the left side dereferences (`p.* += f(p)`, `p.*.f += f(p)`);
 //! - the name the left side starts with, where that name's declaration writes a pointer type and
 //!   the left side reaches through it (`p: *S` and `p.n += f(p)`, `s: []u32` and
-//!   `s[i] += f(s)`).
+//!   `s[i] += f(s)`; not `s.len += f(s)`, whose `len` is the name's own).
 //! Hygiene: a call handed the place is reported whether or not it writes there, and what the
 //! syntax does not show is silent, so the silence claims nothing. An alias the
 //! syntax does not show is not read: a pointer copied into another name, a method's receiver, and
@@ -115,7 +115,9 @@ fn hands(tree: *const Ast, model: *const Model, place: *const Place, argument: A
     if (place.step_count < 2 or tree.nodeTag(handed) != .identifier) return false;
     if (!Written.sameTokens(tree, handed, place.root())) return false;
     const written = Written.typeOf(tree, model, place.root()) orelse return false;
-    return tree.fullPtrType(written) != null;
+    const pointer = tree.fullPtrType(written) orelse return false;
+    // A slice's own `len` or `ptr` is in the name itself: the call is handed a copy of it.
+    return pointer.size == .one or place.step_count > 2 or tree.nodeTag(place.steps[0]) != .field_access;
 }
 
 /// `argument` past parentheses and the casts that keep an address: `@as(T, a)`'s `a`, and the one
@@ -154,6 +156,14 @@ test "breadth: lost update: a call on the right handed the place the left side u
     try breadth.expectFindings(check, "const S = struct { n: u32 }; fn f(p: *S) u32 { _ = p; return 1; } pub fn g(p: *S) void { p.*.n *= f(p); }", 1);
     // The address behind a cast that keeps it.
     try breadth.expectFindings(check, "fn f(x: *u32) u32 { x.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += f(@as(*u32, &x)); return x; }", 1);
+}
+
+test "breadth: lost update: a slice's own len is no place a copy of the slice reaches; its elements, and the len a pointer to it reaches, are" {
+    const f = "fn f(s: []u8) u8 { return s[0]; }\nfn g(s: *[]u8) usize { return s.len; }\n";
+    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { var s: []u8 = b[0..0]; s.len += f(s); _ = &s; }", 0);
+    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { b[0] += f(b); }", 1);
+    try breadth.expectFindings(check, f ++ "pub fn h(b: []u8) void { b.ptr[0] += f(b); }", 1);
+    try breadth.expectFindings(check, f ++ "pub fn h(b: *[]u8) void { b.len += g(b); }", 1);
 }
 
 test "breadth: lost update: what the syntax does not show is not read" {
