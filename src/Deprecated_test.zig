@@ -403,6 +403,8 @@ test "fixes that rewrite a private import's last use take the import, whichever 
     const cases = [_][2][]const u8{
         // Two findings hold the last two uses, and a comment's std is none.
         .{ "//! std's.\nconst std = @import(\"std\");\n\ntest {\n    if (std.debug.runtime_safety and std.debug.runtime_safety) return;\n}\n", "//! std's.\n\ntest {\n    if ((comptime @import(\"builtin\").optimize.runtimeSafety()) and (comptime @import(\"builtin\").optimize.runtimeSafety())) return;\n}\n" },
+        // Its doc comment goes with it: what follows takes none, or another's.
+        .{ "const other = 1;\n/// The standard library,\n/// for its modes.\nconst std = @import(\"std\");\ntest {\n    if (std.debug.runtime_safety) return;\n    _ = other;\n}\n", "const other = 1;\ntest {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) return;\n    _ = other;\n}\n" },
         // The rewrite names the import itself.
         .{ "const std = @import(\"std\");\npub const n = std.old;\n", "const std = @import(\"std\");\npub const n = std.mem.fresh;\n" },
         .{ "pub const std = @import(\"std\");\ntest {\n    if (std.debug.runtime_safety) return;\n}\n", "pub const std = @import(\"std\");\ntest {\n    if (comptime @import(\"builtin\").optimize.runtimeSafety()) return;\n}\n" },

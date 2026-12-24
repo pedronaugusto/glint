@@ -75,19 +75,34 @@ fn together(a: std.mem.Allocator, length: usize, fixes: [][]const Report.Edit) e
             if (overlaps(edits.items, e)) break false;
         } else true;
         if (!fits) continue;
-        // After those that start and end where it does: insertions at one offset keep their order.
-        for (fix) |e| try edits.insert(a, std.sort.partitionPoint(Report.Edit, edits.items, e, notAfter), e);
+        for (fix) |e| {
+            // After those that start and end where it does: insertions at one offset keep their order.
+            const at = std.sort.partitionPoint(Report.Edit, edits.items, e, notAfter);
+            if (!e.nests and taken(edits.items[0..at], e)) continue;
+            try edits.insert(a, at, e);
+        }
         whole += 1;
     }
     return .{ .edits = edits.items, .fixes = whole };
 }
 
-/// Whether `e` overlaps one of `taken`, which are in order and overlap none of each other, and is
+/// Whether `e` is among `edits`, whose last are those that start and end where it does.
+fn taken(edits: []const Report.Edit, e: Report.Edit) bool {
+    var at = edits.len;
+    while (at > 0) {
+        at -= 1;
+        if (edits[at].start != e.start or edits[at].end != e.end) return false;
+        if (std.mem.eql(u8, edits[at].text, e.text)) return true;
+    }
+    return false;
+}
+
+/// Whether `e` overlaps one of `made`, which are in order and overlap none of each other, and is
 /// not that edit itself. An insertion overlaps only what it falls strictly inside.
-fn overlaps(taken: []const Report.Edit, e: Report.Edit) bool {
-    const next = std.sort.partitionPoint(Report.Edit, taken, e.start, endsBy);
-    if (next == taken.len) return false;
-    const met = taken[next];
+fn overlaps(made: []const Report.Edit, e: Report.Edit) bool {
+    const next = std.sort.partitionPoint(Report.Edit, made, e.start, endsBy);
+    if (next == made.len) return false;
+    const met = made[next];
     return met.start < e.end and !(met.start == e.start and met.end == e.end and std.mem.eql(u8, met.text, e.text));
 }
 
@@ -231,11 +246,13 @@ fn unquoted(text: []const u8) []const u8 {
     return std.mem.cutSuffix(u8, opened, "\"") orelse text;
 }
 
-/// The edit removing a file-level declaration: its line, newline included, where the line holds
-/// nothing else; else the declaration's own tokens.
+/// The edit removing a file-level declaration and its doc comment, which would document what
+/// follows: their lines, newline included, where these hold nothing else; else their own tokens.
 fn wholeLine(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) Report.Edit {
     const bytes = tree.source;
-    var start = tree.tokenToSpan(tree.firstToken(node)).start;
+    var first = tree.firstToken(node);
+    while (first > 0 and tree.tokenTag(first - 1) == .doc_comment) first -= 1;
+    var start = tree.tokenToSpan(first).start;
     // The `;` after a variable declaration is its last token's next.
     var end = tree.tokenToSpan(tree.lastToken(node) + 1).end;
     var line_start = start;
@@ -339,6 +356,16 @@ test "a fix is made whole or not at all: the first in the file of two that overl
     const made = try together(a, 11, &fixes);
     try std.testing.expectEqual(3, made.fixes);
     try std.testing.expectEqualStrings("ABCdX!jK", (try edit(a, "abcdefghijk", made.edits)).bytes);
+    // Three fixes that each begin with an insertion at one place, two of them the same one with
+    // another's between: each is made once.
+    var imports = [_][]const Report.Edit{
+        &.{ .{ .start = 0, .end = 0, .text = "A" }, .{ .start = 2, .end = 3, .text = "x" } },
+        &.{ .{ .start = 0, .end = 0, .text = "B" }, .{ .start = 4, .end = 5, .text = "y" } },
+        &.{ .{ .start = 0, .end = 0, .text = "A" }, .{ .start = 6, .end = 7, .text = "z" } },
+    };
+    const shared = try together(a, 8, &imports);
+    try std.testing.expectEqual(3, shared.fixes);
+    try std.testing.expectEqualStrings("ABabxdyfzh", (try edit(a, "abcdefgh", shared.edits)).bytes);
     var outside = [_][]const Report.Edit{&.{.{ .start = 3, .end = 12, .text = "" }}};
     try std.testing.expectError(error.InvalidEdit, together(a, 11, &outside));
 }
