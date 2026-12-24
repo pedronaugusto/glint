@@ -578,11 +578,11 @@ const Seen = struct {
     }
 };
 
-/// std's declarations that read a value's fields or bytes: a governed value
-/// given to one is a finding. Each function of std's that takes a format and its arguments is a
-/// row, a deprecated one beside the one it forwards to, so Z011's fix of the call leaves the
-/// finding where it was. The tests at the end of this file hold the rows to the std glint is
-/// built with.
+/// std's declarations that read a value's fields or bytes: a governed value given to one is a
+/// finding. Each function of std's that takes a format and its arguments is a row, but for those of
+/// `std.zig`, the compiler's own parts. A deprecated one is a row beside the one it forwards to, so
+/// Z011's fix of the call leaves the finding where it was. The tests at the end of this file hold
+/// the rows to the std glint is built with.
 const readers = [_]Named{
     .{ "mem.print", .print, "formats each argument by its type's fields" },
     .{ "mem.printSentinel", .print, "formats each argument by its type's fields" },
@@ -598,6 +598,9 @@ const readers = [_]Named{
     .{ "fmt.bufPrintSentinel", .print, "formats each argument by its type's fields" },
     .{ "fmt.count", .print, "formats each argument by its type's fields" },
     .{ "fmt.comptimePrint", .print, "formats each argument by its type's fields" },
+    .{ "Build.fmt", .print, "formats each argument by its type's fields" },
+    .{ "Target.DynamicLinker.initFmt", .print, "formats each argument by its type's fields" },
+    .{ "Target.DynamicLinker.setFmt", .print, "formats each argument by its type's fields" },
     .{ "debug.print", .print, "formats each argument by its type's fields" },
     .{ "debug.panic", .print, "formats each argument by its type's fields" },
     .{ "debug.panicExtra", .print, "formats each argument by its type's fields" },
@@ -1263,10 +1266,10 @@ test "each row of A001's std tables names a declaration of this compiler's std" 
 test "each function of std's that takes a format and its arguments is a row of A001's readers" {
     @setEvalBranchQuota(1_000_000);
     const holders = .{
-        .{ "mem", std.mem },             .{ "mem.Allocator", std.mem.Allocator },   .{ "fmt", std.fmt },
-        .{ "debug", std.debug },         .{ "process", std.process },               .{ "testing", std.testing },
-        .{ "Io.Writer", std.Io.Writer }, .{ "json.Stringify", std.json.Stringify }, .{ "Progress.Node", std.Progress.Node },
-        .{ "log", std.log },
+        .{ "mem", std.mem },             .{ "mem.Allocator", std.mem.Allocator },               .{ "fmt", std.fmt },
+        .{ "debug", std.debug },         .{ "process", std.process },                           .{ "testing", std.testing },
+        .{ "Io.Writer", std.Io.Writer }, .{ "json.Stringify", std.json.Stringify },             .{ "Progress.Node", std.Progress.Node },
+        .{ "log", std.log },             .{ "Target.DynamicLinker", std.Target.DynamicLinker },
     };
     var formats: usize = 0;
     inline for (holders) |holder| inline for (comptime std.meta.declarations(holder[1])) |name| {
