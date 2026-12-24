@@ -374,10 +374,11 @@ fn isType(self: *RuleContext, node: Ast.Node.Index) Error!bool {
         // A type in every build's reading of the name.
         .identifier, .field_access => {
             const value = try self.typed().resolve(self.file, node);
+            const named = value == .primitive and try self.namesPrimitive(node);
             var each: Typed.Join = .{};
             for (Typed.valueParts(&value)) |part| each.add(part, switch (part) {
                 .container => true,
-                .primitive => |name| !std.mem.eql(u8, name, "type"),
+                .primitive => named,
                 .alternatives => null, // a choice, never a part (valueParts): not known
                 else => false,
             });
@@ -385,6 +386,35 @@ fn isType(self: *RuleContext, node: Ast.Node.Index) Error!bool {
         },
         else => return false,
     }
+}
+/// Whether a name in the checked file names a type of the language's (`u8`, or a `const` that is
+/// one), where `Typed.Value.primitive` is as well a value of it (`true`, a `u8` parameter).
+fn namesPrimitive(self: *RuleContext, node: Ast.Node.Index) Error!bool {
+    var file = self.file;
+    var name = syntax.ungrouped(&self.project.at(file).file.tree, node);
+    switch (try self.typed().definition(file, name)) {
+        .none => {},
+        .unknown => return false,
+        .decl => |decl| {
+            const end = switch (try self.typed().origin(decl)) {
+                .decl => |found| found,
+                .none, .unknown => decl,
+            };
+            const record = self.project.at(end.file).model.declarations[@backingInt(end.index)];
+            const tree = &self.project.at(end.file).file.tree;
+            if (record.kind != .variable) return false;
+            const variable = tree.fullVarDecl(record.node) orelse return false;
+            if (tree.tokenTag(variable.ast.mut_token) != .keyword_const) return false;
+            file = end.file;
+            name = syntax.ungrouped(tree, variable.ast.init_node.unwrap() orelse return false);
+            if (tree.nodeTag(name) != .identifier or try self.typed().definition(file, name) != .none) return false;
+        },
+    }
+    const tree = &self.project.at(file).file.tree;
+    if (tree.nodeTag(name) != .identifier) return false;
+    const spelling = tree.tokenSlice(tree.nodeMainToken(name));
+    for ([_][]const u8{ "true", "false", "null", "undefined" }) |value| if (std.mem.eql(u8, spelling, value)) return false;
+    return std.zig.primitives.isPrimitive(spelling);
 }
 /// Reports one site; common runner supplies ordering, metadata and reason suppression.
 pub fn emit(self: *RuleContext, rule: rules.Rule, start: u32, end: u32, message: []const u8) Error!void {

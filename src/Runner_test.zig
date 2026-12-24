@@ -626,7 +626,7 @@ fn ownershipRunIn(program: []const u8, package: []const u8, disallowed: []const 
         .{ .name = "lib.zig", .bytes =
         \\pub const posix = @import("posix.zig");
         \\pub const c = @import("c.zig");
-        \\pub const File = struct { handle: i32, pub fn sync(f: File) void { _ = f; } pub fn close(f: File) void { _ = f; } };
+        \\pub const File = struct { handle: i32, pub fn sync(f: File) void { _ = f; } pub fn close(f: File) void { _ = f; } pub fn truncate(f: File, on: bool) void { _ = .{ f, on }; } };
         , .selected = false },
         .{ .name = "posix.zig", .bytes = "pub fn fdatasync(fd: i32) void { _ = fd; }\npub fn read(fd: i32) void { _ = fd; }", .selected = false },
         .{ .name = "c.zig", .bytes =
@@ -843,6 +843,18 @@ test "P006 refutes an unresolved receiver by what Zig allows at the site, and co
     // may be File.sync, as only the compilation types `db`: in a plain run, counted not reached,
     // neither reported nor passed.
     try std.testing.expect(report.complete);
+    try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
+    var not_reached: usize = 0;
+    for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P006")) {
+        not_reached = rule.sites;
+    };
+    try std.testing.expectEqual(@as(usize, 1), not_reached);
+}
+
+test "P006 counts a call on an unresolved receiver that gives the governed method a value of a primitive type" {
+    const disallowed = [_]glint.Config.Disallowed{.{ .source = "lib", .declaration = "File.truncate", .reason = "durability belongs to airlock", .replacement = "airlock.syncFile" }};
+    var report = try ownershipRun("pub fn a(db: anytype) void { db.file().truncate(true); }", &disallowed);
+    defer report.deinit();
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len);
     var not_reached: usize = 0;
     for (report.not_reached) |rule| if (std.mem.eql(u8, rule.name, "P006")) {

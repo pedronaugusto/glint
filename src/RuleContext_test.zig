@@ -227,6 +227,39 @@ test "a call given a type made by a type function or a type builtin is no functi
     try std.testing.expectEqual(@as(usize, 2), report.diagnostics.len); // safe: the two type arguments are refused, the value accepted.
 }
 
+test "a call given a value of a primitive type may be a function's that takes one; one given the type itself is not" {
+    const source =
+        \\const Lib = struct {
+        \\    fn read(self: *Lib, on: bool) void {
+        \\        _ = .{ self, on };
+        \\    }
+        \\};
+        \\const Flag = bool;
+        \\const enabled = true;
+        \\const Held = struct {
+        \\    const Named = Flag;
+        \\};
+        \\pub fn f(x: anytype) void {
+        \\    _ = x.read(true);
+        \\    _ = x.read((false));
+        \\    _ = x.read(enabled);
+        \\    _ = x.read(bool);
+        \\    _ = x.read(Flag);
+        \\    _ = x.read(Held.Named);
+        \\}
+    ;
+    var project = try glint.Project.init(std.testing.allocator, &.{.{ .name = "project", .bytes = source }}, &.{}, .{});
+    defer project.deinit();
+    const checking: glint.ProjectRule = .{ .definition = rule.definition, .check = refusedCalls };
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = configuration(.report), .project_rules = &.{checking} });
+    defer report.deinit();
+    try std.testing.expectEqual(@as(usize, 3), report.diagnostics.len); // safe: the three type arguments are refused, the values accepted.
+    for (report.diagnostics) |finding| {
+        const line = std.mem.countScalar(u8, source[0..finding.span.start], '\n');
+        try std.testing.expect(line >= 14);
+    }
+}
+
 test "a call given an enum literal may be a function's that takes a struct declaring that name, and no other struct's" {
     const source =
         \\const Io = struct {
