@@ -379,8 +379,8 @@ fn bindingOf(c: *Context, file: Project.FileId) Context.Error!?[]const u8 {
 }
 
 /// Whether the code at `node` runs when the program runs: inside a function's body that does
-/// not return `type`, outside any `comptime` block and any container's declarations nested
-/// there. A container-level value or a field's default is evaluated as the program compiles.
+/// not return `type`, outside any `comptime` block, any `comptime` variable's value and any
+/// container's declarations nested there. A container-level value or a field's default is evaluated as the program compiles.
 fn atRuntime(c: *const Context, node: Ast.Node.Index) Context.Error!bool {
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
@@ -396,6 +396,7 @@ fn atRuntime(c: *const Context, node: Ast.Node.Index) Context.Error!bool {
                 return !try c.typeIsType(c.file, result);
             },
             else => {
+                if (tree.fullVarDecl(parent)) |declared| if (declared.comptime_token != null) return false;
                 var buffer: [2]Ast.Node.Index = undefined;
                 if (tree.fullContainerDecl(&buffer, parent) != null) return false;
             },

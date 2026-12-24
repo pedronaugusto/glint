@@ -53,6 +53,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z057 is silent on `s.len += f(s)` of a slice held by name: the call has a copy of the slice and cannot write the name's `len`.
 - P008 leaves the fields of a union: one of them is active, and none is stored beside another.
 - A call through an unwrapped optional (`next.?()`) and assembly run code, as any call does: Z035, Z036 and Z044 reported two such calls as one value, or the call as nothing before a function's own.
+- P007 leaves a conversion in a `comptime var`'s value, which runs only as the program compiles, as it leaves one in a `comptime` block.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23
