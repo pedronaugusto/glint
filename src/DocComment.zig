@@ -1,4 +1,5 @@
-//! Hygiene, opt-in: a declaration on a package's public surface with no doc comment. The surface
+//! Hygiene, opt-in: a declaration on a package's public surface with no doc comment, and that
+//! surface, which PublicAnytype.zig reads too. The surface
 //! is read from the run's own module roots: each selected file a module import reaches (a
 //! `--module NAME=FILE`), and each selected file no other file imports; then each file a `pub`
 //! constant there imports whole (`pub const X = @import("x.zig");`), and so on. In those files, each
@@ -31,7 +32,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
 }
 
 /// Whether `file` is on the run's public surface (the file's doc comment above).
-fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
+pub fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
     const project = c.project;
     var reached: std.AutoHashMapUnmanaged(Project.FileId, void) = .empty;
     var next: std.ArrayList(Project.FileId) = .empty;
@@ -72,14 +73,14 @@ fn onSurface(c: *Context, file: Project.FileId) Context.Error!bool {
 
 /// The node that starts a declaration's text: a function's `fn_decl` (its `pub` and prototype),
 /// a variable's own.
-fn declarationNode(tree: *const Ast, model: *const Model, decl: Model.Declaration) Ast.Node.Index {
+pub fn declarationNode(tree: *const Ast, model: *const Model, decl: Model.Declaration) Ast.Node.Index {
     if (decl.kind == .function) if (model.parentOf(decl.node)) |parent| if (tree.nodeTag(parent) == .fn_decl) return parent;
     return decl.node;
 }
 
 /// Whether every container around `node` up to the file is the value of a `pub` declaration, and
 /// no function body holds it.
-fn publicPath(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
+pub fn publicPath(tree: *const Ast, model: *const Model, node: Ast.Node.Index) bool {
     var at = node;
     while (model.parentOf(at)) |parent| : (at = parent) {
         if (tree.nodeTag(parent) == .fn_decl) return false;
