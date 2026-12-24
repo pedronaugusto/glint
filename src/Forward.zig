@@ -392,7 +392,7 @@ const Typing = struct {
         var token = tree.firstToken(written);
         while (token <= tree.lastToken(written)) : (token += 1) switch (tree.tokenTag(token)) {
             .identifier => if (!std.zig.primitives.isPrimitive(tree.tokenSlice(token))) return null,
-            .question_mark, .asterisk, .asterisk_asterisk, .l_bracket, .r_bracket, .colon, .number_literal, .keyword_const => {},
+            .question_mark, .asterisk, .l_bracket, .r_bracket, .colon, .number_literal, .keyword_const => {},
             else => return null,
         };
         return tree.getNodeSource(written);
