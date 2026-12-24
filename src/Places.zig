@@ -14,13 +14,13 @@ places: []Place,
 
 const Place = union(enum) {
     pattern: sweep.Pattern,
-    /// Every input under it, no `/` at its end.
+    /// Every input under it: owned, with no `./`, `..` or closing `/`, and `.` for them all.
     directory: []const u8,
 
     fn holds(place: *const Place, path: []const u8) bool {
         switch (place.*) {
             .pattern => |*pattern| return pattern.matches(path),
-            .directory => |dir| return path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/',
+            .directory => |dir| return std.mem.eql(u8, dir, ".") or path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/',
         }
     }
 };
@@ -34,7 +34,7 @@ pub fn init(gpa: std.mem.Allocator, config: Config, refused: ?*Refused) sweep.Co
     const places = try gpa.alloc(Place, config.seams.len + config.test_inputs.len);
     errdefer gpa.free(places);
     var made: usize = 0;
-    errdefer for (places[0..made]) |*place| release(place);
+    errdefer for (places[0..made]) |*place| release(gpa, place);
     for (config.seams) |seam| {
         places[made] = try placeOf(gpa, seam.file, seam.module, refused);
         made += 1;
@@ -47,23 +47,31 @@ pub fn init(gpa: std.mem.Allocator, config: Config, refused: ?*Refused) sweep.Co
 }
 
 pub fn deinit(places: *Places, gpa: std.mem.Allocator) void {
-    for (places.places) |*place| release(place);
+    for (places.places) |*place| release(gpa, place);
     gpa.free(places.places);
     places.* = undefined;
 }
 
-fn release(place: *Place) void {
+fn release(gpa: std.mem.Allocator, place: *Place) void {
     switch (place.*) {
         .pattern => |*pattern| pattern.deinit(),
-        .directory => {},
+        .directory => |dir| gpa.free(dir),
     }
 }
 
 fn placeOf(gpa: std.mem.Allocator, file: ?[]const u8, module: ?[]const u8, refused: ?*Refused) sweep.CompileError!Place {
-    const text = file orelse return .{ .directory = std.mem.trimEnd(u8, module.?, "/") };
+    const text = file orelse {
+        const path = try slashed(gpa, module.?);
+        defer gpa.free(path);
+        return .{ .directory = try std.Io.Dir.path.resolveAllocPosix(gpa, &.{path}) };
+    };
+    // A path from the configuration's directory may say so (`./src/*.zig`).
+    var rest = text;
+    while (std.mem.startsWith(u8, rest, "./")) rest = rest[2..];
     var problem: sweep.Diagnostics = .{};
-    const pattern = sweep.Pattern.compile(gpa, text, .{ .diagnostics = &problem }) catch |err| {
+    const pattern = sweep.Pattern.compile(gpa, rest, .{ .diagnostics = &problem }) catch |err| {
         if (err != error.OutOfMemory) if (refused) |out| {
+            problem.offset += text.len - rest.len;
             out.* = .{ .pattern = text, .problem = problem };
         };
         return err;
@@ -160,6 +168,16 @@ test "a pattern is matched against the whole path, a `**/` standing for whole pa
     try std.testing.expect(try holds("src/**", "src/a/b.zig") and try holds("src/a**/c.zig", "src/ab/c.zig") and !try holds("src/a**/c.zig", "src/ab/d/c.zig"));
     // A class, and a character meant as itself.
     try std.testing.expect(try holds("src/v[12].zig", "src/v2.zig") and !try holds("src/v[12].zig", "src/v3.zig") and try holds("src/\\[a\\].zig", "src/[a].zig"));
+}
+
+test "a directory and a pattern may be written from `./`, and `.` is the configuration's whole directory" {
+    for ([_][]const u8{ "fixtures", "./fixtures", "fixtures/", "./a/../fixtures//" }) |module| {
+        const config: Config = .{ .test_inputs = &.{.{ .module = module }}, .paths_from = "/pkg" };
+        try std.testing.expectEqual(@as(?usize, 0), try testIn(config, "/pkg/fixtures/a.zig"));
+        try std.testing.expectEqual(@as(?usize, null), try testIn(config, "/pkg/fixtures.zig"));
+    }
+    try std.testing.expectEqual(@as(?usize, 0), try testIn(.{ .test_inputs = &.{.{ .module = "./" }} }, "src/a.zig"));
+    try std.testing.expect(try holds("./src/*.zig", "src/a.zig") and !try holds("./src/*.zig", "src/b/a.zig"));
 }
 
 test "a pattern sweep refuses is said, with where" {
