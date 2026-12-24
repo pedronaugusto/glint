@@ -33,9 +33,21 @@ const Gate = struct {
 
 pub fn main(init: std.process.Init) !void {
     const gate = ensign.parseOrExit(Gate, init);
-    // A cancel ends the gate as one; any other failure is the tool's.
-    const status = execute(init, gate) catch |err| if (err == error.Canceled) return err else std.process.exit(2);
+    const status = execute(init, gate) catch |err| {
+        // A cancel ends the gate as one; any other failure is the tool's, by its name.
+        if (err == error.Canceled) return err;
+        try say(init.io, try init.arena.allocator().print("glint-build-gate: {t}: no verdict on {s}\n", .{ err, gate.linter }));
+        std.process.exit(2);
+    };
     if (status != 0) std.process.exit(status);
+}
+/// Writes `text` to the build's standard error. A write that fails gives the file's own error, a
+/// cancel among it, where WriteFailed hides it.
+fn say(io: std.Io, text: []const u8) !void {
+    var buffer: [4096]u8 = @splat(0);
+    var errors = std.Io.File.stderr().writerStreaming(io, &buffer);
+    errors.interface.writeAll(text) catch return errors.err orelse error.WriteFailed;
+    errors.interface.flush() catch return errors.err orelse error.WriteFailed;
 }
 fn execute(init: std.process.Init, gate: Gate) !u8 {
     const a = init.arena.allocator();
@@ -65,9 +77,14 @@ fn judge(init: std.process.Init, gate: Gate, receipt_path: []const u8, nonce: []
     try argv.appendSlice(a, gate.arguments);
     try argv.appendSlice(a, &.{ "--format", "json" });
     const result = try std.process.run(a, init.io, .{ .argv = argv.items, .stdout_limit = .limited(128 * 1024 * 1024), .stderr_limit = .limited(1024 * 1024) });
+    // First of all, whatever comes of the run: what the linter said of its own end.
+    try say(init.io, result.stderr);
     const status = switch (result.term) {
         .exited => |code| code,
-        else => return 2,
+        else => |term| {
+            try say(init.io, try a.print("glint-build-gate: {s} did not exit: {t}\n", .{ gate.linter, term }));
+            return 2;
+        },
     };
     const receipt = try aegis.own.readFile(init.io, std.Io.Dir.cwd(), receipt_path, a, .fromRaw(64 * 1024));
     var buffer: [4096]u8 = @splat(0);
@@ -75,9 +92,5 @@ fn judge(init: std.process.Init, gate: Gate, receipt_path: []const u8, nonce: []
     // A write that fails gives the file's own error, a cancel among it, where WriteFailed hides it.
     output.interface.writeAll(result.stdout) catch return output.err orelse error.WriteFailed;
     output.interface.flush() catch return output.err orelse error.WriteFailed;
-    var stderr_buffer: [4096]u8 = @splat(0);
-    var errors = std.Io.File.stderr().writerStreaming(init.io, &stderr_buffer);
-    errors.interface.writeAll(result.stderr) catch return errors.err orelse error.WriteFailed;
-    errors.interface.flush() catch return errors.err orelse error.WriteFailed;
     return if (try accepted(a, receipt, nonce, status, result.stdout)) 0 else if (status == 1) 1 else 2;
 }
