@@ -52,7 +52,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - A library run that takes its packages' default rules (`Config.package_defaults`) reports a seam of such a rule stale where it held no site: it read the caller's configuration, which names no such rule, and never did.
 - An `@import` no mapping names is nothing wherever it is written under an `if`, a `switch` or an `orelse`: bound to a name in the branch (`if (windows) { const w = @import("w"); ... }`) it ended the run.
 - Z011's fix of a deprecated alias names no declaration private to another file (it takes the public one the doc comment names, where that is the same function or container), and leaves an alias that writes a type of its own (`pub const max: u8 = limit;`), whose target has another.
-- `glint.addLint`'s gate shows what a linter that crashed or left no record wrote to standard error, and names its own failure: the build step failed with status 2 and no word.
+- `glint.addLint`'s gate shows what a linter that crashed or left no record wrote to standard error, and names its own failure: the build step failed with status 2 and no word. It exits 2, never a finding's 1, also where it has no standard error to say so on.
 - `--fix` writes an import two findings need once, also where another package's falls between them, and removes an import with its doc comment, which was left to document the next declaration or to break the file.
 - Z057 is silent on `s.len += f(s)` of a slice held by name: the call has a copy of the slice and cannot write the name's `len`.
 - P008 leaves the fields of a union: one of them is active, and none is stored beside another.

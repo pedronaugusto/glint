@@ -36,7 +36,10 @@ pub fn main(init: std.process.Init) !void {
     const status = execute(init, gate) catch |err| {
         // A cancel ends the gate as one; any other failure is the tool's, by its name.
         if (err == error.Canceled) return err;
-        try say(init.io, try init.arena.allocator().print("glint-build-gate: {t}: no verdict on {s}\n", .{ err, gate.linter }));
+        // The status says so by itself where there is no standard error to name it on: an error
+        // returned from here would exit 1, a finding's.
+        const text = init.arena.allocator().print("glint-build-gate: {t}: no verdict on {s}\n", .{ err, gate.linter }) catch std.process.exit(2);
+        say(init.io, text) catch std.process.exit(2);
         std.process.exit(2);
     };
     if (status != 0) std.process.exit(status);
