@@ -780,6 +780,24 @@ test "G2 policy configuration rejects blank reasons empty qualifiers and stale e
     try std.testing.expectEqual(@as(usize, 0), report.diagnostics.len); // safe: incomplete policy has no invented finding.
 }
 
+test "Z006 leaves a value whose name a generic function reads of its type, where a type outside the checked files has it too" {
+    const program =
+        \\const lib = @import("lib");
+        \\pub fn first(comptime Point: type) u8 { return Point.identityElement; }
+        \\pub fn again(point: anytype) u8 { return (point).cofactorBits; }
+        \\pub fn other(name: u8) u8 { return name; }
+        \\pub const Mine = struct { pub const identityElement: u8 = 1; pub const cofactorBits: u8 = 3; pub const groupOrder: u8 = 2; };
+        \\pub const theirs = lib;
+    ;
+    const outside = "pub const Curve = struct { pub const identityElement: u8 = 1; pub const cofactorBits: u8 = 3; pub const groupOrder: u8 = 2; };";
+    var project = try glint.Project.init(std.testing.allocator, &.{ .{ .name = "root", .bytes = program }, .{ .name = "lib", .bytes = outside, .selected = false } }, &.{.{ .from = 0, .spelling = "lib", .target = 1 }}, .{});
+    defer project.deinit();
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = .{ .enabled = .empty, .selections = &.{.{ .rule = .Z006, .level = .gate }} } });
+    defer report.deinit();
+    // `groupOrder` alone: no generic function reads it.
+    try std.testing.expectEqual(@as(usize, 1), report.diagnostics.len);
+}
+
 test "Z013 reads @field's literal name as a use and @hasDecl's as none" {
     try check(.Z013, "const Self = @This(); const dep = @import(\"dep\"); pub fn run() void { _ = @field(Self, \"dep\"); }", 0);
     // `@hasDecl` sees no private declaration, even of its own file: the import is unused.
