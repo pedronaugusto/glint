@@ -440,6 +440,14 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
         return err;
     };
     if (arguments.only.len == 0) try tell(problems, &diagnostics, arguments.config);
+    for (policy.exceptions()) |entry| std.Io.Dir.cwd().access(io, try std.Io.Dir.path.join(a, &.{ directory, entry.path }), .{}) catch |err| switch (err) {
+        error.FileNotFound => {
+            try problems.print("glint: {s}: function_exceptions: `{s}` is no file, so `{s}` has no length of its own: name the file it is in, or remove the entry\n", .{ arguments.config orelse Policy.document_path, entry.path, entry.function });
+            try problems.flush();
+            return error.InvalidConfiguration;
+        },
+        else => return unopened(problems, entry.path, err, file_bytes),
+    };
     var result: Parsed = .{ .policy = policy, .directory = directory, .config = policy.config(), .format = arguments.format, .zig_lib_path = arguments.zig_lib_path };
     // A seam's and a test input's paths are from the package's directory, a relative input's name
     // from the working one.

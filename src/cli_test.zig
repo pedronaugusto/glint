@@ -652,6 +652,26 @@ test "a seam and a test input hold a file named through a link to its package" {
     }
 }
 
+test "a function-length exception for a file that is not there is refused, whichever files are given" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(std.testing.io, "src");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/a.zig", .data = "pub const x = 1;\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/fold.zig", .data = "pub fn fold() void {}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" });
+    const document = "{\"function_exceptions\": [{\"path\": \"src/fold.zig\", \"function\": \"fold\", \"lines\": 180, \"reason\": \"one block\"}]}";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = document });
+    const there = try runPackage(a, &tmp, &.{}, &.{"src/a.zig"});
+    defer there.deinit(a);
+    try std.testing.expectEqual(@as(u8, 0), try there.status);
+    try tmp.dir.deleteFile(std.testing.io, "src/fold.zig");
+    const gone = try runPackage(a, &tmp, &.{}, &.{"src/a.zig"});
+    defer gone.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, gone.status);
+    try std.testing.expect(std.mem.find(u8, gone.problems, "`src/fold.zig` is no file") != null);
+}
+
 test "a vendored file fails nothing and is not fixed while it is its upstream's copy, and is held as any other once it is not" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

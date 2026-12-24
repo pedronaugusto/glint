@@ -116,7 +116,8 @@ const Told = struct {
 /// A rule named by the document that glint does not have: a package's or the linter's, until
 /// `resolve` reads those.
 const Setting = struct { id: []const u8, level: Level };
-const Exception = struct { path: []const u8, function: []const u8, lines: u32, reason: []const u8 };
+/// One function's own length: the file it is in, from the package's directory, and why.
+pub const Exception = struct { path: []const u8, function: []const u8, lines: u32, reason: []const u8 };
 
 /// `glint.json`.
 const Document = struct {
@@ -358,14 +359,14 @@ fn readOptions(told: *Told, state: *State, a: Allocator, given: Document) error{
     base.max_nesting = given.max_nesting;
     base.max_stack_array = given.max_stack_array;
     if (given.max_function_lines == 0) try told.refuse(.document, "`max_function_lines` is a line count over 0", .{});
-    const exceptions = try a.dupe(Exception, given.function_exceptions);
-    for (exceptions, 0..) |*entry, i| {
+    const apart = try a.dupe(Exception, given.function_exceptions);
+    for (apart, 0..) |*entry, i| {
         entry.path = try resolvedPath(a, entry.path);
         entry.reason = trimmed(entry.reason);
         if (entry.path.len == 0 or entry.function.len == 0 or entry.lines == 0 or entry.reason.len == 0) try told.refuse(.document, "function_exceptions: `{s}` in `{s}` needs its path, its function, a line count over 0 and a reason", .{ entry.function, entry.path });
-        for (exceptions[0..i]) |earlier| if (std.mem.eql(u8, earlier.path, entry.path) and std.mem.eql(u8, earlier.function, entry.function)) try told.refuse(.document, "function_exceptions: `{s}` in `{s}` is listed twice", .{ entry.function, entry.path });
+        for (apart[0..i]) |earlier| if (std.mem.eql(u8, earlier.path, entry.path) and std.mem.eql(u8, earlier.function, entry.function)) try told.refuse(.document, "function_exceptions: `{s}` in `{s}` is listed twice", .{ entry.function, entry.path });
     }
-    state.exceptions = exceptions;
+    state.exceptions = apart;
     // Each entry by itself, so the one that is wrong is the one named.
     const before = told.refusals;
     for (given.seams, 0..) |seam, i| (Config{ .seams = &.{seam} }).validate() catch
@@ -473,9 +474,9 @@ pub fn forFile(policy: *const Policy, a: Allocator, path: []const u8) error{OutO
         const off = (selection.rule == .P003 and !measured) or (!shipping and policy.shippedBan(selection.rule)) or (upstreams and textual(selection.rule));
         if (off) selection.level = .off;
     }
-    var exceptions: std.ArrayList(Config.FunctionException) = .empty;
-    for (state.exceptions) |entry| if (std.mem.eql(u8, entry.path, path)) try exceptions.append(a, .{ .function = entry.function, .lines = entry.lines, .reason = entry.reason });
-    held.function_exceptions = exceptions.items;
+    var here: std.ArrayList(Config.FunctionException) = .empty;
+    for (state.exceptions) |entry| if (std.mem.eql(u8, entry.path, path)) try here.append(a, .{ .function = entry.function, .lines = entry.lines, .reason = entry.reason });
+    held.function_exceptions = here.items;
     return held;
 }
 
@@ -532,6 +533,12 @@ pub fn ships(policy: *const Policy, path: []const u8) bool {
 
 pub fn vendored(policy: *const Policy) []const Vendored {
     return policy.state.vendored;
+}
+
+/// The functions with a length of their own. An entry holds nothing where its file is not there,
+/// which a caller that reads the package's directory can say.
+pub fn exceptions(policy: *const Policy) []const Exception {
+    return policy.state.exceptions;
 }
 
 /// The directories function length is checked in.
