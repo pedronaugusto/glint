@@ -47,6 +47,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `Report` holds its own copy of a seam's place, reason and rule names and of a test input's pattern: a library caller that freed its `Policy` before it wrote the report read freed memory.
 - A library run that takes its packages' default rules (`Config.package_defaults`) reports a seam of such a rule stale where it held no site: it read the caller's configuration, which names no such rule, and never did.
 - An `@import` no mapping names is nothing wherever it is written under an `if`, a `switch` or an `orelse`: bound to a name in the branch (`if (windows) { const w = @import("w"); ... }`) it ended the run.
+- Z011's fix of a deprecated alias names no declaration private to another file (it takes the public one the doc comment names, where that is the same function or container), and leaves an alias that writes a type of its own (`pub const max: u8 = limit;`), whose target has another.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23

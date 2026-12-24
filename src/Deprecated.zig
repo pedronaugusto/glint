@@ -234,26 +234,39 @@ fn aliasFix(c: *Context, node: Ast.Node.Index, alias: binding.Decl) Context.Erro
     return c.allocator.dupe(Report.Edit, &.{.{ .start = tree.tokenStart(tree.firstToken(node)), .end = tree.tokenToSpan(tree.lastToken(node)).end, .text = path }});
 }
 
-/// The current declaration a deprecated alias stands for: its value's declaration, through
-/// every deprecated alias on the way (`std.DynamicBitSetUnmanaged` -> `bit_set.Dynamic`); else,
-/// where the chain ends in no declaration (`pub const path = @import("fs/path.zig");`), the one
-/// its doc comment names (`use \`std.Io.Dir.path\``), where that is current and is the same value.
+/// The current declaration a deprecated alias stands for, as the checked file may name it: its
+/// value's declaration, through every deprecated alias on the way (`std.DynamicBitSetUnmanaged` ->
+/// `bit_set.Dynamic`); else, where the chain ends in no declaration (`pub const path =
+/// @import("fs/path.zig");`) or in one private to its file, the one its doc comment names (`use
+/// \`std.Io.Dir.path\``), where that is current and is the same container or function.
 fn aliasTarget(c: *Context, alias: binding.Decl) Context.Error!?binding.Decl {
     var at = alias;
     for (0..8) |_| {
         const next = (try aliasValue(c, at)) orelse break;
-        if (!deprecated(c, next)) return next;
+        if (!deprecated(c, next)) {
+            if (named(c, next)) return next;
+            break;
+        }
         at = next;
     }
-    const named = (try docNamed(c, alias)) orelse return null;
-    if (deprecated(c, named)) return null;
+    const said = (try docNamed(c, alias)) orelse return null;
+    if (deprecated(c, said) or !named(c, said)) return null;
+    // Two values of one type are not one value.
     const value = try c.declaration(alias);
-    if (value == .unknown or !Typed.same(value, try c.declaration(named))) return null;
-    return named;
+    if ((value != .container and value != .function) or !Typed.same(value, try c.declaration(said))) return null;
+    return said;
+}
+
+/// Whether the checked file may name `decl`: its own, a public one, or a container's field.
+fn named(c: *const Context, decl: binding.Decl) bool {
+    const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
+    return decl.file == c.file or record.public or record.kind == .field;
 }
 
 /// The declaration a `const` declaration's value names: a name, a member read of one, or an enum
 /// literal, by the type the declaration is written with (`pub const ReleaseSafe: @This() = .safe;`).
+/// Null for a name under a type of the alias's own (`pub const max: u8 = limit;`), which the
+/// declaration it names is not known to have.
 fn aliasValue(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
     const tree = &c.project.at(decl.file).file.tree;
     const record = c.project.at(decl.file).model.declarations[@backingInt(decl.index)];
@@ -261,11 +274,13 @@ fn aliasValue(c: *Context, decl: binding.Decl) Context.Error!?binding.Decl {
     if (tree.tokenTag(variable.ast.mut_token) != .keyword_const) return null;
     const init = variable.ast.init_node.unwrap() orelse return null;
     switch (tree.nodeTag(init)) {
-        .identifier, .field_access => {},
+        .identifier, .field_access => if (variable.ast.type_node.unwrap()) |written| {
+            if (!try c.typeIsType(decl.file, written)) return null;
+        },
         .enum_literal => {
             const written = variable.ast.type_node.unwrap() orelse return null;
             const holder: Typed.Container = if (syntax.isBuiltin(tree, written, "@This")) .{ .file = decl.file, .scope = record.scope } else switch (try c.definition(decl.file, written)) {
-                .decl => |named| switch (try c.declaration(named)) {
+                .decl => |holding| switch (try c.declaration(holding)) {
                     .container => |container| container,
                     else => return null,
                 },

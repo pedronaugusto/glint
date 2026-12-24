@@ -117,6 +117,18 @@ test "Z011 fixes a member read of a deprecated alias: its target's name where th
     // An alias of a deprecated alias: the current declaration at the chain's end.
     const chain = try migrated(a, .{ .dep = "/// Deprecated: use `fresh`.\npub const older = fresh;\n/// Deprecated: use `fresh`.\npub const old = older;\npub fn fresh() u8 { return 1; }", .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.old(); }" });
     try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run() u8 { return d.fresh(); }", chain.fixed);
+    // A target private to its file: the public declaration the doc names, which is the same
+    // function; where the doc names none, no fix.
+    const hidden = "pub const write = writeImpl;\n/// Deprecated: use {s}write{s}.\npub const emit = writeImpl;\nfn writeImpl() void {{}}";
+    for ([_][2][]const u8{ .{ "`", "d.write()" }, .{ "", "d.emit()" } }) |case| {
+        const private = try migrated(a, .{ .dep = try a.print(hidden, .{ case[0], case[0] }), .root = "const d = @import(\"dep\");\npub fn run() void { d.emit(); }" });
+        try std.testing.expectEqual(1, private.findings);
+        try std.testing.expectEqualStrings(try a.print("const d = @import(\"dep\");\npub fn run() void {{ {s}; }}", .{case[1]}), private.fixed);
+    }
+    // An alias that writes a type of its own: the declaration it names has another.
+    const typed = try migrated(a, .{ .dep = "pub const limit = 255;\n/// Deprecated: use `limit`.\npub const max: u8 = limit;", .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.max +% 1; }" });
+    try std.testing.expectEqual(1, typed.findings);
+    try std.testing.expectEqualStrings("const d = @import(\"dep\");\npub fn run() u8 { return d.max +% 1; }", typed.fixed);
     // An alias whose value is an import: the declaration its doc names, which holds the same
     // container; one its doc names that is another value is no answer.
     const imported = try migrated(a, .{ .dep = "pub const inner = @import(\"inner.zig\");\npub const now = struct { pub const inner = @import(\"inner.zig\"); };\n/// Deprecated: use `now.inner`.\npub const old = @import(\"inner.zig\");", .root = "const d = @import(\"dep\");\npub fn run() u8 { return d.old.max; }" });
