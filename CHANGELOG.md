@@ -26,7 +26,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `glint.json`'s keys `sources`, `paths`, `test_support` and `vendored`. A vendored file that is its upstream's copy fails nothing, and `--fix` leaves it.
 - `addCompiledRoots` in glint's build.zig: declares the step `compiled-roots`, which compiles a package's test and program roots as the objects `--compiled` reads types from. `Compiled.step_name` and `Compiled.directory` name the step and where its files are.
 - `lint_rules` vocabulary version 3: `.layouts`, a layout of data a package has an answer for, under a hygiene rule it declares with `.reads = .layouts`. The layouts are `.freed_each` (a teardown that frees each element, or each key, on its own), `.keyed_by` (a std hash map keyed by one of `.keys`) and `.issued_keys` (one keyed by ids its owner issues), each site reported in the entry's `.why`. Version 2 is read as before.
-- `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives.
+- `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives. It is read as Zig reads one: a field glint has no use for is parsed and held to nothing more, whatever number it holds.
 - `Fix.write`: puts a fixed file in place of the one the run read, whole, or leaves it where it changed since: what `--fix` does, for a host that makes the fixes itself.
 
 ### Changed

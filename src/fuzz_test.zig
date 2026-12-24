@@ -174,6 +174,7 @@ test "fuzz: a package's manifest" {
     const examples: []const []const u8 = &.{
         ".{ .name = .glint, .version = \"0.1.0\", .fingerprint = 0x77d01758a12937de, .paths = .{ \"build.zig\", \"./src/\" } }",
         ".{ .name = \"old\", .paths = .{\"\"} }",
+        ".{ .name = .floats, .x = 0x.P0, .y = 0.0_05e94, .paths = .{\"\"} }",
         ".{ .name = ",
     };
     try Mutated(2048, manifested).examples(examples);

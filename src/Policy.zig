@@ -7,6 +7,7 @@ const aegis = @import("aegis");
 const sweep = @import("sweep");
 const rules = @import("Rule.zig");
 const Package = @import("Package.zig");
+const manifest_reader = @import("manifest.zig");
 const Places = @import("Places.zig");
 const Project = @import("Project.zig");
 const Allocator = std.mem.Allocator;
@@ -214,10 +215,10 @@ fn readManifest(told: *Told, state: *State, a: Allocator, manifest: ?[]const u8)
         return told.note(.manifest, "none here: every file linted is held to what a package ships", .{});
     };
     if (!std.unicode.utf8ValidateSlice(bytes)) return told.refuse(.manifest, "not UTF-8", .{});
-    var diagnostics: std.zon.parse.Diagnostics = .{ .errors = &.{} };
-    const paths = Package.shipped(a, bytes, &diagnostics) catch |err| switch (err) {
+    var said: []const u8 = "";
+    const paths = manifest_reader.shipped(a, bytes, &said) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.ParseZon => return told.refuse(.manifest, "{f}", .{diagnostics.fmt(manifest_path)}),
+        error.InvalidManifest => return told.refuse(.manifest, "{s}:{s}", .{ manifest_path, said }),
     };
     state.shipped = try allResolved(a, paths);
 }

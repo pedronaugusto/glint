@@ -52,6 +52,7 @@ test {
     _ = @import("Places.zig");
     _ = Policy;
     _ = Package;
+    _ = @import("manifest.zig");
     _ = @import("Policy_test.zig");
     _ = @import("Migrations.zig");
     _ = @import("Suppression.zig");
