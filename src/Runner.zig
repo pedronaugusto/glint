@@ -166,7 +166,7 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
         }
         if (file.status == .parsed and source.model.lowered_coverage == .budget_exhausted) try runner.runError("its lowering ran out of budget, so no rule read all of it");
         if (file.status == .parsed and file.zir == null) try runner.runError("its semantic lowering was not asked for, so the rules that read it did not run");
-        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .test_input = runner.places.testInput(source.input.name) != null, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
+        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .test_input = runner.places.testInput(source.input.place()) != null, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
         try Builtins.check(&context);
         if (config.metrics) {
             const counts = try Metrics.count(&context);
@@ -243,7 +243,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
             all_ran = all_ran and id != null and config.has(id.?);
             for (runner.project.sources) |*source| {
                 if (!source.input.selected or source.input.kind == .zon or wasRead(source)) continue;
-                if (places.seamOf(source.input.name, name) == i) all_ran = false;
+                if (places.seamOf(source.input.place(), name) == i) all_ran = false;
             }
         }
         count.* = .{ .where = try runner.a.dupe(u8, seam.file orelse seam.module.?), .reason = try runner.a.dupe(u8, seam.reason), .rules = per_rule, .stale = all_ran and total == 0 };
@@ -256,7 +256,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
 fn testInputCounts(a: std.mem.Allocator, project: *const Project, config: rules.Config, places: *const Places) error{OutOfMemory}![]const Report.TestInputCount {
     const counts = try a.alloc(Report.TestInputCount, config.test_inputs.len);
     for (config.test_inputs, counts) |entry, *count| count.* = .{ .pattern = try a.dupe(u8, entry.path orelse entry.module.?), .files = 0 };
-    for (project.sources) |*source| if (places.testInput(source.input.name)) |i| {
+    for (project.sources) |*source| if (places.testInput(source.input.place())) |i| {
         counts[i].files += 1;
     };
     return counts;
@@ -354,7 +354,7 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
     const line = file.line(start);
     const metadata = rules.definition(rule, self.definitions) orelse return error.InvalidSelection;
     // A site in a seam the project declares for this rule is the seam's, counted, not reported.
-    if (self.places.seamOf(self.project.at(self.file).input.name, metadata.name)) |seam| {
+    if (self.places.seamOf(self.project.at(self.file).input.place(), metadata.name)) |seam| {
         const held = try self.seam_sites.getOrPut(self.a, .{ seam, rule });
         held.value_ptr.* = if (held.found_existing) held.value_ptr.* + 1 else 1;
         return;

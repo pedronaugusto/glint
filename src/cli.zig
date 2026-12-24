@@ -102,10 +102,10 @@ const Loader = struct {
         const package = try self.packageOf(canonical);
         // Test code by its name, or as the configuration names it (`test_support`, `test_inputs`),
         // is test code throughout.
-        const tested = self.places.testInput(path) != null or
+        const tested = self.places.testInput(canonical) != null or
             if (try self.options.inPackage(self.a, canonical)) |inside| self.options.policy.kind(inside) != .production else false;
         const classification: @FieldType(Project.Input, "classification") = if (tested) .@"test" else .production;
-        try self.inputs.append(self.a, .{ .name = path, .stem = stem, .kind = if (std.mem.endsWith(u8, basename, ".zon")) .zon else .zig, .bytes = bytes, .selected = selected, .package = package.name, .fingerprint = package.fingerprint, .classification = classification });
+        try self.inputs.append(self.a, .{ .name = path, .path = canonical, .stem = stem, .kind = if (std.mem.endsWith(u8, basename, ".zon")) .zon else .zig, .bytes = bytes, .selected = selected, .package = package.name, .fingerprint = package.fingerprint, .classification = classification });
         try self.canonical_paths.append(self.a, canonical);
         try self.paths.put(self.a, canonical, position);
         return position;

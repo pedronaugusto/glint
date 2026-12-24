@@ -83,7 +83,7 @@ fn same(x: ?[]const u8, y: ?[]const u8) bool {
     return if (x) |a| (if (y) |b| std.mem.eql(u8, a, b) else false) else y == null;
 }
 
-/// The first seam that holds the input named `name` for the rule named `rule`.
+/// The first seam that holds the input at `name` (`Project.Input.place`) for the rule named `rule`.
 pub fn seamOf(places: *const Places, name: []const u8, rule: []const u8) ?usize {
     var buffer: [path_buffer]u8 = undefined;
     const path = places.fromRoot(&buffer, name) orelse return null;
@@ -94,7 +94,7 @@ pub fn seamOf(places: *const Places, name: []const u8, rule: []const u8) ?usize 
     return null;
 }
 
-/// The first test input entry that holds the input named `name`.
+/// The first test input entry that holds the input at `name`.
 pub fn testInput(places: *const Places, name: []const u8) ?usize {
     var buffer: [path_buffer]u8 = undefined;
     const path = places.fromRoot(&buffer, name) orelse return null;
@@ -115,7 +115,7 @@ fn fromRoot(places: *const Places, buffer: []u8, name: []const u8) ?[]const u8 {
     var relative = slashed(a, name) catch return null;
     while (std.mem.startsWith(u8, relative, "./")) relative = relative[2..];
     const root = slashed(a, places.config.paths_from orelse return relative) catch return null;
-    if (absolute(relative)) return under(root, relative);
+    if (absolute(relative)) return under(root, std.Io.Dir.path.resolveAllocPosix(a, &.{relative}) catch return null);
     const cwd = slashed(a, places.config.names_from orelse return relative) catch return null;
     const resolved = std.Io.Dir.path.resolveAllocPosix(a, &.{ cwd, relative }) catch return null;
     return under(root, resolved);
@@ -205,6 +205,8 @@ test "a seam holds a file, the files a pattern matches or a directory for the ru
     rooted.paths_from = "/work/pkg/";
     try std.testing.expectEqual(@as(?usize, 0), try seamIn(rooted, "/work/pkg/src/uring.zig", "A007"));
     try std.testing.expectEqual(@as(?usize, null), try seamIn(rooted, "/elsewhere/src/uring.zig", "A007"));
+    try std.testing.expectEqual(@as(?usize, 0), try seamIn(rooted, "/work/pkg/tools/../src/./uring.zig", "A007"));
+    try std.testing.expectEqual(@as(?usize, null), try seamIn(rooted, "/work/pkg/../src/uring.zig", "A007"));
     // A relative name, from a run in the configuration's directory, above it or below it:
     // resolved against the working directory, then matched from the configuration's.
     var above = rooted;

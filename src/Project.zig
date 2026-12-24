@@ -51,6 +51,9 @@ pub const std_module = "std";
 
 pub const Input = struct {
     name: []const u8,
+    /// Where the file is, with no link or `..` on the way, for a caller whose names may hold
+    /// either: what a configuration's seams and test inputs are matched against. Null: `name`.
+    path: ?[]const u8 = null,
     bytes: []const u8,
     /// What the bytes are, as the caller states it: Zig source, or ZON data a Zig file imports
     /// (`@import("build.zig.zon")`). A ZON file is data, never code: it is parsed, not lowered,
@@ -87,6 +90,11 @@ pub const Input = struct {
     /// member read through it is unknown (`binding.Unknown.external`), with no run error; a ban
     /// still reports a name that spells one of its targets, as it does an unresolved reference.
     external: bool = false,
+
+    /// What the paths a configuration writes are matched against.
+    pub fn place(input: *const Input) []const u8 {
+        return input.path orelse input.name;
+    }
 };
 /// The compilations that compile a file.
 pub const Compilations = enum {
@@ -291,6 +299,7 @@ pub fn init(gpa: std.mem.Allocator, inputs: []const Input, imports: []const Impo
         each.input = input;
         each.input.bytes = each.file.source;
         each.input.name = try a.dupe(u8, input.name);
+        if (input.path) |path| each.input.path = try a.dupe(u8, path);
         each.input.stem = try a.dupe(u8, input.stem);
         each.input.package = try a.dupe(u8, input.package);
         const names = try a.alloc([]const u8, input.absent.len);

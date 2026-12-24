@@ -162,7 +162,7 @@ pub fn runWith(gpa: std.mem.Allocator, project: *const Project, file: Project.Fi
     collecting = &collector;
     defer collecting = before;
     const definitions = [_]rules.Definition{projectRule(check).definition};
-    var context: Context = .{ .allocator = a, .backing = gpa, .project = project, .file = file, .config = collector.config, .test_input = places.testInput(project.at(file).input.name) != null, .held = Context.hold(&typed), .definitions = &definitions, .sink = &sink };
+    var context: Context = .{ .allocator = a, .backing = gpa, .project = project, .file = file, .config = collector.config, .test_input = places.testInput(project.at(file).input.place()) != null, .held = Context.hold(&typed), .definitions = &definitions, .sink = &sink };
     try check(&context, test_id);
     return collector.found;
 }

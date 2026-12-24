@@ -29,6 +29,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `addCompiledRoots` in glint's build.zig: declares the step `compiled-roots`, which compiles a package's test and program roots as the objects `--compiled` reads types from. `Compiled.step_name` and `Compiled.directory` name the step and where its files are.
 - `lint_rules` vocabulary version 3: `.layouts`, a layout of data a package has an answer for, under a hygiene rule it declares with `.reads = .layouts`. The layouts are `.freed_each` (a teardown that frees each element, or each key, on its own), `.keyed_by` (a std hash map keyed by one of `.keys`) and `.issued_keys` (one keyed by ids its owner issues), each site reported in the entry's `.why`. Version 2 is read as before.
 - `Package.read`: the name, the fingerprint and the paths a `build.zig.zon` gives. It is read as Zig reads one: a field glint has no use for is parsed and held to nothing more, whatever number it holds.
+- `Project.Input.path`: where an input is, with no link or `..` on the way, which seams and test inputs are matched against (`Project.Input.place`). The command line gives it; a host whose names are plain paths need not.
 - `Fix.write`: puts a fixed file in place of the one the run read, whole, or leaves it where it changed since: what `--fix` does, for a host that makes the fixes itself.
 
 ### Changed
@@ -63,6 +64,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z055 reads the files on the public surface, as Z045 does: a `pub fn` of a file no public declaration leads to was reported.
 - `.freed_each` reads the iterator a loop names by its declaration: another function's `it` from a `keyIterator` made this one's entries or values read as keys.
 - A drop-in fix adds its import below the file's `//!` comment also where a license line or a blank one stands above it: it was written at the file's first byte, and the file no longer parsed.
+- A seam and a test input hold a file given by an absolute path that goes through a link (`/tmp/pkg/src/uring.zig` on macOS) or holds `..`: it was matched as typed against the configuration's canonical directory, and never met it.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23

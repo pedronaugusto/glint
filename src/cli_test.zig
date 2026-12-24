@@ -627,6 +627,31 @@ test "a finding only reported is printed as that and exits 0; one at gate exits 
     try std.testing.expectEqual(@as(u8, 1), try gated.status);
 }
 
+test "a seam and a test input hold a file named through a link to its package" {
+    // On Windows making a link takes a privilege the test may not have.
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "pkg/src");
+    try tmp.dir.symLink(io, "pkg", "linked", .{ .is_directory = true });
+    const config = try resultPath(a, &tmp, "linked/glint.json");
+    defer a.free(config);
+    const file = try resultPath(a, &tmp, "linked/src/a.zig");
+    defer a.free(file);
+    try tmp.dir.writeFile(io, .{ .sub_path = "pkg/src/a.zig", .data = unchecked });
+    const documents = [_]struct { []const u8, u8 }{
+        .{ "{\"seams\": [{\"file\": \"src/a.zig\", \"rules\": [\"P007\"], \"reason\": \"the clock\"}]}", 0 },
+        .{ "{\"seams\": [{\"file\": \"src/b.zig\", \"rules\": [\"P007\"], \"reason\": \"the clock\"}]}", 1 },
+        .{ "{\"test_inputs\": [{\"module\": \"src\"}]}", 0 },
+    };
+    for (documents) |document| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "pkg/glint.json", .data = document[0] });
+        try std.testing.expectEqual(document[1], try cli.execute(a, io, &.{ "glint", "--config", config, "--only", "P007", file }, &quiet.writer, &quiet.writer, .{}));
+    }
+}
+
 test "a vendored file fails nothing and is not fixed while it is its upstream's copy, and is held as any other once it is not" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
