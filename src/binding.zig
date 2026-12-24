@@ -381,6 +381,9 @@ fn holderAt(question: *Question, seen: *Seen, file: Project.FileId, node: Ast.No
     const tree = &source.file.tree;
     switch (tree.nodeTag(node)) {
         .grouped_expression => return holderAt(question, seen, file, tree.nodeData(node).node_and_token[0], depth + 1),
+        // A pointer to a namespace gives its members, as `debug.print` and as `debug.*.print`
+        // (`const debug = &std.debug;`).
+        .address_of, .deref => return holderAt(question, seen, file, tree.nodeData(node).node, depth + 1),
         .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
             var buffer: [2]Ast.Node.Index = undefined;
             const args = tree.builtinCallParams(&buffer, node).?;
@@ -658,6 +661,24 @@ test "binding: an alias through an import and a written container ends at the de
     try testing.expectEqual(project.sources[1].id, print.decl.file);
     const back = try definition(a, &project, root, initNode(&project, root, "back"));
     try testing.expectEqualStrings("f", nameOf(&project, back.decl));
+}
+
+test "binding: a member read through a pointer to a namespace is the namespace's, through one to a value the compiler's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var project = try Project.init(testing.allocator, &.{
+        .{ .name = "root.zig", .bytes = "const o = @import(\"o.zig\");\nconst inner = &o.Inner;\nconst read = inner.*.print;\nconst reached = inner.print;\nvar state: struct { print: u8 } = .{ .print = 0 };\nconst held = &state;\nconst value = held.*.print;\n" },
+        .{ .name = "o.zig", .bytes = "pub const Inner = struct { pub fn print() void {} };\n" },
+    }, &.{.{ .from = 0, .spelling = "o.zig", .target = 1 }}, .{});
+    defer project.deinit();
+    const root = project.sources[0].id;
+    for ([_][]const u8{ "read", "reached" }) |name| {
+        const found = try definition(a, &project, root, initNode(&project, root, name));
+        try testing.expectEqualStrings("print", nameOf(&project, found.decl));
+        try testing.expectEqual(project.sources[1].id, found.decl.file);
+    }
+    try testing.expectEqual(Bound.typed, try definition(a, &project, root, initNode(&project, root, "value")));
 }
 
 test "binding: a member of a value is the compiler's, an unmapped import is unknown by why" {

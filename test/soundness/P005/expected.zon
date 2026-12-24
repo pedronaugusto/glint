@@ -6,9 +6,4 @@
         // memory holds, so no @memcpy, @memset or atomic moves it.
         .memory,
     },
-    .open = .{
-        // Reached through a pointer to its namespace, std.debug does not resolve, and hygiene is
-        // silent on what does not.
-        "address/namespace_through_pointer/hole.zig",
-    },
 }
