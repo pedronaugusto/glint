@@ -389,10 +389,11 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
                 self.complete = false;
                 const comment = suppression.comment;
                 try self.malformed.append(self.a, .{ .why = try self.a.print("names {s} for one site, and its line holds another: give each site its own line", .{metadata.name}), .span = .{ .file = self.file, .start = comment.start, .end = comment.end, .line = comment.line + 1, .column = file.column(comment.start) } });
-                if (self.hidden.fetchRemove(.{ index, rule })) |first| {
-                    self.suppressed -= 1;
-                    try self.diagnostics.append(self.a, first.value);
-                }
+            }
+            // Each rule it names has its own first site.
+            if (self.hidden.fetchRemove(.{ index, rule })) |first| {
+                self.suppressed -= 1;
+                try self.diagnostics.append(self.a, first.value);
             }
             break;
         };

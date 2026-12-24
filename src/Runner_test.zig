@@ -164,6 +164,20 @@ test "a suppression that meets a second site of its rule on its line is malforme
     try std.testing.expectEqual(@as(usize, 0), report.suppressed);
 }
 
+test "a suppression that names two rules, each with two sites on its line, hides none of the four" {
+    var project = try glint.Project.init(std.testing.allocator, &.{ .{ .name = "root", .bytes = "const a = @import(\"a\"); const b = @import(\"b\"); pub fn Bad_a() void {} pub fn Bad_b() void {} " ++ ignore ++ "Z013, Z001 -- one site each\n" }, .{ .name = "a", .bytes = "", .selected = false }, .{ .name = "b", .bytes = "", .selected = false } }, &.{ .{ .from = 0, .spelling = "a", .target = 1 }, .{ .from = 0, .spelling = "b", .target = 2 } }, .{});
+    defer project.deinit();
+    var config = glint.Config.none();
+    config.set(.Z013, true);
+    config.set(.Z001, true);
+    var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+    defer report.deinit();
+    try std.testing.expect(!report.complete);
+    try std.testing.expectEqual(@as(usize, 1), report.malformed.len); // safe: the one suppression.
+    try std.testing.expectEqual(@as(usize, 4), report.diagnostics.len); // safe: two imports and two names.
+    try std.testing.expectEqual(@as(usize, 0), report.suppressed);
+}
+
 test "compatibility deprecation resolves escaped member identity" {
     try check(.Z011, "const S = struct {\n /// Deprecated: use fresh.\n pub fn @\"old name\"() void {} }; pub fn run() void { S.@\"old name\"(); }", 1);
 }

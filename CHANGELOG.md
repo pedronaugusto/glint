@@ -43,6 +43,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - P007 reports arithmetic on, an index into and a slice of the `ptr` of a pointer to an array (`(&buffer).ptr + i`, `buffer[0..8].ptr[i]`): it is a many-item pointer, as a slice's is, and was counted outside.
 - A slice with a sentinel (`[:0]const u8`) has its type: a local, a parameter, a field or a result of one had none, so P007 reported no `z.ptr[i]` and no hygiene rule read it.
 - Z043 reads a `break` out of a loop's own labeled body (`for (s) |b| blk: { if (b == 0) break :blk; return b; }`) as the start of its next pass, which it is.
+- A suppression that names two rules and meets a second site of each on its line hides neither rule's first: the second rule's was left out of the report and counted as suppressed.
 - P009 leaves the address of a part a local reaches through a pointer or a slice it holds (`&cursor.node.v`, `&gop.value_ptr.list`, `&table.items[0]`): it is no memory of the frame's, and only the local itself was asked whether it is a pointer.
 
 ## [0.10.1] - 2026-12-23
