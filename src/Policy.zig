@@ -17,6 +17,7 @@ const Rule = rules.Rule;
 const Policy = @This();
 
 /// Private: what the policy owns, at one address: a pattern keeps its allocator.
+// glint-ignore: Z012 -- no caller reads or names it: the functions here are the way in
 state: *State,
 
 /// Where the document and the manifest are, from the package's directory.
