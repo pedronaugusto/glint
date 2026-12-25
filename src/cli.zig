@@ -809,14 +809,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     var over: ?usize = null;
     const reading: Project.Options = .{ .io = io, .store = setup.store, .refused = &over };
     var project = Project.init(gpa, loader.inputs.items, loader.mappings.items, reading) catch |err| {
-        if (over) |position| {
-            const name = loader.inputs.items[position].name;
-            if (err == error.SourceTooComplex)
-                try problems.print("{s}: brackets nested over {d} deep, or a statement of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
-            else
-                try tooLarge(problems, name, file_bytes);
-            try problems.flush();
-        }
+        if (over) |position| try overLimit(problems, loader.inputs.items[position].name, err == error.SourceTooComplex, reading);
         return err;
     };
     defer project.deinit();
@@ -834,21 +827,9 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         return err;
     };
     if (configured.only.len == 0) try tell(problems, &said, arguments.config);
-    // Each file given is held to its own setting. A vendored one that is its upstream's copy
-    // fails nothing, and no fix writes it.
     const config = try held(a, &configured, all, null);
-    var files: std.ArrayList(Runner.FileConfig) = .empty;
     const vendored = try a.alloc(?Policy.Vendored, loader.inputs.items.len);
-    @memset(vendored, null);
-    for (loader.inputs.items, loader.canonical_paths.items, vendored, 0..) |input, canonical, *copy, position| {
-        if (!input.selected) continue;
-        const inside = try configured.inPackage(a, canonical) orelse continue;
-        for (configured.policy.vendored()) |entry| if (std.mem.eql(u8, entry.path, inside) and entry.unchanged(input.bytes)) {
-            copy.* = entry;
-        };
-        const setting = try held(a, &configured, all, inside);
-        try files.append(a, .{ .file = try project.fileAt(position), .config = if (copy.* != null) try reported(a, setting) else setting });
-    }
+    const files = try fileConfigs(a, &configured, all, &loader, &project, vendored);
     record.outcome = .tool_failure;
     // The compiled roots, each read whole before the run: a file that is no such binary is refused.
     var compiled_roots: std.ArrayList(Compiled) = .empty;
@@ -861,7 +842,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     }
     const compiled = try a.alloc(*const Compiled, compiled_roots.items.len);
     for (compiled, compiled_roots.items) |*slot, *root| slot.* = root;
-    var report = try Runner.run(gpa, &project, .{ .config = config, .files = files.items, .project_rules = project_rules, .io = io, .compiled = compiled });
+    var report = try Runner.run(gpa, &project, .{ .config = config, .files = files, .project_rules = project_rules, .io = io, .compiled = compiled });
     defer report.deinit();
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
@@ -886,6 +867,24 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     } else false;
     record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (failed) .findings else .clean;
     return if (!record.completed) 2 else if (failed) 1 else 0;
+}
+
+/// The setting each file given is held to, its own. A vendored one that is its upstream's copy
+/// fails nothing, and no fix writes it: `vendored`, one for each input, is set to its entry, and to
+/// null for every other.
+fn fileConfigs(a: std.mem.Allocator, configured: *const Parsed, definitions: []const Rule.Definition, loader: *const Loader, project: *const Project, vendored: []?Policy.Vendored) ![]const Runner.FileConfig {
+    @memset(vendored, null);
+    var files: std.ArrayList(Runner.FileConfig) = .empty;
+    for (loader.inputs.items, loader.canonical_paths.items, vendored, 0..) |input, canonical, *copy, position| {
+        if (!input.selected) continue;
+        const inside = try configured.inPackage(a, canonical) orelse continue;
+        for (configured.policy.vendored()) |entry| if (std.mem.eql(u8, entry.path, inside) and entry.unchanged(input.bytes)) {
+            copy.* = entry;
+        };
+        const setting = try held(a, configured, definitions, inside);
+        try files.append(a, .{ .file = try project.fileAt(position), .config = if (copy.* != null) try reported(a, setting) else setting });
+    }
+    return files.items;
 }
 
 /// Says of each vendored file that is its upstream's copy what was found in it, and what answers for
@@ -943,6 +942,16 @@ const document_bytes = 4 * 1024 * 1024;
 /// Names a file over the `limit` it is read to, and what to do.
 fn tooLarge(problems: *std.Io.Writer, name: []const u8, limit: usize) std.Io.Writer.Error!void {
     try problems.print("{s}: over the {d} bytes glint reads of one file: split it\n", .{ name, limit });
+}
+
+/// Says which limit of `reading` the file named `name` is past: how deep or long its code is
+/// (`complex`), or its bytes.
+fn overLimit(problems: *std.Io.Writer, name: []const u8, complex: bool, reading: Project.Options) std.Io.Writer.Error!void {
+    if (complex)
+        try problems.print("{s}: brackets nested over {d} deep, or a statement of over {d} tokens, which glint does not read: split it\n", .{ name, reading.limits.nesting, reading.limits.expression_tokens })
+    else
+        try tooLarge(problems, name, file_bytes);
+    try problems.flush();
 }
 
 /// The canonical path of one the command line gives; one that is not there is named.
