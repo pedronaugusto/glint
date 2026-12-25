@@ -244,16 +244,27 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
 }
 
-/// glint's version, as its manifest names it, for what glint reports about itself (SARIF's
-/// `tool.driver.version`): made once, in `b`, the build of the package whose module imports it.
+/// glint's version, as its manifest names it, and the day it was released, for what glint says of
+/// itself (SARIF's `tool.driver.version`, the manual page's footer): made once, in `b`, the build of the package whose module imports it.
 /// The options carry the package's hash too, so two glint packages of one version in one
 /// compilation (a consumer's two pins, each its own commit) make options files of different
 /// contents: identical ones would be one cached file in two modules, which Zig refuses.
 fn release(b: *std.Build) *std.Build.Module {
     const options = b.addOptions();
     options.addOption([]const u8, "version", zon.version);
+    options.addOption([]const u8, "date", released(zon.version));
     options.addOption([]const u8, "package", b.pkg_hash);
     return options.createModule();
+}
+
+/// The day `version` was released, as its CHANGELOG heading gives it (`## [0.10.1] - 2026-12-21`);
+/// empty for a version not yet released. The manual page carries it.
+fn released(comptime version: []const u8) []const u8 {
+    const heading = "\n## [" ++ version ++ "] - ";
+    const changelog = @embedFile("CHANGELOG.md");
+    const at = std.mem.find(u8, changelog, heading) orelse return "";
+    const rest = changelog[at + heading.len ..];
+    return std.mem.trimEnd(u8, rest[0 .. std.mem.findScalar(u8, rest, '\n') orelse rest.len], "\r");
 }
 
 /// `b` is the development build.

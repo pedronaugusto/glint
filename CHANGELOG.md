@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `glint --man` writes the manual page, and `glint --completions SHELL` the completion script for bash, zsh, fish or PowerShell, each from the command line's own declaration. Neither checks a file; `cli.Arguments` has both as `man` and `completions`.
+
 ## [0.11.0] - 2026-12-25
 
 ### Breaking

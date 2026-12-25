@@ -43,7 +43,12 @@ glint --compiled zig-out/compiled-roots/0-tests.o src/main.zig   # types from a 
 Inputs are explicit files, or a newline-separated `--files-from` list. Relative imports are followed within
 the input directories. `--module NAME=FILE` maps a named module, `--package NAME=DIR` names the package a
 directory holds, and `--zig-lib-path DIR` finds std. An import no mapping names is a run error that says how to
-map it. `glint --help` lists every option.
+map it. `glint --help` lists every option, and `glint --man` writes them as a manual page:
+
+```sh
+glint --man > glint.1 && man ./glint.1      # or into a man path: ~/.local/share/man/man1/glint.1
+glint --completions zsh > ~/.zfunc/_glint   # bash, zsh, fish or powershell
+```
 
 Types come from compiled roots, `--compiled BINARY` (repeated): an object the package's build compiled for
 x86_64 Linux with Zig's self-hosted backend (`-fno-llvm -fno-lld`), whose DWARF gives each local's and

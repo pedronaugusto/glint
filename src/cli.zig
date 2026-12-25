@@ -380,6 +380,8 @@ pub const Arguments = struct {
     files_from: []const []const u8 = &.{},
     input_directory: []const []const u8 = &.{},
     compiled: []const []const u8 = &.{},
+    completions: ?ensign.Shell = null,
+    man: bool = false,
     pub const spec: ensign.Spec(@This()) = .{
         .name = "glint",
         .version = release.version,
@@ -409,10 +411,12 @@ pub const Arguments = struct {
             .files_from = .{ .value_name = "FILE", .hint = .file, .section = "Inputs", .help = "A file naming files to check under this directory, one a line, repeated" },
             .input_directory = .{ .value_name = "DIR", .hint = .directory, .hidden = true, .help = "A directory the caller's build reads; never a selection of files" },
             .compiled = .{ .value_name = "BINARY", .hint = .file, .section = "Inputs", .help = "A test root the package's build compiled with Zig's self-hosted x86_64 backend (-fno-llvm -fno-lld), its files named relative to this directory, repeated: a local's or parameter's type is what its DWARF gives, and one of a function no binary holds is not reached" },
+            .completions = .{ .value_name = "SHELL", .section = "Documentation", .help = "Write the completion script for this shell, to put where it loads completions from, and check nothing" },
+            .man = .{ .negatable = false, .section = "Documentation", .help = "Write the manual page, to put in a man path as man1/glint.1, and check nothing" },
         },
         // A run of some rules sees only what they cover: it never names an older escape.
         // A document says its own profile.
-        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed } },
+        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed }, &.{ .completions, .man } },
     };
 };
 
@@ -780,6 +784,11 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         // outcome no parse of them gives is a refusal, not a state the program cannot reach.
         .complete => return error.InvalidArguments,
     };
+    if (arguments.completions != null or arguments.man) {
+        record.outcome = .output_failure;
+        try documentation(arguments, writer);
+        return told(writer, record);
+    }
     var configured = try options(a, io, arguments, problems);
     try refuseUnknown(&configured, definitions, true, problems);
     if (configured.files.items.len == 0) return error.MissingSource;
@@ -975,7 +984,19 @@ fn unopened(problems: *std.Io.Writer, path: []const u8, err: anytype, limit: usi
 /// The width help and messages wrap to.
 const width = 100;
 
-/// Help or the version, written: the run answered and checked nothing.
+/// The completion script or the manual page `arguments` asks for, both made of the options help gives.
+fn documentation(arguments: Arguments, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (arguments.completions) |shell| return ensign.writeCompletion(Arguments, shell, writer, "glint") catch |err| switch (err) {
+        error.InvalidName => unreachable, // unreachable: `glint` is a name every script carries
+        error.WriteFailed => |e| e,
+    };
+    return ensign.writeManPage(Arguments, writer, .{ .source = "glint " ++ release.version, .manual = "User Commands", .date = release.date }) catch |err| switch (err) {
+        error.UnknownCommand => unreachable, // unreachable: the page asked is the root's
+        error.WriteFailed => |e| e,
+    };
+}
+
+/// Help, the version, the manual page or a completion script, written: the run answered and checked nothing.
 fn told(writer: *std.Io.Writer, record: *Result.Record) !u8 {
     try writer.flush();
     record.outcome = .help;

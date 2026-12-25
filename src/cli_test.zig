@@ -308,6 +308,49 @@ test "completion help write failure is an output failure" {
     try expectOutcome(&tmp, "output_failure");
 }
 
+test "--man writes the manual page and --completions a shell's script, each naming every option help does, and check nothing" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const result = try resultPath(a, &tmp, "result.json");
+    defer a.free(result);
+    const Case = struct { arguments: []const []const u8, holds: []const []const u8 };
+    for ([_]Case{
+        .{ .arguments = &.{"--man"}, .holds = &.{ ".TH", "User Commands", "glint " ++ glint.version, ".SH SYNOPSIS" } },
+        .{ .arguments = &.{ "--completions", "bash" }, .holds = &.{"complete "} },
+        .{ .arguments = &.{ "--completions", "zsh" }, .holds = &.{"#compdef glint"} },
+        .{ .arguments = &.{ "--completions", "fish" }, .holds = &.{"complete -c glint"} },
+        .{ .arguments = &.{ "--completions", "powershell" }, .holds = &.{"Register-ArgumentCompleter"} },
+    }) |case| {
+        errdefer std.debug.print("glint {s} {s}\n", .{ case.arguments[0], case.arguments[case.arguments.len - 1] });
+        var output: std.Io.Writer.Allocating = .init(a);
+        defer output.deinit();
+        const line = try std.mem.concat(a, []const u8, &.{ &.{ "glint", "--result", result, "--run-id", "documentation" }, case.arguments });
+        defer a.free(line);
+        try std.testing.expectEqual(0, try cli.execute(a, std.testing.io, line, &output.writer, &quiet.writer, .{}));
+        try expectOutcome(&tmp, "help");
+        for (case.holds) |text| try std.testing.expect(std.mem.find(u8, output.written(), text) != null);
+        // roff writes a dash as `\-`, and fish an option without its dashes.
+        const plain = try std.mem.replaceOwned(u8, a, output.written(), "\\-", "-");
+        defer a.free(plain);
+        for ([_][]const u8{ "reviewed", "max-function-lines", "zig-lib-path", "files-from", "completions" }) |option| try std.testing.expect(std.mem.find(u8, plain, option) != null);
+        // A script knows what a hidden option takes once one is typed; the page says nothing of it.
+        if (case.arguments.len == 1) try std.testing.expectEqual(null, std.mem.find(u8, plain, "input-directory"));
+        var failed: std.Io.Writer = .failing;
+        try std.testing.expectError(error.WriteFailed, cli.execute(a, std.testing.io, line, &failed, &quiet.writer, .{}));
+        try expectOutcome(&tmp, "output_failure");
+    }
+}
+
+test "--man beside --completions is refused, and so is a shell no script is for" {
+    for ([_][]const []const u8{ &.{ "glint", "--man", "--completions", "zsh" }, &.{ "glint", "--completions", "tcsh" } }) |line| {
+        var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer output.deinit();
+        try std.testing.expectError(error.InvalidArguments, cli.execute(std.testing.allocator, std.testing.io, line, &output.writer, &quiet.writer, .{}));
+        try std.testing.expectEqual(0, output.written().len);
+    }
+}
+
 test "completion retired rule selections are argument failures" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
