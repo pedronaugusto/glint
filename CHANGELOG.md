@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Breaking
 
 - A seam's `file` and a test input's `path` are sweep's patterns, in git's syntax, matched against the whole path from the configuration's directory. `[` opens a class and `\` escapes, each a character as any other before; a `**` that is no part of its own (`src/a**`) stays within one part, where it was any run of characters. A pattern sweep refuses (`src/[ab`) ends the run, which names it and the byte; `run` returns `InvalidPattern` or `PatternTooLong`, and a `switch` that names every error of `packageRules` or `packageClash` names the two as well.
@@ -35,6 +37,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Changed
 
+- Pins aegis 0.6.0, ensign 0.5.0, sweep 0.5.0 and airlock 0.9.0.
 - `--fix` syncs the file it writes and its directory before it counts the fix, by airlock, a new dependency: a machine that stops during a fix leaves the file as it was or as fixed.
 
 ### Fixed
