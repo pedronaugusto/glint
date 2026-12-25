@@ -24,14 +24,13 @@
     }
   ],
   "toolchain": {
-    "tag": "v0.23.1",
+    "tag": "v0.24.2",
     "hashes": {
-      "linux-zig-0.17.0": "N-V-__8AAJB7MAV3P1F0qfkf4dnsjeZ5LuLUV_CsguwUboWw",
-      "linux-zig-0.17.1": "N-V-__8AAAjfLQUMKekmUeZyJd1g5AyrehqXes6qYTBklypl",
-      "linux-arm-zig-0.17.0": "N-V-__8AACBDEgUhRi9A2wr9cfbK1ZbBW5wYYo6NQFVV48z_",
-      "macos-zig-0.17.0": "N-V-__8AAGheyABERIvjPsuDfjFw9MwRMv0JX8EdIoTOqRy9",
-      "windows-zig-0.17.0": "N-V-__8AAAD21QC1UCjXXe2TYsFHZwgZ7p2Df9aEfBUwl9AJ",
-      "windows-arm-zig-0.17.0": "N-V-__8AAADkuAAn1IcDSeKmISiFATWEg1TPoXo84dcAm8QS"
+      "linux-zig-0.17.1": "N-V-__8AANiiUgWJTwmKrm9OxV91mgtK3w246-_dhIrWA9Dv",
+      "linux-arm-zig-0.17.1": "N-V-__8AAHBfLwVW-7I3pAUO_5RKInXyKsBRnQcIRWABNGTT",
+      "macos-zig-0.17.1": "N-V-__8AADitzgAVS1O-wZEDP27Em-tuifUQAQvWXUNquxDL",
+      "windows-zig-0.17.1": "N-V-__8AAAB-3QDNYMgZG_jJbpSYpsjlTorC_diIk8JPSCa_",
+      "windows-arm-zig-0.17.1": "N-V-__8AAABOvgBc34eiQVOgr3DOtnzUFhs9Kwc-j_Y_fUvJ"
     }
   },
   "options_seconds": {
