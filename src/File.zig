@@ -352,7 +352,7 @@ fn sourceComplexity(a: std.mem.Allocator, source: [:0]const u8, limits: Limits) 
             .l_bracket => .r_bracket,
             .l_brace => .r_brace,
             .r_paren, .r_bracket, .r_brace => {
-                const outer = brackets.getLastOrNull() orelse continue;
+                const outer = brackets.last() orelse continue;
                 if (outer.closer != tag) continue;
                 _ = brackets.pop();
                 open = open - statement + 1;
