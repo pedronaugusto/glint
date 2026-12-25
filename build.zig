@@ -200,6 +200,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     // `addCompiledRoots`, over a test root and a plain one, both of the target glint reads.
     const plain = b.createModule(.{ .root_source_file = p.path("examples/plain.zig"), .target = linux, .optimize = .debug });
     helper_check.dependOn(addCompiledRoots(b, &.{ .{ .name = "plain-tests", .module = plain }, .{ .name = "plain", .module = plain, .tests = false } }));
+    helper_check.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = p.path("examples/plain.zig"), .target = tools.preflight.toolTarget(b) }) })).step);
     // The project linter on each test platform, over a file its rule passes, which imports
     // nothing a run would have to map.
     const portable_smoke = b.addRunArtifact(project_linter);

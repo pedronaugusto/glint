@@ -7,3 +7,7 @@ fn twice(x: u32) u32 {
 comptime {
     _ = twice;
 }
+
+test "a number is doubled" {
+    if (twice(21) != 42) return error.NotDoubled;
+}
