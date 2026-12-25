@@ -20,7 +20,7 @@ const Place = union(enum) {
     fn holds(place: *const Place, path: []const u8) bool {
         switch (place.*) {
             .pattern => |*pattern| return pattern.matches(path),
-            .directory => |dir| return std.mem.eql(u8, dir, ".") or path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/',
+            .directory => |dir| return std.mem.eql(u8, dir, ".") or (path.len > dir.len and std.mem.startsWith(u8, path, dir) and path[dir.len] == '/'),
         }
     }
 };
