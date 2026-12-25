@@ -322,8 +322,6 @@ fn readAndResolve(gpa: std.mem.Allocator) !void {
     defer policy.deinit();
     // The value moves; what it owns does not.
     var moved = policy;
-    policy = moved;
-    moved = policy;
     try moved.resolve(&declared, &compiled, .{ .diagnostics = &diagnostics });
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
