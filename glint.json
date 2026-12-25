@@ -15,6 +15,13 @@
       "reason": "a compiled root's binary is input: `Compiled.load` reads it whole and parses it as input (aegis.input.Untrusted) before use, the one loader glint's command line and a library host share"
     },
     {
+      "file": "src/Fix.zig",
+      "rules": [
+        "A009"
+      ],
+      "reason": "a fix is written only over the source it was made from: `Fix.write` reads the file's bytes to compare them with that source, and nothing else is done with them"
+    },
+    {
       "file": "src/BuildGate.zig",
       "rules": [
         "A009"
