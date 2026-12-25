@@ -180,10 +180,12 @@ pub fn dev(b: *std.Build, tools: type) void {
     const rule_readers_step = b.step("check-rule-readers", "Report where a rule reads a value, a write, a call or a type around the shared queries, where glint keys a table by text, and where it switches on a resolved value without reading its choice part by part: each report whole under zig-out/rule-readers/, their totals per rule, class and file printed");
     // Each report whole in a file, never read off the build runner's output, which it cuts.
     const reports = [_]struct { std.Build.LazyPath, []const u8 }{ .{ rule_lint.captureStdOut(.{}), "rule-readers.json" }, .{ table_lint.captureStdOut(.{}), "name-tables.json" } };
+    // Built for the host, but for x86_64 Linux where the lint reads the types, so it is linted on every machine.
+    const host = tools.preflight.toolTarget(b);
     const totals = b.addRunArtifact(b.addExecutable(.{ .name = "glint-rule-readers-totals", .root_module = b.createModule(.{
         .root_source_file = p.path("ci/rule_readers_totals.zig"),
-        .target = b.graph.host,
-        .imports = &.{.{ .name = "aegis", .module = p.dependency("aegis", .{ .target = b.graph.host, .optimize = .fast }).module("aegis") }},
+        .target = host,
+        .imports = &.{.{ .name = "aegis", .module = p.dependency("aegis", .{ .target = host, .optimize = .fast }).module("aegis") }},
     }) }));
     for (reports) |report| {
         rule_readers_step.dependOn(&b.addInstallFile(report[0], b.fmt("rule-readers/{s}", .{report[1]})).step);
