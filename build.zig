@@ -290,19 +290,27 @@ fn aegisSources(b: *std.Build, p: *std.Build, glint: *std.Build.Module, aegis_de
     return sources;
 }
 
+/// Declares the directory `path` of `package` to Zig's configuration cache, by its path from the
+/// working directory: Zig 0.17 looks for `package.path(path)` of a fetched package below the build
+/// file's own directory, which bay keeps in the cache, and fails as `FileSystemFailure`.
+fn watch(b: *std.Build, package: *std.Build, path: []const u8) void {
+    const directory = package.root.join(b.allocator, path) catch @panic("OOM");
+    b.dependOnDirectoryContents(b.graph.cwdRelativePath(directory.toString(b.allocator) catch @panic("OOM")));
+}
+
 /// Every Zig source under a package's `src/`, by its path there with `/` between components
 /// on every host (a Windows walk spells them with `\`), in order. Each directory read is declared to
 /// Zig's configuration cache, so a file added or removed configures the build again.
 fn treeSources(b: *std.Build, package: *std.Build) ![]const []const u8 {
     const io = b.graph.io;
-    b.dependOnDirectoryContents(package.path("src"));
+    watch(b, package, "src");
     var dir = try package.root.openDir(io, "src", .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(b.allocator);
     defer walker.deinit();
     var paths: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
-        if (entry.kind == .directory) b.dependOnDirectoryContents(package.path(b.fmt("src/{s}", .{entry.path})));
+        if (entry.kind == .directory) watch(b, package, b.fmt("src/{s}", .{entry.path}));
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
         const path = try b.allocator.dupe(u8, entry.path);
         std.mem.replaceScalar(u8, path, std.Io.Dir.path.sep, '/');
@@ -348,14 +356,14 @@ fn mapOwnModules(p: *std.Build, run: *std.Build.Step.Run, aegis_dependency: *std
 /// The paths of `ownSources`, from the package root (`src/Typed.zig`).
 fn ownSourcePaths(b: *std.Build, p: *std.Build) ![]const []const u8 {
     const io = b.graph.io;
-    b.dependOnDirectoryContents(p.path("src"));
+    watch(b, p, "src");
     var dir = try p.root.openDir(io, "src", .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(b.allocator);
     defer walker.deinit();
     var paths: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
-        if (entry.kind == .directory) b.dependOnDirectoryContents(p.path(b.fmt("src/{s}", .{entry.path})));
+        if (entry.kind == .directory) watch(b, p, b.fmt("src/{s}", .{entry.path}));
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig") or std.mem.endsWith(u8, entry.path, "_test.zig")) continue;
         // The test root and the test helpers import the test build's own modules (aegis_sources,
         // made from a generated tree), which no lint can map.
