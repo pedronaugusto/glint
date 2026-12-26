@@ -2,4 +2,10 @@
     // A001 is a rule aegis declares (its lint_rules, read from the pinned aegis): a touch of a
     // governed type's internal field, through each way the holder reaches it, and the same
     // value through the type's own API.
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "call/format_not_literal/hole.zig",
+        "call/format_not_literal/twin.zig",
+        "call/print_format_not_literal/hole.zig",
+    },
 }

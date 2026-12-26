@@ -5,4 +5,15 @@
     // A field's type is evaluated as the program compiles, where no statement runs: no deferred
     // statement and no memory a load or store moves reaches it.
     .na = .{ .deferred, .memory },
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "capture/captured_type/hole.zig",
+        "capture/captured_type/twin.zig",
+        "compile_time/comptime_file/hole.zig",
+        "compile_time/comptime_file/twin.zig",
+        "destructure/destructured_type/hole.zig",
+        "destructure/destructured_type/twin.zig",
+        "inline_loop/unrolled_type/hole.zig",
+        "inline_loop/unrolled_type/twin.zig",
+    },
 }

@@ -9,4 +9,14 @@
     // memory.
     .no_hole = .{ .destructure, .deferred, .jump, .inline_loop, .aggregate, .branch },
     .no_twin = .{ .deferred, .inline_loop, .aggregate, .branch },
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "address/namespace_through_pointer/twin.zig",
+        "capture/noreturn_prong/twin.zig",
+        "capture/reified_union_payload/twin.zig",
+        "compile_time/build_chosen_array/twin.zig",
+        "compile_time/member_of_a_build_choice/twin.zig",
+        "compile_time/tuple_field_types/twin.zig",
+        "operator/vector_wrap_chain/twin.zig",
+    },
 }

@@ -3,4 +3,8 @@
     // and Timestamp read or made by hand (a raw nanosecond count, a member, a per-unit constant),
     // the value reached through each way it is held, and aegis's Duration the same way.
     .open = .{},
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "operator/concatenated_durations/hole.zig",
+    },
 }

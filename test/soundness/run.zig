@@ -17,7 +17,8 @@
 //! Each rule's directory is a column of the matrix, and its `expected.zon` the rule's own: the
 //! cases glint does not pass yet (`open`, each a path under the rule's directory), the holes a
 //! hygiene rule's stated scope leaves out (`outside`, each a path, which must stay clean: the
-//! design table says why the rule is silent there), the rows with
+//! design table says why the rule is silent there), the cases whose site the rule counts apart, as
+//! one outside its language (`counted`) or in code no compiled root holds (`not_reached`), the rows with
 //! no hole or no twin yet (`no_hole`, `no_twin`), and the rows through which the rule's value
 //! cannot move (`na`, each with its reason), which hold no case. Each list is exact: a case that
 //! starts passing, or a cell that gains its hole or twin, fails the run until the list says so,
@@ -74,14 +75,31 @@ const Expected = struct {
     na: []const Row = &.{},
     open: []const []const u8 = &.{},
     outside: []const []const u8 = &.{},
+    counted: []const []const u8 = &.{},
+    not_reached: []const []const u8 = &.{},
 };
 
 const Role = enum { hole, twin };
 /// What glint says of a case: a finding of its rule, a run error, nothing; or, with compiled
 /// roots, that its rule read a site in code no root compiles (`not_reached`), or one outside its
 /// language, a type the compilation gives no site among them (`counted`): neither a finding nor
-/// a pass, each counted apart.
+/// a pass, each counted apart, and only where the rule's list of the verdict's name holds the case.
 const Verdict = enum { flagged, refused, clean, not_reached, counted };
+
+/// How a case's verdict and the list that sets it apart (`held`, `Verdict.counted`'s or
+/// `Verdict.not_reached`'s) differ: `unlisted`, set apart with no list saying so; `stale`, on the
+/// list of a verdict it does not have.
+const Apart = struct {
+    unlisted: bool,
+    stale: bool,
+
+    fn of(verdict: Verdict, held: ?Verdict) Apart {
+        return .{
+            .unlisted = (verdict == .counted or verdict == .not_reached) and held != verdict,
+            .stale = held != null and held != verdict,
+        };
+    }
+};
 
 /// A case's verdict, and whether glint's fixes of a hole make its `fixed.zig` (true where it
 /// has none).
@@ -112,6 +130,8 @@ const Job = struct {
     listed: bool,
     /// On the rule's `outside` list: a hole its scope leaves out, which must stay clean.
     outside: bool,
+    /// The verdict whose list, `counted` or `not_reached`, holds the case.
+    apart: ?Verdict,
     policy: ?[]const u8,
     before: ?[]const u8,
     /// A hole's `fixed.zig`: the file `--fix` must make of it.
@@ -157,6 +177,10 @@ pub fn main(init: std.process.Init) !void {
         for (column.expected.open) |path| try open.put(a, path, {});
         var outside: std.StringHashMapUnmanaged(void) = .empty;
         for (column.expected.outside) |path| try outside.put(a, path, {});
+        var apart: std.StringHashMapUnmanaged(Verdict) = .empty;
+        for ([_]Verdict{ .counted, .not_reached }, [_][]const []const u8{ column.expected.counted, column.expected.not_reached }) |verdict, list| {
+            for (list) |path| if (try apart.fetchPut(a, path, verdict)) |_| try w.print("{s}/{s}: twice on {s}/expected.zon's lists of cases set apart\n", .{ rule, path, rule });
+        }
         var rule_dir = try suite.openDir(io, rule, .{ .iterate = true });
         defer rule_dir.close(io);
         for (try sortedEntries(a, io, rule_dir, ".", .directory)) |row_name| {
@@ -186,6 +210,7 @@ pub fn main(init: std.process.Init) !void {
                         .role = role,
                         .listed = open.remove(path),
                         .outside = outside.remove(path) and role == .hole,
+                        .apart = if (apart.fetchRemove(path)) |entry| entry.value else null,
                         .policy = policy,
                         .before = before,
                         .fixed = if (role == .hole) fixed else null,
@@ -199,6 +224,8 @@ pub fn main(init: std.process.Init) !void {
         while (left.next()) |path| try w.print("{s}/{s}: on {s}/expected.zon's open list, and no such case\n", .{ rule, path.*, rule });
         var beyond = outside.keyIterator();
         while (beyond.next()) |path| try w.print("{s}/{s}: on {s}/expected.zon's outside list, and no such hole\n", .{ rule, path.*, rule });
+        var unheld = apart.iterator();
+        while (unheld.next()) |entry| try w.print("{s}/{s}: on {s}/expected.zon's {t} list, and no such case\n", .{ rule, entry.key_ptr.*, rule, entry.value_ptr.* });
     }
 
     // The run's share of the cases: `PREFLIGHT_SHARD`'s (`i/n`; none, all of them), split as
@@ -259,6 +286,12 @@ pub fn main(init: std.process.Init) !void {
         }
         // A case Zig refuses is no program, so it passes nothing; it was named where refused.
         const compiles = !refusals.contains(job.absolute) and !(if (job.before) |before| refusals.contains(before) else false);
+        const apart: Apart = .of(verdict, job.apart);
+        if (apart.unlisted) {
+            column.failing += 1;
+            try w.print("{s}/{s}: {t}, where a {t} must be {s}, or on {s}/expected.zon's {t} list\n", .{ column.rule, job.path, verdict, job.role, if (job.role == .hole) "flagged or refused" else "clean", column.rule, verdict });
+        }
+        if (apart.stale) try w.print("{s}/{s}: {t} now; take it off {s}/expected.zon's {t} list\n", .{ column.rule, job.path, verdict, column.rule, job.apart.? }); // safe: a stale case is on a list
         // A case in code no compiled root holds is not reached: the run reads nothing there, by
         // design, and says so.
         // A case whose site its rule counts outside its language: never missed, never passed.
@@ -929,6 +962,18 @@ test "a case whose rule's sites no compiled root holds is not reached, unless a 
     try std.testing.expectEqual(Verdict.counted, verdictOf(outside, 0, "A001", null));
     try std.testing.expectEqual(Verdict.clean, verdictOf(outside, 0, "A00", null));
     try std.testing.expectEqual(Verdict.flagged, verdictOf("A001: /s/case.zig:3:5: x\n" ++ outside, 1, "A001", null));
+}
+
+test "a case counted or not reached is so only where that list holds it, and a list holds no other case" {
+    for ([_]Verdict{ .counted, .not_reached }, [_]Verdict{ .not_reached, .counted }) |verdict, other| {
+        try std.testing.expectEqual(Apart{ .unlisted = true, .stale = false }, Apart.of(verdict, null));
+        try std.testing.expectEqual(Apart{ .unlisted = false, .stale = false }, Apart.of(verdict, verdict));
+        try std.testing.expectEqual(Apart{ .unlisted = true, .stale = true }, Apart.of(verdict, other));
+        for ([_]Verdict{ .flagged, .refused, .clean }) |judged| {
+            try std.testing.expectEqual(Apart{ .unlisted = false, .stale = false }, Apart.of(judged, null));
+            try std.testing.expectEqual(Apart{ .unlisted = false, .stale = true }, Apart.of(judged, verdict));
+        }
+    }
 }
 
 test "a case's verdict: a run error of its files refuses it" {

@@ -3,4 +3,10 @@
     // show have no case.
     .no_hole = .{ .assignment, .destructure, .capture, .field, .deferred, .inline_loop, .operator, .conversion, .unwrap },
     .no_twin = .{ .assignment, .destructure, .capture, .field, .inline_loop, .operator, .conversion, .unwrap },
+    // Code no compiled root holds.
+    .not_reached = .{
+        "compile_time/generic_method/hole.zig",
+        "memory/allocated_slice/hole.zig",
+        "memory/allocated_slice/twin.zig",
+    },
 }

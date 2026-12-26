@@ -281,7 +281,9 @@ a failure is reported by name.
 
 **Soundness suite.** Each rule's `expected.zon` lists the cases glint does not pass yet (`open`) and, for a
 hygiene rule, the holes its stated scope leaves out (`outside`): such a hole must stay clean, and one that starts
-flagging fails the run until the list says so. The rule's row above says why it is silent there.
+flagging fails the run until the list says so. The rule's row above says why it is silent there. A case whose
+site the rule counts outside its language (`counted`) or in code no compiled root holds (`not_reached`) is neither
+missed nor passed: the list of that name holds each one, and a case set apart on no list fails the run.
 
 **Run errors.** glint refuses to run, naming what to fix, where it cannot read what it was given:
 

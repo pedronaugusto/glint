@@ -7,4 +7,16 @@
     // reading.
     .no_hole = .{ .capture, .unwrap },
     .no_twin = .{ .capture, .unwrap },
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "aggregate/namespace_in_tuple/hole.zig",
+        "assignment/compile_time_call_var/hole.zig",
+        "assignment/type_function_var_given_another/hole.zig",
+        "assignment/type_var_given_another/hole.zig",
+        "call/type_var_through_call/hole.zig",
+        "compile_time/type_information_var/hole.zig",
+        "conversion/namespace_as/hole.zig",
+        "conversion/type_var_through_as/hole.zig",
+        "destructure/namespace_destructured/hole.zig",
+    },
 }

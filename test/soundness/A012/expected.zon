@@ -5,4 +5,15 @@
     // A target is a declaration, reached only by a name evaluated as the program compiles; memory
     // a load or store moves holds runtime values, never a name.
     .na = .{.memory},
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "aggregate/indexed_namespace/hole.zig",
+        "capture/captured_namespace/hole.zig",
+        "compile_time/comptime_namespace/hole.zig",
+        "conversion/converted_namespace/hole.zig",
+        "destructure/destructured_namespace/hole.zig",
+        "inline_loop/unrolled_namespace/hole.zig",
+        "operator/concatenated_namespaces/hole.zig",
+        "unwrap/unwrapped_namespace/hole.zig",
+    },
 }

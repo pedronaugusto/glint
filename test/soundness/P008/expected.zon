@@ -12,4 +12,8 @@
         // generic: an `anytype` id of a pub function is whatever a consumer's call gives
         "compile_time/anytype_ids/hole.zig",
     },
+    // Code no compiled root holds.
+    .not_reached = .{
+        "compile_time/unresolved_ids/twin.zig",
+    },
 }

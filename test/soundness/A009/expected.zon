@@ -3,4 +3,9 @@
     // reached through each way its receiver is held, outside a declared input seam, and the same
     // receiver's output made the same way; and the sources a declared seam holds.
     .open = .{},
+    // A type the compilation gives no site: neither missed nor passed.
+    .counted = .{
+        "aggregate/io_operation/twin.zig",
+        "compile_time/comptime_chosen_file/hole.zig",
+    },
 }
