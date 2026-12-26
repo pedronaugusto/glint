@@ -111,5 +111,6 @@ vocabulary, the configuration, run errors, and what glint does not claim.
   pointer. Those belong to ReleaseSafe, to aegis's types, and to each package's fuzzing and testing allocator.
   glint itself never runs the checked project's build or its comptime code: the compiled roots it reads are
   built by its caller.
+- **32-bit x86**: glint does not build for it.
 
 MIT. See [LICENSE](LICENSE).

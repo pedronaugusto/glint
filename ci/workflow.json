@@ -1,6 +1,5 @@
 {
   "compile_step": "check",
-  "hardened": true,
   "targets": [
     "x86_64-linux-gnu",
     "aarch64-linux-gnu",
@@ -22,27 +21,5 @@
       ],
       "shards": 3
     }
-  ],
-  "toolchain": {
-    "tag": "v0.24.2",
-    "hashes": {
-      "linux-zig-0.17.1": "N-V-__8AANiiUgWJTwmKrm9OxV91mgtK3w246-_dhIrWA9Dv",
-      "linux-arm-zig-0.17.1": "N-V-__8AAHBfLwVW-7I3pAUO_5RKInXyKsBRnQcIRWABNGTT",
-      "macos-zig-0.17.1": "N-V-__8AADitzgAVS1O-wZEDP27Em-tuifUQAQvWXUNquxDL",
-      "windows-zig-0.17.1": "N-V-__8AAAB-3QDNYMgZG_jJbpSYpsjlTorC_diIk8JPSCa_",
-      "windows-arm-zig-0.17.1": "N-V-__8AAABOvgBc34eiQVOgr3DOtnzUFhs9Kwc-j_Y_fUvJ"
-    }
-  },
-  "options_seconds": {
-    "soundness-optimize=debug": 300,
-    "soundness-optimize=fast": 290,
-    "soundness-optimize=safe": 285,
-    "soundness-optimize=small": 285,
-    "unit-safe=false": 19,
-    "unit-shared=false": 16,
-    "unit-proof=true": 13,
-    "unit-safe=true": 1,
-    "unit-shared=true": 1,
-    "unit-proof=false": 1
-  }
+  ]
 }

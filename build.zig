@@ -225,6 +225,7 @@ pub fn dev(b: *std.Build, tools: type) void {
     b.step("check-process-streams", "Run glint with its stdout on a file opened for append and on one shared in order").dependOn(&streams_run.step);
     check.dependOn(&executable.step);
     check.dependOn(&project_linter.step);
+    tools.preflight.addConsumerCheck(b, p, .{ .package = "glint", .program = p.path("ci/consumer.zig"), .modules = &.{"glint"} });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
         .bench = .{
@@ -241,7 +242,6 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "glint", .program = p.path("ci/consumer.zig"), .modules = &.{"glint"} });
 }
 
 /// glint's version, as its manifest names it, for what glint reports about itself (SARIF's
