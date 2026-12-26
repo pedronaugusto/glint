@@ -212,9 +212,13 @@ pub fn dev(b: *std.Build, tools: type) void {
             .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = os, .ofmt = .elf }),
             .optimize = .debug,
         }) };
+        // C beside the Zig, whose object no system but Linux makes an ELF.
+        built.module.addCSourceFile(.{ .file = b.addWriteFiles().add("beside.c", "int glint_beside(void) { return 0; }\n") });
+        // And on Windows a system library, which Zig makes an import library of.
+        if (os == .windows) built.module.linkSystemLibrary("crypt32", .{});
         if (unreadable(b, built)) |why| helper_check.dependOn(&b.addFail(b.fmt("{s} {s}", .{ built.name, why })).step);
         systems.addArg("--compiled");
-        systems.addFileArg(compiledObject(b, built).getEmittedBin());
+        systems.addPrefixedFileArg(b.fmt("{t}=", .{os}), compiledObject(b, built).getEmittedBin());
     }
     systems.addFileArg(p.path("examples/plain.zig"));
     helper_check.dependOn(&systems.step);
@@ -480,17 +484,42 @@ fn unreadable(b: *std.Build, root: CompiledRoot) ?[]const u8 {
     if (root.module.strip orelse false) return "is stripped: its debug information is what glint reads";
     return null;
 }
-/// `root` as the object glint reads: Zig's own backend, unlinked.
+/// `root` as the object glint reads: Zig's own backend, unlinked, and Zig's code alone.
 fn compiledObject(b: *std.Build, root: CompiledRoot) *std.Build.Step.Compile {
+    var copies: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    const windows = if (root.module.resolved_target) |target| target.result.os.tag == .windows else false;
     return .create(b, .{
         .name = fileName(b, root.name),
-        .root_module = root.module,
+        .root_module = zigAlone(b, root.module, windows, &copies),
         .kind = if (root.tests) .test_obj else .obj,
         .filters = b.graph.dupeStrings(root.filters),
         .test_runner = root.test_runner,
         .use_llvm = false,
         .use_lld = false,
     });
+}
+/// A copy of `module`, and of each it imports at any depth, once (`copies`), with nothing to link
+/// but system and shared libraries, which Zig checks an `extern` against, and on Windows (`windows`)
+/// not those: Zig checks none there, and what it links for one is an import library. That, and what
+/// Zig compiles C to, is of the system's own object format, which an ELF root cannot take.
+fn zigAlone(b: *std.Build, module: *std.Build.Module, windows: bool, copies: *std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module)) *std.Build.Module {
+    if (copies.get(module)) |known| return known;
+    const copy = b.allocator.create(std.Build.Module) catch @panic("OOM");
+    copy.init(module.owner, .{ .existing = module });
+    copy.cached_graph = .{ .modules = &.{}, .names = &.{} };
+    // Before its imports: a cycle of imports comes back to it.
+    copies.put(b.allocator, module, copy) catch @panic("OOM");
+    var linked: @FieldType(std.Build.Module, "link_objects") = .empty;
+    for (module.link_objects.items) |object| switch (object) {
+        .system_lib => if (!windows) linked.append(b.allocator, object) catch @panic("OOM"),
+        .other_step => |compile| if (!windows and compile.isDynamicLibrary()) linked.append(b.allocator, object) catch @panic("OOM"),
+        .static_path, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
+    };
+    copy.link_objects = linked;
+    var table: std.array_hash_map.String(*std.Build.Module) = .empty;
+    for (module.import_table.keys(), module.import_table.values()) |name, imported| table.put(b.allocator, name, zigAlone(b, imported, windows, copies)) catch @panic("OOM");
+    copy.import_table = table;
+    return copy;
 }
 /// `name` with no path separator, which a compile step's name and a file's cannot hold.
 fn fileName(b: *std.Build, name: []const u8) []const u8 {

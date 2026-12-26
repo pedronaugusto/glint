@@ -561,22 +561,66 @@ pub fn declared(gpa: std.mem.Allocator, project: *const Project, compiled: []con
 /// place is not read: a finding there stands.
 pub fn site(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, token: Ast.TokenIndex) error{OutOfMemory}!?Reach {
     if (!answerable(project, compiled)) return null;
+    return reachOf(gpa, project, compiled, file, ownerOf(project, file, token) orelse return null);
+}
+
+/// What a root holds or does not, whole, with every site in it: a function or a test, by the line
+/// it starts on, or a declaration of a file or a container.
+pub const Owner = union(enum) { function: u32, declaration: Model.Declaration.Id };
+
+/// The owner around `token` of `file`: the innermost function or test, or outside every one the
+/// container declaration. Null for neither, a container's own field.
+fn ownerOf(project: *const Project, file: Project.FileId, token: Ast.TokenIndex) ?Owner {
     const source = project.at(file);
     const model = &source.model;
-    const tree = &source.file.tree;
     var at: ?Model.Scope.Id = model.scopeOf(token);
     while (at) |id| : (at = model.scopes[@backingInt(id)].parent) {
         switch (model.scopes[@backingInt(id)].kind) {
-            .function, .@"test" => {
-                const owner = functionNode(model, tree, id) orelse return null;
-                return try heldAt(project, compiled, file, lineOf(source.file, tree.firstToken(owner)));
-            },
+            .function, .@"test" => return functionOwner(source, id),
             .file => break,
             else => {},
         }
     }
-    const decl = containerDeclarationAt(model, tree, token) orelse return null;
-    return declared(gpa, project, compiled, file, decl);
+    return .{ .declaration = model.containerDeclarationAt(token) orelse return null };
+}
+fn functionOwner(source: *const Project.Source, scope: Model.Scope.Id) ?Owner {
+    const tree = &source.file.tree;
+    const node = functionNode(&source.model, tree, scope) orelse return null;
+    return .{ .function = lineOf(source.file, tree.firstToken(node)) };
+}
+
+/// The owner around the token at `offset` of `file` (`ownerOf`).
+pub fn ownerAt(project: *const Project, file: Project.FileId, offset: u32) ?Owner {
+    const tree = &project.at(file).file.tree;
+    const Before = struct {
+        fn holds(at: u32, start: u32) bool {
+            return start < at;
+        }
+    };
+    const token = std.sort.partitionPoint(u32, tree.tokens.items(.start), offset, Before.holds);
+    return ownerOf(project, file, @intCast(@min(token, tree.tokens.len - 1))); // safe: tokens are counted in u32
+}
+
+/// Every owner `file` has.
+pub fn owners(a: std.mem.Allocator, project: *const Project, file: Project.FileId) error{OutOfMemory}![]const Owner {
+    const source = project.at(file);
+    const model = &source.model;
+    var found: std.ArrayList(Owner) = .empty;
+    for (model.scopes, 0..) |scope, i| switch (scope.kind) {
+        .function, .@"test" => if (functionOwner(source, @fromBackingInt(@intCast(i)))) |owner| try found.append(a, owner), // safe: scopes are counted in u32, as their ids are
+        else => {},
+    };
+    for (model.placed) |each| try found.append(a, .{ .declaration = each.declaration });
+    return found.items;
+}
+
+/// Whether the compiled roots compiled `owner` of `file` (`site`).
+pub fn reachOf(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, owner: Owner) error{OutOfMemory}!?Reach {
+    if (!answerable(project, compiled)) return null;
+    return switch (owner) {
+        .function => |line| heldAt(project, compiled, file, line),
+        .declaration => |index| declared(gpa, project, compiled, file, index),
+    };
 }
 
 /// Whether a root holds the function declared on `line` of `file`.
@@ -588,26 +632,6 @@ fn heldAt(project: *const Project, compiled: []const *const Compiled, file: Proj
         if (c.unsure.contains(place)) unknown = true else if (c.holds(place)) return .held;
     }
     return if (unknown) null else .not_reached;
-}
-
-/// The innermost declaration of a file or container (a constant, variable or function) whose
-/// node spans `token`.
-fn containerDeclarationAt(model: *const Model, tree: *const Ast, token: Ast.TokenIndex) ?Model.Declaration.Id {
-    var best: ?Model.Declaration.Id = null;
-    var width: Ast.TokenIndex = std.math.maxInt(Ast.TokenIndex);
-    for (model.declarations, 0..) |record, i| {
-        if (record.kind != .variable and record.kind != .function) continue;
-        switch (model.scopes[@backingInt(record.scope)].kind) {
-            .file, .container => {},
-            else => continue,
-        }
-        const first = tree.firstToken(record.node);
-        const last = tree.lastToken(record.node);
-        if (token < first or token > last or last - first >= width) continue;
-        width = last - first;
-        best = @fromBackingInt(@intCast(i)); // safe: declarations are counted in u32, as their ids are
-    }
-    return best;
 }
 
 /// Whether root `c` emits the declaration `name` of container `scope`. A container with no

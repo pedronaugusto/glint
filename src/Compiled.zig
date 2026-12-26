@@ -21,6 +21,9 @@ pub const none = Dwarf.none;
 
 gpa: std.mem.Allocator,
 dwarf: Dwarf,
+/// The system it was compiled for, where the caller says which: a run judges each system's roots
+/// apart (`Runner.Options.compiled`). The object itself is an ELF whatever the system.
+system: ?std.Target.Os.Tag = null,
 /// The package's directory, absolute, resolved: the paths under it are named relative to it.
 root: []const u8,
 /// Each file's path, relative to the package's root where it is under it, by id.

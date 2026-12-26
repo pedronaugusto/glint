@@ -19,4 +19,8 @@
         "compile_time/tuple_field_types/twin.zig",
         "operator/vector_wrap_chain/twin.zig",
     },
+    // A member the holder's type lacks, in a branch this system does not compile.
+    .not_reached = .{
+        "call/member_of_a_branch_left_out/twin.zig",
+    },
 }

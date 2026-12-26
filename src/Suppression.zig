@@ -9,6 +9,8 @@ const Suppression = @This();
 /// The rules it names, in order, each with the start of the one site it suppresses.
 named: [max_named]rules.Rule = undefined,
 matched: [max_named]?u32 = @splat(null),
+/// Each named rule that met a second site on the line: it suppresses neither (`matches`).
+twice: [max_named]bool = @splat(false),
 /// Each named rule that met a site on the line the run does not decide (`count`).
 counted: [max_named]bool = @splat(false),
 named_len: u8 = 0,
@@ -84,11 +86,15 @@ pub fn names(self: *const Suppression) []const rules.Rule {
 }
 
 /// Whether this suppresses `rule`'s finding at `start` on `line`: one site of each rule it names;
-/// a second site of the same rule on the line is ambiguous.
+/// a second site of the same rule on the line is ambiguous, and from then on so is every finding
+/// of that rule there, the first site's among them (another system may give it other words).
 pub fn matches(self: *Suppression, rule: rules.Rule, line: u32, start: u32) error{AmbiguousSuppression}!bool {
     if (!self.applies(rule, line)) return false;
     const at = std.mem.findScalar(rules.Rule, self.names(), rule).?;
-    if (self.matched[at]) |previous| if (previous != start) return error.AmbiguousSuppression;
+    if (self.matched[at]) |previous| if (previous != start) {
+        self.twice[at] = true;
+    };
+    if (self.twice[at]) return error.AmbiguousSuppression;
     self.matched[at] = start;
     self.used = true;
     return true;

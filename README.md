@@ -63,7 +63,9 @@ _ = @import("glint").addCompiledRoots(b, &.{.{ .name = "tests", .module = tests.
 
 `zig build compiled-roots -Dtarget=x86_64-linux` then installs `zig-out/compiled-roots/0-tests.o`. Code for
 another system is typed by that system's roots, given in the same run: `-Dtarget=x86_64-windows -Dofmt=elf --prefix
-windows` installs Windows's under `windows/compiled-roots`. A site two systems type apart has both types. preflight's lint
+windows` installs Windows's under `windows/compiled-roots`. Name each root's system (`--compiled linux=BINARY
+--compiled windows=BINARY`) and each system is judged by its own: a finding that does not hold on all of them says
+where it does, as `(on windows)`. glint holds one system's roots in memory at a time. preflight's lint
 collects a package's roots by itself: every test, every module the package exports and every artifact it builds for
 x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture,
 and a generic function nothing instantiates, no root compiles: its sites are not reached, as they are for the

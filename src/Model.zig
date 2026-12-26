@@ -19,6 +19,9 @@ unknown_references: usize,
 import_nodes: []const Ast.Node.Index,
 /// Private: every `return` by the function whose own body holds it (`returnsOf`).
 returns: []const Return,
+/// Each constant, variable and function of the file or a container, by where it starts
+/// (`containerDeclarationAt`).
+placed: []const Placed = &.{},
 /// The std-ZIR reference index is partial; lexical references remain a separate query.
 lowered_coverage: enum { partial, not_requested, invalid_front_end, budget_exhausted },
 
@@ -62,6 +65,25 @@ pub const Declaration = struct {
 
     /// A declaration of one model, made only as it is appended or by counting them.
     pub const Id = enum(u32) { _ };
+};
+/// A declaration of the file or a container by the tokens it spans, and the one it is written in,
+/// by its index among them.
+const Placed = struct {
+    first: Ast.TokenIndex,
+    last: Ast.TokenIndex,
+    declaration: Declaration.Id,
+    outer: ?u32 = null,
+
+    /// By where each starts, one before what it holds; of two with one span, the one declared
+    /// first is the later, which a search meets first.
+    fn less(_: void, a: Placed, b: Placed) bool {
+        if (a.first != b.first) return a.first < b.first;
+        if (a.last != b.last) return a.last > b.last;
+        return @backingInt(a.declaration) > @backingInt(b.declaration);
+    }
+    fn startsBy(token: Ast.TokenIndex, item: Placed) bool {
+        return item.first <= token;
+    }
 };
 pub const Reference = struct {
     token: Ast.TokenIndex,
@@ -187,8 +209,39 @@ pub fn init(file: *File) InitError!Model {
         for (model.operations, 0..) |operation, i| node_operations[@backingInt(operation.node)] = @fromBackingInt(@intCast(i));
     }
 
+    model.placed = try placedOf(a, tree, &model);
     try classifyTests(a, tree, &model);
     return model;
+}
+
+/// `model`'s declarations of the file and its containers, in order, each with the one around it.
+fn placedOf(a: std.mem.Allocator, tree: *const Ast, model: *const Model) error{OutOfMemory}![]const Placed {
+    var placed: std.ArrayList(Placed) = .empty;
+    for (model.declarations, 0..) |record, i| {
+        if (record.kind != .variable and record.kind != .function) continue;
+        switch (model.scopes[@backingInt(record.scope)].kind) {
+            .file, .container => {},
+            else => continue,
+        }
+        try placed.append(a, .{ .first = tree.firstToken(record.node), .last = tree.lastToken(record.node), .declaration = @fromBackingInt(@intCast(i)) }); // safe: declarations are counted in u32, as their ids are
+    }
+    std.mem.sort(Placed, placed.items, {}, Placed.less);
+    for (placed.items, 0..) |*item, i| {
+        // The one before it, or the nearest of those around that one that still holds it.
+        var at: ?u32 = if (i == 0) null else @intCast(i - 1); // safe: declarations are counted in u32
+        while (at) |outer| : (at = placed.items[outer].outer) if (placed.items[outer].last >= item.first) break;
+        item.outer = at;
+    }
+    return placed.toOwnedSlice(a);
+}
+
+/// The innermost declaration of the file or a container (a constant, variable or function) whose
+/// node spans `token`.
+pub fn containerDeclarationAt(self: *const Model, token: Ast.TokenIndex) ?Declaration.Id {
+    const after = std.sort.partitionPoint(Placed, self.placed, token, Placed.startsBy);
+    var at: ?u32 = if (after == 0) null else @intCast(after - 1); // safe: declarations are counted in u32
+    while (at) |i| : (at = self.placed[i].outer) if (self.placed[i].last >= token) return self.placed[i].declaration;
+    return null;
 }
 
 fn classifyTests(a: std.mem.Allocator, tree: *const Ast, model: *Model) InitError!void {
@@ -791,6 +844,53 @@ fn languageValue(raw: []const u8) bool {
     return false;
 }
 
+test "the declaration of a container around a token is the narrowest that spans it, whatever the token" {
+    const text =
+        \\//! A file.
+        \\const std = @import("std");
+        \\pub const Outer = struct {
+        \\    field: u8 = 1,
+        \\    other: u8,
+        \\    const Inner = struct {
+        \\        const deep = 1;
+        \\        fn f(x: u8) u8 {
+        \\            const local = struct { const held = 2; };
+        \\            return x + local.held;
+        \\        }
+        \\    };
+        \\    pub fn g() void { const a, var b = .{ 1, 2 }; b = a; }
+        \\};
+        \\test "t" { const c = 1; _ = c; }
+        \\comptime { _ = Outer; }
+        \\extern fn h() void;
+        \\
+    ;
+    var file = try File.init(std.testing.allocator, text, .{});
+    defer file.deinit();
+    const model = try init(&file);
+    const tree = &file.tree;
+    var found: usize = 0;
+    for (0..tree.tokens.len) |i| {
+        const token: Ast.TokenIndex = @intCast(i); // safe: a test's few tokens
+        // The answer by its words: every declaration asked, the narrowest kept.
+        var narrowest: ?Declaration.Id = null;
+        var width: usize = std.math.maxInt(usize);
+        for (model.declarations, 0..) |record, d| {
+            if (record.kind != .variable and record.kind != .function) continue;
+            const kind = model.scopes[@backingInt(record.scope)].kind;
+            if (kind != .file and kind != .container) continue;
+            const first = tree.firstToken(record.node);
+            const last = tree.lastToken(record.node);
+            if (token < first or token > last or last - first >= width) continue;
+            width = last - first;
+            narrowest = @fromBackingInt(@intCast(d)); // safe: a test's few declarations
+        }
+        try std.testing.expectEqual(narrowest, model.containerDeclarationAt(token));
+        if (narrowest != null) found += 1;
+    }
+    try std.testing.expect(file.status != .invalid_syntax);
+    try std.testing.expect(found > 0 and found < tree.tokens.len);
+}
 test "a function's returns are those of its own body, in the tree's order" {
     const source =
         \\fn outer(x: u32) u32 {

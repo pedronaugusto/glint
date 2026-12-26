@@ -315,10 +315,10 @@ is parsed as ZON and never lowered: it is data, no rule runs on it, and an `@imp
 expression, read by the readers an untyped `.{ ... }` literal written in place goes through. A declared type
 gives it its type (`const k: K = @import("k.zon")` is a `K`).
 
-**Types from the compiler.** Given the binaries the package's build compiled (`--compiled BINARY`, repeated:
+**Types from the compiler.** Given the binaries the package's build compiled (`--compiled [SYSTEM=]BINARY`, repeated:
 a root built with Zig's self-hosted x86_64 backend, `-ofmt=elf -fno-llvm -fno-lld`, its files named relative to
 the package; roots are x86_64 ELF objects, of any system, and one of another machine is refused), a site's types
-are the compiler's, those of each system whose root holds it:
+are the compiler's:
 
 - The reader (`src/compiled/zig-0.17/Dwarf.zig`, one directory per Zig version) reads the ELF's `.debug_info`,
   `.debug_abbrev`, string sections and line programs' file tables as untrusted input: every count and offset
@@ -333,7 +333,18 @@ are the compiler's, those of each system whose root holds it:
   compiled under a name and a file with no line, which its declaration imports. It is the one branch nothing it
   holds refutes: its kind, its fields' names, the primitives written for them, its declarations and their lines
   (`compiled/Answers.zig`, `chosen`). Where more than one is left its sites are undecided, and what a branch the
-  root does not take declares is not reached.
+  root does not take declares is not reached. Nor is a read of a member the holder's one type lacks
+  (`Typed.refusal`): the roots compiled, so it is in code they leave out, another system's prong or a branch a
+  condition fixed at compile time does not take.
+- Systems (`Runner.Options.compiled`, `Compiled.system`): the rules run once for each system the roots name, over
+  that system's roots alone, so no rule reads two systems' types of one site. The run joins what they find: one
+  finding however many systems it holds on, naming them where it does not hold on every one; its fix kept only
+  where no other system's roots hold the site; a site not reached where none holds it, and outside where any
+  cannot decide it. Roots that name no system are judged together, as one. The systems are judged in Zig's order
+  of them, whatever order they are given in, and one at a time (`Runner.begin`, `judge`, `finish`): the command
+  line reads a system's roots, judges it and lets them go, so its memory is the largest system's, not all of
+  theirs. What the join asks of a system later, which functions and declarations its roots do not hold
+  (`Runner.unheld`), is kept.
 - What a rule sees: a rule reaches the run's reader only through its `RuleContext` (`Typed.Door`, recovered by
   `@fieldParentPtr`, so a rule naming Typed does not compile), and not reached lives in one place, the
   context's site query, which answers `.not_reached`. A rule that asks it of a site it looks for, a ban or hygiene, counts

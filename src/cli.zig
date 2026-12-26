@@ -410,7 +410,7 @@ pub const Arguments = struct {
             .package = .{ .value_name = "NAME=DIR", .section = "Inputs", .help = "The package whose files a directory holds, repeated" },
             .files_from = .{ .value_name = "FILE", .hint = .file, .section = "Inputs", .help = "A file naming files to check under this directory, one a line, repeated" },
             .input_directory = .{ .value_name = "DIR", .hint = .directory, .hidden = true, .help = "A directory the caller's build reads; never a selection of files" },
-            .compiled = .{ .value_name = "BINARY", .hint = .file, .section = "Inputs", .help = "A test root the package's build compiled with Zig's self-hosted x86_64 backend (-fno-llvm -fno-lld), its files named relative to this directory, repeated: a local's or parameter's type is what its DWARF gives, and one of a function no binary holds is not reached" },
+            .compiled = .{ .value_name = "[SYSTEM=]BINARY", .hint = .file, .section = "Inputs", .help = "A test root the package's build compiled with Zig's self-hosted x86_64 backend (-fno-llvm -fno-lld), its files named relative to this directory, repeated: a local's or parameter's type is what its DWARF gives, and one of a function no binary holds is not reached. With the system each was compiled for (windows=BINARY), each system is judged by its own, and a finding that does not hold on all says where it does" },
             .completions = .{ .value_name = "SHELL", .section = "Documentation", .help = "Write the completion script for this shell, to put where it loads completions from, and check nothing" },
             .man = .{ .negatable = false, .section = "Documentation", .help = "Write the manual page, to put in a man path as man1/glint.1, and check nothing" },
         },
@@ -745,10 +745,13 @@ fn executeRequest(gpa: std.mem.Allocator, io: std.Io, request: Request, writer: 
     return status;
 }
 
-/// The compiled root at `path` (`--compiled`), its files named under `package_root`
-/// (`Compiled.load`). One that is not such a root is refused, saying why.
-fn readCompiled(gpa: std.mem.Allocator, io: std.Io, path: []const u8, package_root: []const u8, problems: *std.Io.Writer) !Compiled {
-    return Compiled.load(gpa, io, path, package_root) catch |err| switch (err) {
+/// The compiled root `given` names (`--compiled [SYSTEM=]BINARY`), its files named under
+/// `package_root` (`Compiled.load`). One that is not such a root is refused, saying why. What
+/// stands before the `=` is a system only where it is one of Zig's: a path may hold an `=`.
+fn readCompiled(gpa: std.mem.Allocator, io: std.Io, given: []const u8, package_root: []const u8, problems: *std.Io.Writer) !Compiled {
+    const system = systemOf(given);
+    const path = if (system != null) named(given).?.path else given; // unreachable: a system was named
+    var root = Compiled.load(gpa, io, path, package_root) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         else => {
             try problems.print("glint: --compiled {s}: not read as an x86_64 ELF with Zig's DWARF ({t}); build it for x86_64, on any system, with -ofmt=elf -fno-llvm -fno-lld\n", .{ path, err });
@@ -756,6 +759,45 @@ fn readCompiled(gpa: std.mem.Allocator, io: std.Io, path: []const u8, package_ro
             return error.InvalidArguments;
         },
     };
+    root.system = system;
+    return root;
+}
+
+/// The system a `--compiled` names (`windows=BINARY`), null where it names none.
+fn systemOf(given: []const u8) ?std.Target.Os.Tag {
+    return std.meta.stringToEnum(std.Target.Os.Tag, (named(given) orelse return null).name);
+}
+
+/// The systems the `--compiled` in `given` name, in the order they are judged (`Runner.inOrder`).
+/// Refused where some name theirs and some do not: what an unnamed one holds would be no system's.
+fn systemsGiven(a: std.mem.Allocator, given: []const []const u8, problems: *std.Io.Writer) ![]const ?std.Target.Os.Tag {
+    const tags = try a.alloc(?std.Target.Os.Tag, given.len);
+    for (given, tags) |argument, *tag| {
+        tag.* = systemOf(argument);
+        if ((tag.* == null) == (tags[0] == null)) continue;
+        try problems.print("glint: --compiled {s}: name the system of every root (windows=BINARY) or of none\n", .{argument});
+        try problems.flush();
+        return error.InvalidArguments;
+    }
+    return Runner.inOrder(a, tags);
+}
+
+/// Judges one system with its own roots of `given`, each read whole, and lets them go: the next
+/// system's are read after, so a run holds one system's at a time however many it judges.
+fn judgeSystem(gpa: std.mem.Allocator, io: std.Io, runner: *Runner, project: *const Project, tag: ?std.Target.Os.Tag, given: []const []const u8, package_root: []const u8, problems: *std.Io.Writer) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: std.ArrayList(Compiled) = .empty;
+    defer for (roots.items) |*root| root.deinit();
+    try roots.ensureTotalCapacity(a, given.len);
+    for (given) |argument| if (systemOf(argument) == tag) roots.appendAssumeCapacity(try readCompiled(gpa, io, argument, package_root, problems));
+    const compiled = try a.alloc(*const Compiled, roots.items.len);
+    for (compiled, roots.items) |*slot, *root| {
+        try Lines.follow(root, project);
+        slot.* = root;
+    }
+    try runner.judge(tag, compiled);
 }
 
 fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record, setup: Options) !u8 {
@@ -840,18 +882,13 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     const vendored = try a.alloc(?Policy.Vendored, loader.inputs.items.len);
     const files = try fileConfigs(a, &configured, all, &loader, &project, vendored);
     record.outcome = .tool_failure;
-    // The compiled roots, each read whole before the run: a file that is no such binary is refused.
-    var compiled_roots: std.ArrayList(Compiled) = .empty;
-    defer for (compiled_roots.items) |*root| root.deinit();
-    if (arguments.compiled.len > 0) {
-        const package_root = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-        try compiled_roots.ensureTotalCapacity(a, arguments.compiled.len);
-        for (arguments.compiled) |path| compiled_roots.appendAssumeCapacity(try readCompiled(gpa, io, path, package_root, problems));
-        for (compiled_roots.items) |*root| try Lines.follow(root, &project);
-    }
-    const compiled = try a.alloc(*const Compiled, compiled_roots.items.len);
-    for (compiled, compiled_roots.items) |*slot, *root| slot.* = root;
-    var report = try Runner.run(gpa, &project, .{ .config = config, .files = files, .project_rules = project_rules, .io = io, .compiled = compiled });
+    const systems = try systemsGiven(a, arguments.compiled, problems);
+    const package_root: []const u8 = if (arguments.compiled.len > 0) try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a) else "";
+    var runner: Runner = undefined;
+    try runner.begin(gpa, &project, .{ .config = config, .files = files, .project_rules = project_rules, .io = io });
+    defer runner.deinit();
+    for (systems) |tag| try judgeSystem(gpa, io, &runner, &project, tag, arguments.compiled, package_root, problems);
+    var report = try runner.finish();
     defer report.deinit();
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);

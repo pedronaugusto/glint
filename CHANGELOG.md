@@ -11,11 +11,15 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - `addCompiledRoots` compiles a root for x86_64 on any system, where it refused all but Linux: configure with `-Dtarget=x86_64-windows -Dofmt=elf`, and give `--compiled` each system's roots in one run. A root in another object format fails the step, which says so.
+- `--compiled SYSTEM=BINARY` (`windows=zig-out/...`), and `Compiled.system` for a program that runs glint itself, name the system a root was compiled for. Each system is then judged with its own roots alone, and a finding that does not hold on every one says where it does: `(on windows)` in text, `systems` in JSON and SARIF. Its fix goes where another system's roots hold the site. A site is not reached where no system's roots hold it. Every root names its system or none does. The command line holds one system's roots in memory at a time, and the order they are given in changes nothing.
 
 ### Fixed
 
 - A struct, union or enum written as a branch of a choice (`const Saved = if (windows) struct { ... } else struct { ... };`, or a `switch`'s prongs) has its compiled type: the branch is the one its fields, the primitives they are written with, its declarations and their lines leave. Such a site was left undecided. Where two branches may be it, or a builtin makes one, it still is.
 - A container a field or a result writes in place in such a branch, or in a type function's container, has its compiled type too.
+- A member read that the holder's compiled type lacks (`saved.mode` under `if (is_windows)`, where Linux's `Saved` has no `mode`) is not reached: the roots compiled, so the code is in a branch they leave out. It was a site glint could not read, and the run was incomplete.
+- `addCompiledRoots` leaves a module's C, assembly and static libraries out of its root, and on Windows its system and shared libraries: they hold no Zig type, and what Zig makes of C for Windows or macOS, or of a library for Windows, is of that system's own object format, which failed the root as `not an ELF file`.
+- Whether a compiled root holds a site is found by a search of its file's declarations, not a walk over them all: a run whose types reach a large file of std's (`std.c`, with Windows's or macOS's roots) spent over a second there.
 - `--compiled` refuses an ELF built for another machine than x86_64 (`NotX86_64`), and says how to build one it reads. An arm64 object was read with the offsets between its sections left at zero, so its types were wrong without a word.
 
 ## [0.12.0] - 2026-12-26

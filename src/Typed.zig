@@ -114,6 +114,14 @@ fn missing(self: *const Typed) Value {
     return .{ .unknown = if (self.compiled.len == 0) .not_reached else .untyped };
 }
 
+/// What a member read is that Zig refuses on the one type its holder has (`refuses`): in code the
+/// roots leave out, since they compiled: another system's prong, a branch a condition fixed at
+/// compile time does not take. Without roots nothing says the sources compile, and the read is
+/// one glint does not resolve.
+fn refusal(self: *const Typed) Unknown {
+    return if (self.compiled.len == 0) .unresolved else .not_reached;
+}
+
 fn boxed(self: *Typed, value: Value) Error!*const Value {
     const held = try self.gpa.create(Value);
     held.* = value;
@@ -304,7 +312,7 @@ fn reads(self: *const Typed, file: Project.FileId) bool {
 
 /// The compiled roots that may hold `file`'s code: none for a file AstGen refuses, as no
 /// compilation was built from its text.
-fn rootsOf(self: *const Typed, file: Project.FileId) []const *const Compiled {
+pub fn rootsOf(self: *const Typed, file: Project.FileId) []const *const Compiled {
     return if (self.project.at(file).file.status == .parsed) self.compiled else &.{};
 }
 
@@ -780,11 +788,11 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
             else if (std.mem.eql(u8, name, "ptr"))
                 .{ .pointer = .{ .child = p.child, .size = .many } }
             else
-                .{ .unknown = .unresolved },
+                .{ .unknown = self.refusal() },
             else => .{ .unknown = .untyped },
         },
         .instance => |c| self.fieldOf(c, name, depth + 1),
-        .container => |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |decl| self.declarationAt(decl, depth + 1) else .{ .unknown = .unresolved },
+        .container => |c| if (binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name)) |decl| self.declarationAt(decl, depth + 1) else .{ .unknown = self.refusal() },
         // Each build's: a part Zig would refuse the read on (`refuses`) is a build that never
         // analyzes it.
         .alternatives => |each| blk: {
@@ -793,7 +801,7 @@ pub fn memberOf(self: *Typed, holder: Value, name: []const u8, depth: usize) Err
                 if (try self.refuses(one, name, false)) continue;
                 try parts.append(self.gpa, try self.memberOf(one, name, depth + 1));
             }
-            if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
+            if (parts.items.len == 0) break :blk .{ .unknown = self.refusal() };
             break :blk self.choose(parts.items);
         },
         // An array's own `len`; an optional or error union has no members until unwrapped.
@@ -816,7 +824,7 @@ fn memberThrough(self: *Typed, child: *const Value, name: []const u8, depth: usi
                 if (try self.refuses(one.*, name, true)) continue;
                 try parts.append(self.gpa, try self.memberThrough(one, name, depth));
             }
-            if (parts.items.len == 0) break :blk .{ .unknown = .unresolved };
+            if (parts.items.len == 0) break :blk .{ .unknown = self.refusal() };
             break :blk self.choose(parts.items);
         },
         else => self.memberOf(child.*, name, depth),
@@ -852,7 +860,7 @@ fn fieldOf(self: *Typed, c: Container, name: []const u8, depth: usize) Error!Val
     const decl = binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) orelse {
         // A type function's instance may hold a field its written container computes.
         if (c.made != null) return self.declaredType(c, name, .field);
-        return .{ .unknown = .unresolved };
+        return .{ .unknown = self.refusal() };
     };
     const record = self.project.at(decl.file).model.declarations[@backingInt(decl.index)];
     return switch (record.kind) {
@@ -1049,12 +1057,15 @@ fn memberDecl(self: *Typed, holder: Value, name: []const u8) Error!Named {
     };
     var one: ?Decl = null;
     for (found.items) |c| {
-        const decl = binding.member(self.project, .{ .file = c.file, .scope = c.scope }, name) orelse return .{ .unknown = .unresolved };
+        const decl = self.member(c, name) orelse {
+            if (try self.refuses(.{ .instance = c }, name, false)) continue;
+            return .{ .unknown = .unresolved };
+        };
         if (one) |seen| {
             if (!std.meta.eql(seen, decl)) return .{ .unknown = .unsupported };
         } else one = decl;
     }
-    return .of(one);
+    return if (one) |decl| .{ .decl = decl } else .{ .unknown = self.refusal() };
 }
 
 /// The declaration a reflective builtin at `node` names: `@field(x, "name")` on a container or
@@ -1972,7 +1983,10 @@ pub const calls = struct {
         var methods: std.ArrayList(Decl) = .empty;
         var fields = false;
         for (containers.items) |c| {
-            const decl = typed.member(c, name) orelse return .{ .receiver = .{ .unknown = .unresolved }, .callee = .{ .any = .unresolved } };
+            const decl = typed.member(c, name) orelse {
+                if (try typed.refuses(.{ .instance = c }, name, false)) continue;
+                return .{ .receiver = .{ .unknown = .unresolved }, .callee = .{ .any = .unresolved } };
+            };
             const record = typed.project.at(decl.file).model.declarations[@backingInt(decl.index)];
             if (record.kind == .function) {
                 for (methods.items) |seen| {
@@ -1980,6 +1994,7 @@ pub const calls = struct {
                 } else try methods.append(typed.gpa, decl);
             } else fields = true;
         }
+        if (!fields and methods.items.len == 0) return .{ .receiver = .{ .unknown = typed.refusal() }, .callee = .{ .any = typed.refusal() } };
         if (fields and methods.items.len > 0) return .{ .receiver = .{ .unknown = .unsupported }, .callee = .{ .any = .unsupported } };
         // A function value a field holds: called with no receiver, its callee erased.
         if (fields) return .{ .receiver = .none, .callee = .{ .any = .erased_callee } };

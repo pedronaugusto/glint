@@ -2,6 +2,7 @@
 const std = @import("std");
 const sweep = @import("sweep");
 const binding = @import("binding.zig");
+const answers = @import("compiled/Answers.zig");
 const Compiled = @import("Compiled.zig");
 const Project = @import("Project.zig");
 const Typed = @import("Typed.zig");
@@ -21,56 +22,83 @@ const Replaced = @import("Replaced.zig");
 const Layouts = @import("Layouts.zig");
 const GovernedState = @import("GovernedState.zig");
 
+/// The report's memory, and what the run keeps from one system to the next.
+arena: std.heap.ArenaAllocator,
 a: std.mem.Allocator,
+gpa: std.mem.Allocator,
 project: *const Project,
+/// The settings of the file whose rules run.
 config: rules.Config,
 /// The configuration given for every file no `files` entry names.
-base: rules.Config = .{},
-typed: Typed,
+base: rules.Config,
+project_rules: []const Context.Rule,
+/// The caller's `Io` (`Options.io`).
+io: ?std.Io,
+/// What the project's packages declare, which no compiled root says: read once for every system.
+packages: Typed,
+/// The patterns of the base configuration, and of each file's setting that names others.
+made_places: std.ArrayList(*Places) = .empty,
+base_places: *const Places = undefined,
+reach: RuleReach,
+/// The systems judged so far, each by its place here; null for roots that name none.
+systems: std.ArrayList(?std.Target.Os.Tag) = .empty,
+/// The system whose types the rules read, into `systems`.
+system: usize = 0,
+/// What each judged system's roots hold nothing of (`answers.Owner`), in the files read: all that
+/// is kept of a system once its roots are gone.
+unheld: std.AutoHashMapUnmanaged(struct { usize, Project.FileId, answers.Owner }, void) = .empty,
+/// The files read, in the project's order.
+reading: []Reading = &.{},
+/// The one whose rules run.
+current: *Reading = undefined,
+metrics: std.ArrayList(Report.Metrics.File) = .empty,
+total: Report.Metrics.Counts = .{},
 diagnostics: std.ArrayList(Report.Diagnostic) = .empty,
-/// Each finding made, by its rule, span and message: the index of its diagnostic, or null where
-/// a suppression took it. A finding is one however many times its rule reaches it (a generic's
-/// instances, paths to one site); the related spans of each time are its.
-emitted: std.StringHashMapUnmanaged(?usize) = .empty,
+/// Each finding made, by its rule, span and message. A finding is one however many times its rule
+/// reaches it (a generic's instances, paths to one site, each system); the related spans of each
+/// time are its.
+emitted: std.StringHashMapUnmanaged(Emitted) = .empty,
 errors: std.ArrayList(Report.RunError) = .empty,
-suppressions: []Suppression = &.{},
 suppressed: usize = 0,
-/// The finding each of the current file's suppressions hid of each rule, by its index: put back
-/// where the suppression meets a second site of that rule on its line, which leaves it hiding
-/// neither.
-hidden: std.AutoHashMapUnmanaged(struct { usize, rules.Rule }, Report.Diagnostic) = .empty,
 stale: std.ArrayList(Report.Stale) = .empty,
 /// Where the rules' findings come in; each callback gets the runner back from it.
 sink: Context.Sink = .{ .diagnostic = sinkDiagnostic, .refuse = sinkRefuse, .config = sinkConfig, .suppresses = sinkSuppresses, .outside = sinkOutside, .not_reached = sinkNotReached, .undecided = sinkUndecided },
 malformed: std.ArrayList(Report.Malformed) = .empty,
 complete: bool = true,
 definitions: []const rules.Definition = &.{},
-files: []const FileConfig = &.{},
+files: []const FileConfig,
 /// The file whose rules run; set before each file's run, and read only during it.
 file: Project.FileId = undefined,
 /// What the seams and test inputs of `config` name; set with it before each file's run.
 places: *const Places = undefined,
-/// The sites each seam held, by seam (its index in the base configuration) and rule.
+/// The sites each seam held, by seam (its index in the base configuration) and rule, each finding
+/// counted once (`emitted`).
 seam_sites: std.AutoHashMapUnmanaged(struct { usize, rules.Rule }, usize) = .empty,
-/// Each site a rule found outside its language (`Context.unknownAt`), once, and how many each
-/// rule found.
-outside: Sites = .{},
-/// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), once, and
-/// how many each rule found.
-not_reached: Sites = .{},
+/// Each site a rule found outside its language (`Context.unknownAt`), on whichever system.
+outside: Sites = .empty,
+/// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), with the
+/// systems whose roots hold it not: one that any system's hold is not such a site.
+not_reached: Sites = .empty,
 
-/// Sites of rules, each counted once (`count`), and how many each rule has.
-const Sites = struct {
-    seen: std.AutoHashMapUnmanaged(struct { Project.FileId, rules.Rule, u32 }, void) = .empty,
-    counts: std.array_hash_map.Auto(rules.Rule, usize) = .empty,
-
-    fn count(sites: *Sites, a: std.mem.Allocator, file: Project.FileId, rule: rules.Rule, start: u32) error{OutOfMemory}!void {
-        if ((try sites.seen.getOrPut(a, .{ file, rule, start })).found_existing) return;
-        const counted = try sites.counts.getOrPut(a, rule);
-        if (!counted.found_existing) counted.value_ptr.* = 0;
-        counted.value_ptr.* += 1;
-    }
+/// A file the run reads: its settings, and what its suppressions met on the systems judged so far.
+const Reading = struct {
+    source: *const Project.Source,
+    config: rules.Config,
+    places: *const Places,
+    suppressions: []Suppression,
+    /// The findings each suppression hid of each rule, by its index: those of one site, more than
+    /// one where the site's type gives each system its own words. Put back where the suppression
+    /// meets a second site of that rule on its line, which leaves it hiding neither.
+    hidden: std.AutoHashMapUnmanaged(struct { usize, rules.Rule }, std.ArrayList(Hidden)) = .empty,
 };
+/// Systems of a run, by their index in `systems`: each of Zig's once, or the one no root names.
+const SystemSet = std.bit_set.Static(std.meta.tags(std.Target.Os.Tag).len);
+/// A finding made: the index of its diagnostic, null where a suppression took it, and the systems
+/// it was made on. `unlike`: another of them gave it another fix.
+const Emitted = struct { diagnostic: ?usize, on: SystemSet, fix: []const Report.Edit, unlike: bool = false };
+const Hidden = struct { key: []const u8, diagnostic: Report.Diagnostic };
+/// Sites of rules, each with the systems it was counted on.
+const Sites = std.AutoHashMapUnmanaged(struct { Project.FileId, rules.Rule, u32 }, SystemSet);
 
 /// `InvalidPattern` and `PatternTooLong`: a seam's or a test input's pattern is none sweep reads.
 pub const RunError = Suppression.ParseError || Context.Error || std.Io.Cancelable || sweep.CompileError;
@@ -84,7 +112,10 @@ pub const Options = struct {
     /// waits for the whole project.
     io: ?std.Io = null,
     /// What the program's compiled roots established (`Typed.compiled`); none: no type is the
-    /// compiler's, and a site that needs one is not reached.
+    /// compiler's, and a site that needs one is not reached. Where they name their systems
+    /// (`Compiled.system`, every one or none: else `InvalidSelection`), each system is judged with
+    /// its own roots alone, and a finding says which it holds on (`Report.Diagnostic.systems`). The
+    /// order they are given in changes nothing.
     compiled: []const *const Compiled = &.{},
 };
 pub const FileConfig = struct { file: Project.FileId, config: rules.Config };
@@ -92,25 +123,59 @@ pub const FileConfig = struct { file: Project.FileId, config: rules.Config };
 /// Runs the checks `options` selects over one frozen project: its rules and levels, the compiled
 /// project rules, per-file settings and the caller's `Io` to ask for a cancel.
 pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) RunError!Report {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tags = try a.alloc(?std.Target.Os.Tag, options.compiled.len);
+    for (options.compiled, tags) |root, *tag| tag.* = root.system;
+    var runner: Runner = undefined;
+    try runner.begin(gpa, project, options);
+    defer runner.deinit();
+    for (try inOrder(a, tags)) |tag| {
+        var roots: std.ArrayList(*const Compiled) = .empty;
+        for (options.compiled) |root| if (root.system == tag) try roots.append(a, root);
+        try runner.judge(tag, roots.items);
+    }
+    return runner.finish();
+}
+
+/// The systems a run judges, of those its roots name (null: a root that names none): each once, in
+/// Zig's order of them, so what a run says never depends on the order it was given. One with no
+/// name where there is no root; `InvalidSelection` where some name theirs and some do not.
+pub fn inOrder(a: std.mem.Allocator, tags: []const ?std.Target.Os.Tag) error{ OutOfMemory, InvalidSelection }![]const ?std.Target.Os.Tag {
+    var systems: std.ArrayList(?std.Target.Os.Tag) = .empty;
+    for (tags) |tag| {
+        if ((tag == null) != (tags[0] == null)) return error.InvalidSelection;
+        if (std.mem.findScalar(?std.Target.Os.Tag, systems.items, tag) == null) try systems.append(a, tag);
+    }
+    if (systems.items.len == 0) try systems.append(a, null);
+    std.mem.sort(?std.Target.Os.Tag, systems.items, {}, struct {
+        fn less(_: void, x: ?std.Target.Os.Tag, y: ?std.Target.Os.Tag) bool {
+            return @backingInt(x orelse return false) < @backingInt(y orelse return false);
+        }
+    }.less);
+    return systems.items;
+}
+
+/// Starts a run in place, for a caller that holds one system's roots at a time: `judge` once for
+/// each system, in `inOrder`'s order, then `finish`; `deinit` after either. `Options.compiled` is
+/// not read here: each `judge` is given its own.
+pub fn begin(runner: *Runner, gpa: std.mem.Allocator, project: *const Project, options: Options) RunError!void {
     const config = options.config;
     try config.validate();
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    errdefer arena.deinit();
-    const a = arena.allocator();
     for (options.files, 0..) |setting, i| {
         // An id of another project.
         if (@backingInt(setting.file) >= project.count()) return error.InvalidHandle;
         for (options.files[0..i]) |earlier| if (setting.file == earlier.file) return error.InvalidSelection;
     }
-    var runner: Runner = .{ .a = a, .project = project, .config = config, .base = config, .files = options.files, .typed = .{ .project = project, .gpa = a, .compiled = options.compiled } };
-    defer runner.typed.deinit();
-    // The patterns of the base configuration, and of each file's setting that names others.
-    var made: std.ArrayList(*Places) = .empty;
-    defer for (made.items) |places| places.deinit(gpa);
-    const base_places = try placesOf(a, gpa, &made, config);
-    runner.places = base_places;
+    runner.* = .{ .arena = .init(gpa), .a = undefined, .gpa = gpa, .project = project, .config = config, .base = config, .project_rules = options.project_rules, .io = options.io, .packages = undefined, .reach = .init(gpa, project), .files = options.files };
+    const a = runner.arena.allocator();
+    runner.a = a;
+    runner.packages = .{ .project = project, .gpa = a, .compiled = &.{} };
+    errdefer runner.deinit();
+    runner.base_places = try placesOf(a, gpa, &runner.made_places, config);
     // The caller's rules, then those the project's packages declare (`PackageRules.table`).
-    const declared = try declaredRules(&runner.typed);
+    const declared = try declaredRules(&runner.packages);
     const definitions = try a.alloc(rules.Definition, options.project_rules.len + declared.len);
     for (options.project_rules, 0..) |rule, i| definitions[i] = rule.definition;
     @memcpy(definitions[options.project_rules.len..], declared);
@@ -122,92 +187,196 @@ pub fn run(gpa: std.mem.Allocator, project: *const Project, options: Options) Ru
     }
     try validateRules(config, definitions);
     runner.definitions = definitions;
-    const known = definitions;
-    var metrics: std.ArrayList(Report.Metrics.File) = .empty;
-    var total: Report.Metrics.Counts = .{};
+    var reading: std.ArrayList(Reading) = .empty;
+    // A ZON file is data, not code: no rule runs on it and it raises no run error;
+    // what it holds is read through the value an import of it resolves to.
+    for (project.sources) |*source| if (source.input.selected and source.input.kind != .zon) try reading.append(a, try runner.opened(source));
+    runner.reading = reading.items;
+}
+
+/// Gives back what the run holds; the report `finish` returned is its caller's, freed before or
+/// after.
+pub fn deinit(runner: *Runner) void {
+    runner.closePlaces();
+    runner.reach.deinit();
+    runner.arena.deinit();
+    runner.* = undefined;
+}
+
+fn closePlaces(runner: *Runner) void {
+    for (runner.made_places.items) |places| places.deinit(runner.gpa);
+    runner.made_places = .empty;
+}
+
+/// `source` as the run reads it: its settings, its suppressions, and what is wrong with it
+/// whatever the system.
+fn opened(runner: *Runner, source: *const Project.Source) RunError!Reading {
+    const a = runner.a;
+    const file = source.file;
+    runner.file = source.id;
+    runner.config = try withDefaults(a, runner.base, runner.definitions);
+    for (runner.files) |setting| if (setting.file == runner.file) {
+        runner.config = try withDefaults(a, setting.config, runner.definitions);
+    };
+    try runner.config.validate();
+    try validateRules(runner.config, runner.definitions);
+    var malformed: std.ArrayList(Suppression.Malformed) = .empty;
+    const reading: Reading = .{ .source = source, .config = runner.config, .places = try placesOf(a, runner.gpa, &runner.made_places, runner.config), .suppressions = try Suppression.parseConfigured(a, file, runner.definitions, &malformed) };
+    for (malformed.items) |entry| {
+        runner.complete = false;
+        const begins = entry.comment.start;
+        try runner.malformed.append(a, .{ .why = entry.why, .span = .{ .file = runner.file, .start = begins, .end = entry.comment.end, .line = entry.comment.line + 1, .column = file.column(begins) } });
+    }
+    switch (file.status) {
+        .parsed => try runner.declarationProblems(file),
+        // The compiler would refuse it too: the bans read none of it.
+        .invalid_syntax => try runner.runError(try parseError(a, file)),
+        .invalid_lowering => try runner.runError("Zig's AstGen rejects it, so no rule read it: `zig ast-check` names the error"),
+        .budget_exhausted => try runner.runError("its front-end work ran out of budget, so no rule read it"),
+    }
+    if (file.status == .parsed and source.model.lowered_coverage == .budget_exhausted) try runner.runError("its lowering ran out of budget, so no rule read all of it");
+    if (file.status == .parsed and file.zir == null) try runner.runError("its semantic lowering was not asked for, so the rules that read it did not run");
+    return reading;
+}
+
+/// Runs the rules over every file with the types `compiled` gives, one system's roots (`tag`, null
+/// where they name none): each system is judged apart, so no rule reads two systems' types of one
+/// site. Once for each system; nothing of `compiled` is kept, so its roots can go before the next's
+/// are read.
+pub fn judge(runner: *Runner, tag: ?std.Target.Os.Tag, compiled: []const *const Compiled) RunError!void {
+    for (runner.systems.items) |known| if (known == null or tag == null or known == tag) return error.InvalidSelection;
+    const first = runner.systems.items.len == 0;
+    runner.system = runner.systems.items.len;
+    try runner.systems.append(runner.a, tag);
+    // The types, and what a rule keeps of them (`Typed.memo`), for as long as the roots are held.
+    var types: std.heap.ArenaAllocator = .init(runner.gpa);
+    defer types.deinit();
+    var typed: Typed = .{ .project = runner.project, .gpa = types.allocator(), .compiled = compiled };
     // A rule's own memory for one file (`Context.allocator`), given back when the rule is done
-    // with the file: what a rule keeps past that is on the run's arena, a `Typed.memo` and what
-    // it holds on `Typed.gpa`, a finding copied by the sink. Its pages are unmapped when it is
-    // reset, so what a rule kept by mistake faults where it is read again, not reads memory
-    // given to another.
+    // with the file: what a rule keeps past that is a `Typed.memo` and what it holds on
+    // `Typed.gpa`, a finding copied by the sink. Its pages are unmapped when it is reset, so what
+    // a rule kept by mistake faults where it is read again, not reads memory given to another.
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
-    var reach: RuleReach = .init(gpa, project);
-    defer reach.deinit();
-    for (project.sources) |*source| {
-        // A ZON file is data, not code: no rule runs on it and it raises no run error;
-        // what it holds is read through the value an import of it resolves to.
-        if (!source.input.selected or source.input.kind == .zon) continue;
-        if (options.io) |io| try io.checkCancel();
+    for (runner.reading) |*reading| {
+        if (runner.io) |io| try io.checkCancel();
+        const source = reading.source;
+        runner.current = reading;
         runner.file = source.id;
-        runner.config = try withDefaults(a, config, definitions);
-        for (options.files) |setting| if (setting.file == runner.file) {
-            runner.config = try withDefaults(a, setting.config, definitions);
-        };
-        try runner.config.validate();
-        try validateRules(runner.config, definitions);
-        runner.places = try placesOf(a, gpa, &made, runner.config);
-        const file = source.file;
-        var malformed: std.ArrayList(Suppression.Malformed) = .empty;
-        runner.suppressions = try Suppression.parseConfigured(a, file, known, &malformed);
-        runner.hidden.clearRetainingCapacity();
-        for (malformed.items) |entry| {
-            runner.complete = false;
-            const start = entry.comment.start;
-            try runner.malformed.append(a, .{ .why = entry.why, .span = .{ .file = runner.file, .start = start, .end = entry.comment.end, .line = entry.comment.line + 1, .column = file.column(start) } });
-        }
-        if (file.status == .parsed) try runner.declarationProblems(file);
-        switch (file.status) {
-            .parsed => {},
-            // The compiler would refuse it too: the bans read none of it.
-            .invalid_syntax => try runner.runError(try parseError(a, file)),
-            .invalid_lowering => try runner.runError("Zig's AstGen rejects it, so no rule read it: `zig ast-check` names the error"),
-            .budget_exhausted => try runner.runError("its front-end work ran out of budget, so no rule read it"),
-        }
-        if (file.status == .parsed and source.model.lowered_coverage == .budget_exhausted) try runner.runError("its lowering ran out of budget, so no rule read all of it");
-        if (file.status == .parsed and file.zir == null) try runner.runError("its semantic lowering was not asked for, so the rules that read it did not run");
-        var context: Context = .{ .allocator = scratch.allocator(), .backing = gpa, .project = project, .file = runner.file, .config = runner.config, .test_input = runner.places.testInput(source.input.place()) != null, .held = Context.hold(&runner.typed), .definitions = definitions, .sink = &runner.sink, .compiled = options.project_rules };
+        runner.config = reading.config;
+        runner.places = reading.places;
+        var context: Context = .{ .allocator = scratch.allocator(), .backing = runner.gpa, .project = runner.project, .file = runner.file, .config = runner.config, .test_input = runner.places.testInput(source.input.place()) != null, .held = Context.hold(&typed), .definitions = runner.definitions, .sink = &runner.sink, .compiled = runner.project_rules };
         try Builtins.check(&context);
-        if (config.metrics) {
+        // What a run counts of a file is of its text, whatever the system.
+        if (runner.base.metrics and first) {
             const counts = try Metrics.count(&context);
-            total.add(counts);
-            try metrics.append(a, .{ .file = runner.file, .counts = counts });
+            runner.total.add(counts);
+            try runner.metrics.append(runner.a, .{ .file = runner.file, .counts = counts });
         }
         _ = scratch.reset(.free_all);
-        // The rules packages declare, each run by the engine of what it reads.
-        if (file.status == .parsed) for (definitions) |definition| {
-            const declared_by = definition.declared orelse continue;
-            if (!runner.config.has(definition.id)) continue;
-            // A package's rules bind the files whose module graph has the package, each revision
-            // of it read as that revision declares the rule.
-            for (std.meta.tags(rules.Reads)) |reads| {
-                const here = (try reach.within(scratch.allocator(), runner.file, definition, declared_by, reads)) orelse continue;
-                switch (reads) {
-                    .replaces => try Replaced.check(&context, here),
-                    .governed => try GovernedState.check(&context, here),
-                    .exits => try GovernedState.exits(&context, here),
-                    .layouts => try Layouts.check(&context, here),
-                }
-                _ = scratch.reset(.free_all);
-            }
-        };
-        if (file.status == .parsed) for (options.project_rules) |rule| {
+        if (source.file.status != .parsed) continue;
+        try runner.packageChecks(&context, &scratch);
+        for (runner.project_rules) |rule| {
             if (!runner.config.has(rule.definition.id)) continue;
             try rule.check(&context);
             _ = scratch.reset(.free_all);
-        };
-        if (file.status != .parsed) runner.complete = false;
-        if (wasRead(source)) try runner.judgeSuppressions(file, known);
+        }
+        // Roots that name no system are the only ones a run has: nothing to join with.
+        if (tag == null) continue;
+        for (try answers.owners(scratch.allocator(), runner.project, runner.file)) |owner| {
+            const reach = try answers.reachOf(scratch.allocator(), runner.project, typed.rootsOf(runner.file), runner.file, owner) orelse continue;
+            if (reach == .not_reached) try runner.unheld.put(runner.a, .{ runner.system, runner.file, owner }, {});
+        }
+        _ = scratch.reset(.free_all);
     }
-    if (config.strict_suppressions and runner.stale.items.len != 0) runner.complete = false;
-    std.mem.sort(Report.Diagnostic, runner.diagnostics.items, project, diagnosticLess);
+}
+
+/// The report of the systems judged. It outlives the run; nothing is judged after it.
+pub fn finish(runner: *Runner) RunError!Report {
+    const a = runner.a;
+    for (runner.reading) |*reading| {
+        if (reading.source.file.status != .parsed) runner.complete = false;
+        if (!wasRead(reading.source)) continue;
+        runner.file = reading.source.id;
+        runner.config = reading.config;
+        try runner.judgeSuppressions(reading);
+    }
+    if (runner.base.strict_suppressions and runner.stale.items.len != 0) runner.complete = false;
+    try runner.nameSystems();
+    std.mem.sort(Report.Diagnostic, runner.diagnostics.items, runner.project, diagnosticLess);
+    // In the files' order, whichever system met each: a file's own in the order they were met.
+    std.mem.sort(Report.RunError, runner.errors.items, {}, struct {
+        fn less(_: void, x: Report.RunError, y: Report.RunError) bool {
+            return @backingInt(x.file orelse return false) < @backingInt(y.file orelse return false);
+        }
+    }.less);
+    std.mem.sort(Report.Malformed, runner.malformed.items, {}, struct {
+        fn less(_: void, x: Report.Malformed, y: Report.Malformed) bool {
+            return @backingInt(x.span.file) < @backingInt(y.span.file);
+        }
+    }.less);
     // Everything the report holds is made before the arena is handed to it: what is allocated
     // after the copy would be lost with the arena's earlier state.
-    const seams = try runner.seamCounts(try withDefaults(a, config, definitions), base_places);
-    const test_inputs = try testInputCounts(a, project, config, base_places);
-    const outside = try runner.byName(&runner.outside);
-    const not_reached = try runner.byName(&runner.not_reached);
-    return .{ .arena = arena, .snapshot = project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (config.metrics) .{ .files = metrics.items, .total = total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
+    const seams = try runner.seamCounts(try withDefaults(a, runner.base, runner.definitions), runner.base_places);
+    const test_inputs = try testInputCounts(a, runner.project, runner.base, runner.base_places);
+    const outside = try runner.byName(&runner.outside, .any);
+    const not_reached = try runner.byName(&runner.not_reached, .every);
+    // The places are in it too, and what they hold is not.
+    runner.closePlaces();
+    const arena = runner.arena;
+    runner.arena = .init(runner.gpa);
+    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
+}
+
+/// The rules packages declare, each run over `context`'s file by the engine of what it reads.
+fn packageChecks(runner: *Runner, context: *Context, scratch: *std.heap.ArenaAllocator) RunError!void {
+    for (runner.definitions) |definition| {
+        const declared_by = definition.declared orelse continue;
+        if (!runner.config.has(definition.id)) continue;
+        // A package's rules bind the files whose module graph has the package, each revision
+        // of it read as that revision declares the rule.
+        for (std.meta.tags(rules.Reads)) |reads| {
+            const here = (try runner.reach.within(scratch.allocator(), runner.file, definition, declared_by, reads)) orelse continue;
+            switch (reads) {
+                .replaces => try Replaced.check(context, here),
+                .governed => try GovernedState.check(context, here),
+                .exits => try GovernedState.exits(context, here),
+                .layouts => try Layouts.check(context, here),
+            }
+            _ = scratch.reset(.free_all);
+        }
+    }
+}
+
+/// Gives each finding the systems it holds on, where the run judged others it does not, and lets
+/// its fix go where another system's roots hold its site: what is wrong on one may be right there.
+fn nameSystems(runner: *Runner) error{OutOfMemory}!void {
+    const systems = runner.systems.items;
+    if (systems.len < 2) return;
+    // The systems each site was found on, whichever words each system's type gave the finding.
+    var found: Sites = .empty;
+    var each = runner.emitted.valueIterator();
+    while (each.next()) |emitted| if (emitted.diagnostic) |index| {
+        const diagnostic = &runner.diagnostics.items[index];
+        if (emitted.unlike) diagnostic.fix = &.{};
+        if (emitted.on.count() != systems.len) {
+            var tags: std.ArrayList(std.Target.Os.Tag) = .empty;
+            for (systems, 0..) |system, i| if (emitted.on.isSet(i)) try tags.append(runner.a, system.?); // unreachable: two systems are each named (judge)
+            diagnostic.systems = tags.items;
+        }
+        const on = try found.getOrPutValue(runner.a, .{ diagnostic.span.file, diagnostic.rule, diagnostic.span.start }, .empty);
+        on.value_ptr.setUnion(emitted.on);
+    };
+    for (runner.diagnostics.items) |*diagnostic| {
+        if (diagnostic.fix.len == 0) continue;
+        const on = found.get(.{ diagnostic.span.file, diagnostic.rule, diagnostic.span.start }).?; // unreachable: each diagnostic is one emitted
+        // No owner, a container's own field: held wherever the file is.
+        const owner = answers.ownerAt(runner.project, diagnostic.span.file, diagnostic.span.start);
+        for (0..systems.len) |i| {
+            if (on.isSet(i)) continue;
+            if (owner == null or !runner.unheld.contains(.{ i, diagnostic.span.file, owner.? })) diagnostic.fix = &.{};
+        }
+    }
 }
 
 /// The places `config` names, made once for every file whose setting shares them.
@@ -303,7 +472,8 @@ pub fn packageClash(a: std.mem.Allocator, project: *const Project) RunError!?Pac
 /// unread in the programs that import it.
 fn declarationProblems(runner: *Runner, file: *const File) RunError!void {
     if (binding.member(runner.project, binding.rootOf(runner.project, runner.file), "lint_rules") == null) return;
-    const declared = try PackageRules.of(runner.typed.gpa, runner.project, try runner.typed.memo(PackageRules.Memo), runner.file);
+    const typed = &runner.packages;
+    const declared = try PackageRules.of(typed.gpa, runner.project, try typed.memo(PackageRules.Memo), runner.file);
     const tree = &file.tree;
     for (declared.problems) |problem| if (problem.file == runner.file) {
         const start = tree.tokenStart(tree.firstToken(problem.node));
@@ -328,15 +498,16 @@ fn declaredRules(typed: *Typed) RunError![]const rules.Definition {
 /// Only a rule that ran shows that a suppression of it suppresses nothing: each rule it names that
 /// ran and met no site of its on the line, reported or counted, is stale. One for a rule this run does not enable is not
 /// judged, and is counted as such; nor is one in a file the rules did not read (`wasRead`).
-fn judgeSuppressions(runner: *Runner, file: *const File, known: []const rules.Definition) RunError!void {
-    for (runner.suppressions) |suppression| {
+fn judgeSuppressions(runner: *Runner, reading: *const Reading) RunError!void {
+    const file = reading.source.file;
+    for (reading.suppressions) |suppression| {
         const start = suppression.comment.start;
         const span: Report.Span = .{ .file = runner.file, .start = start, .end = suppression.comment.end, .line = suppression.comment.line + 1, .column = file.column(start) };
         for (suppression.names(), suppression.matched[0..suppression.named_len], suppression.counted[0..suppression.named_len]) |rule, matched, counted| {
             if (matched != null or counted) continue;
             if (!runner.config.has(rule)) continue;
             if (runner.config.strict_suppressions) runner.complete = false;
-            try runner.stale.append(runner.a, .{ .name = (rules.definition(rule, known) orelse return error.InvalidSelection).name, .span = span });
+            try runner.stale.append(runner.a, .{ .name = (rules.definition(rule, runner.definitions) orelse return error.InvalidSelection).name, .span = span });
         }
     }
 }
@@ -353,17 +524,15 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
     const file = self.project.at(self.file).file;
     const line = file.line(start);
     const metadata = rules.definition(rule, self.definitions) orelse return error.InvalidSelection;
-    // A site in a seam the project declares for this rule is the seam's, counted, not reported.
-    if (self.places.seamOf(self.project.at(self.file).input.place(), metadata.name)) |seam| {
-        const held = try self.seam_sites.getOrPut(self.a, .{ seam, rule });
-        held.value_ptr.* = if (held.found_existing) held.value_ptr.* + 1 else 1;
-        return;
-    }
     const span: Report.Span = .{ .file = self.file, .start = start, .end = end, .line = line + 1, .column = file.column(start) };
     const key = try self.a.print("{d} {d} {d} {d} {s}", .{ @backingInt(rule), @backingInt(self.file), start, end, message });
     const seen = try self.emitted.getOrPut(self.a, key);
     if (seen.found_existing) {
-        const index = seen.value_ptr.* orelse return;
+        // One system gives a finding the fix it first met; another that gives it another has none
+        // that is right on both.
+        if (!seen.value_ptr.on.isSet(self.system) and !sameEdits(seen.value_ptr.fix, fix)) seen.value_ptr.unlike = true;
+        seen.value_ptr.on.set(self.system);
+        const index = seen.value_ptr.diagnostic orelse return;
         const diagnostic = &self.diagnostics.items[index];
         var merged: std.ArrayList(Report.Span) = .empty;
         try merged.appendSlice(self.a, diagnostic.related);
@@ -375,13 +544,21 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
         diagnostic.related = merged.items;
         return;
     }
-    seen.value_ptr.* = null;
+    const copied: []const Report.Edit = if (fix.len != 0) try Fix.copy(self.a, fix) else &.{};
+    seen.value_ptr.* = .{ .diagnostic = null, .on = .empty, .fix = copied };
+    seen.value_ptr.on.set(self.system);
+    // A site in a seam the project declares for this rule is the seam's, counted, not reported.
+    if (self.places.seamOf(self.project.at(self.file).input.place(), metadata.name)) |seam| {
+        const held = try self.seam_sites.getOrPutValue(self.a, .{ seam, rule }, 0);
+        held.value_ptr.* += 1;
+        return;
+    }
     const diagnostic: Report.Diagnostic = .{ .rule = rule, .name = metadata.name, .rule_version = metadata.version, .class = switch (metadata.group) {
         .correctness => .correctness,
         .zig_style => .zig_style,
         .family_policy => .family_policy,
-    }, .level = self.config.level(rule), .severity = if (rule == .Z003) .@"error" else .warning, .span = span, .message = try self.a.dupe(u8, message), .related = try self.a.dupe(Report.Span, related), .bug_class = metadata.purpose, .fix = if (fix.len != 0) try Fix.copy(self.a, fix) else &.{} };
-    for (self.suppressions, 0..) |*suppression, index| {
+    }, .level = self.config.level(rule), .severity = if (rule == .Z003) .@"error" else .warning, .span = span, .message = try self.a.dupe(u8, message), .related = try self.a.dupe(Report.Span, related), .bug_class = metadata.purpose, .fix = copied };
+    for (self.current.suppressions, 0..) |*suppression, index| {
         const matched = suppression.matches(rule, line, start) catch {
             // A second site of a rule the suppression names, on its line: it hides neither, so
             // both findings stand, and the suppression is malformed where it is written, once.
@@ -392,21 +569,28 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
                 try self.malformed.append(self.a, .{ .why = try self.a.print("names {s} for one site, and its line holds another: give each site its own line", .{metadata.name}), .span = .{ .file = self.file, .start = comment.start, .end = comment.end, .line = comment.line + 1, .column = file.column(comment.start) } });
             }
             // Each rule it names has its own first site.
-            if (self.hidden.fetchRemove(.{ index, rule })) |first| {
+            if (self.current.hidden.fetchRemove(.{ index, rule })) |first| for (first.value.items) |hid| {
                 self.suppressed -= 1;
-                try self.diagnostics.append(self.a, first.value);
-            }
+                self.emitted.getPtr(hid.key).?.diagnostic = self.diagnostics.items.len; // unreachable: a hidden finding was emitted
+                try self.diagnostics.append(self.a, hid.diagnostic);
+            };
             break;
         };
         if (!matched) continue;
         self.suppressed += 1;
-        try self.hidden.put(self.a, .{ index, rule }, diagnostic);
+        const hid = try self.current.hidden.getOrPutValue(self.a, .{ index, rule }, .empty);
+        try hid.value_ptr.append(self.a, .{ .key = key, .diagnostic = diagnostic });
         return;
     }
-    seen.value_ptr.* = self.diagnostics.items.len;
+    self.emitted.getPtr(key).?.diagnostic = self.diagnostics.items.len; // unreachable: put above
     try self.diagnostics.append(self.a, diagnostic);
 }
 
+fn sameEdits(x: []const Report.Edit, y: []const Report.Edit) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |one, other| if (one.start != other.start or one.end != other.end or one.nests != other.nests or !std.mem.eql(u8, one.text, other.text)) return false;
+    return true;
+}
 fn sinkDiagnostic(sink: *Context.Sink, rule: rules.Rule, start: u32, end: u32, message: []const u8, related: []const Report.Span, fix: []const Report.Edit) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     try runner.emitRelated(rule, start, end, message, related, fix);
@@ -422,19 +606,19 @@ fn sinkSuppresses(sink: *Context.Sink, rule: rules.Rule, start: u32) bool {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     if (!runner.config.has(rule)) return false;
     const line = runner.project.at(runner.file).file.line(start);
-    for (runner.suppressions) |suppression| if (suppression.applies(rule, line)) return true;
+    for (runner.current.suppressions) |suppression| if (suppression.applies(rule, line)) return true;
     return false;
 }
 /// A site of `rule` at `start` of the current file outside its language: counted once.
 fn sinkOutside(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
-    try runner.outside.count(runner.a, runner.file, rule, start);
+    try runner.countSite(&runner.outside, rule, start);
     runner.countSuppressed(rule, start);
 }
 /// A site of `rule` at `start` of the current file in code no compiled root holds: counted once.
 fn sinkNotReached(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
-    try runner.not_reached.count(runner.a, runner.file, rule, start);
+    try runner.countSite(&runner.not_reached, rule, start);
     runner.countSuppressed(rule, start);
 }
 /// A site of a hygiene rule at `start` of the current file that the rule cannot decide: neither
@@ -448,14 +632,27 @@ fn sinkUndecided(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Erro
 fn countSuppressed(runner: *Runner, rule: rules.Rule, start: u32) void {
     if (!runner.config.has(rule)) return;
     const line = runner.project.at(runner.file).file.line(start);
-    for (runner.suppressions) |*suppression| suppression.count(rule, line);
+    for (runner.current.suppressions) |*suppression| suppression.count(rule, line);
 }
-/// How many of `sites` each rule has, by the rule's name.
-fn byName(runner: *const Runner, sites: *const Sites) error{OutOfMemory}![]const Report.RuleSites {
-    const counts = try runner.a.alloc(Report.RuleSites, sites.counts.count());
-    for (sites.counts.keys(), sites.counts.values(), counts) |rule, held, *count| {
+/// Counts a site of `rule` at `start` of the current file on the current system.
+fn countSite(runner: *Runner, sites: *Sites, rule: rules.Rule, start: u32) error{OutOfMemory}!void {
+    const site = try sites.getOrPutValue(runner.a, .{ runner.file, rule, start }, .empty);
+    site.value_ptr.set(runner.system);
+}
+/// How many of `sites` each rule has, by the rule's name: those counted on any system, or on
+/// every one the run judged.
+fn byName(runner: *const Runner, sites: *const Sites, on: enum { any, every }) error{OutOfMemory}![]const Report.RuleSites {
+    var held: std.array_hash_map.Auto(rules.Rule, usize) = .empty;
+    var each = sites.iterator();
+    while (each.next()) |site| {
+        if (on == .every and site.value_ptr.count() != runner.systems.items.len) continue;
+        const count = try held.getOrPutValue(runner.a, site.key_ptr[1], 0);
+        count.value_ptr.* += 1;
+    }
+    const counts = try runner.a.alloc(Report.RuleSites, held.count());
+    for (held.keys(), held.values(), counts) |rule, sites_held, *count| {
         const named = rules.definition(rule, runner.definitions) orelse unreachable; // safe: a rule that ran is defined.
-        count.* = .{ .name = named.name, .sites = held };
+        count.* = .{ .name = named.name, .sites = sites_held };
     }
     std.mem.sort(Report.RuleSites, counts, {}, struct {
         fn less(_: void, a: Report.RuleSites, b: Report.RuleSites) bool {
@@ -669,6 +866,172 @@ test "a suppression over a site its hygiene rule cannot decide is met, with no f
     try std.testing.expectEqual(@as(usize, 0), decided.diagnostics.len);
     try std.testing.expectEqual(@as(usize, 1), decided.stale_suppressions);
     try std.testing.expect(!decided.complete);
+}
+const system_tests = struct {
+    const id: rules.Rule = @fromBackingInt(1004); // safe: a test's own extension identity.
+    /// Each `n` the compilation types unsigned, with a fix, and each `marker` written.
+    fn check(c: *Context) Context.Error!void {
+        const tree = &c.project.at(c.file).file.tree;
+        for (0..tree.nodes.len) |i| {
+            const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i)); // safe: a test's few nodes
+            if (tree.nodeTag(node) != .identifier) continue;
+            const token = tree.nodeMainToken(node);
+            const start = tree.tokenStart(token);
+            if (std.mem.eql(u8, tree.tokenSlice(token), "marker")) try c.at(id, token, "marker written");
+            if (!std.mem.eql(u8, tree.tokenSlice(token), "n")) continue;
+            switch (try c.resolveIn(c.file, node)) {
+                .unknown => |why| try c.unknownAt(id, token, why),
+                .primitive => |name| if (name[0] == 'u') try c.emitFixed(id, start, start + 1, "n is unsigned", &.{}, &.{.{ .start = start, .end = start + 1, .text = "0" }}),
+                else => {},
+            }
+        }
+    }
+};
+const system_words = struct {
+    const id: rules.Rule = @fromBackingInt(1005); // safe: a test's own extension identity.
+    /// Each `n`, by the type the compilation gives it, and each `marker` written.
+    fn check(c: *Context) Context.Error!void {
+        const tree = &c.project.at(c.file).file.tree;
+        for (0..tree.nodes.len) |i| {
+            const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i)); // safe: a test's few nodes
+            if (tree.nodeTag(node) != .identifier) continue;
+            const token = tree.nodeMainToken(node);
+            if (std.mem.eql(u8, tree.tokenSlice(token), "marker")) try c.at(id, token, "marker written");
+            if (!std.mem.eql(u8, tree.tokenSlice(token), "n")) continue;
+            switch (try c.resolveIn(c.file, node)) {
+                .primitive => |name| try c.at(id, token, name),
+                else => {},
+            }
+        }
+    }
+};
+test "a suppression hides its site on every system, whatever words each gives it, and where its line holds another site every one of them stands" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    const signed = try gpa.dupe(u8, bytes);
+    defer gpa.free(signed);
+    signed[std.mem.find(u8, signed, "usize").?] = 'i'; // unreachable: the sample's first type
+    var windows = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer windows.deinit();
+    windows.system = .windows;
+    var linux = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, signed), "/pkg");
+    defer linux.deinit();
+    linux.system = .linux;
+    const project_rules = [_]Context.Rule{.{ .definition = .{ .id = system_words.id, .name = "WORDS", .group = .family_policy, .purpose = "what each system calls a type", .version = 1 }, .check = system_words.check }};
+    const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = system_words.id, .level = .gate }} };
+    for ([_]struct { value: []const u8, found: usize, suppressed: usize }{
+        .{ .value = "n + 1", .found = 0, .suppressed = 2 },
+        .{ .value = "n + marker", .found = 3, .suppressed = 0 },
+    }) |case| {
+        const text = try std.mem.concatWithSentinel(gpa, u8, &.{ "// s\n\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return ", case.value, "; } " ++ Suppression.opening ++ "WORDS -- either type\n    pub fn second(n: usize) usize { return n; }\n};\nconst marker: usize = 1;\n" }, 0);
+        defer gpa.free(text);
+        var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = text }}, &.{}, .{});
+        defer project.deinit();
+        var report = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &.{ &windows, &linux } });
+        defer report.deinit();
+        try std.testing.expectEqual(case.found, report.diagnostics.len);
+        try std.testing.expectEqual(case.suppressed, report.suppressed);
+        try std.testing.expectEqual(0, report.stale_suppressions);
+        for (report.diagnostics) |diagnostic| {
+            const on: []const std.Target.Os.Tag = if (std.mem.eql(u8, diagnostic.message, "usize")) &.{.windows} else if (std.mem.eql(u8, diagnostic.message, "isize")) &.{.linux} else &.{};
+            try std.testing.expectEqualSlices(std.Target.Os.Tag, on, diagnostic.systems);
+        }
+    }
+}
+test "a run and its report are freed in either order, and a system is judged once" {
+    const gpa = std.testing.allocator;
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = "//! S.\npub fn f() void {}\n" }}, &.{}, .{});
+    defer project.deinit();
+    for ([_]bool{ true, false }) |report_first| {
+        var runner: Runner = undefined;
+        try runner.begin(gpa, &project, .{ .config = .{ .seams = &.{.{ .file = "src/s.zig", .rules = &.{"P007"}, .reason = "the seam" }} } });
+        var held = true;
+        defer if (held) runner.deinit();
+        try runner.judge(.linux, &.{});
+        try runner.judge(.windows, &.{});
+        try std.testing.expectError(error.InvalidSelection, runner.judge(.linux, &.{}));
+        try std.testing.expectError(error.InvalidSelection, runner.judge(null, &.{}));
+        var report = try runner.finish();
+        if (!report_first) {
+            runner.deinit();
+            held = false;
+        }
+        defer report.deinit();
+        try std.testing.expect(report.complete);
+        try std.testing.expectEqual(1, report.seams.len);
+    }
+}
+test "each system's roots are judged apart: a finding names the systems it holds on where it does not hold on all, its fix goes where another's hold the site, and a site one system's hold is reached" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    // Another system's object, whose `n` is signed, and one that holds nothing of the file.
+    const signed = try gpa.dupe(u8, bytes);
+    defer gpa.free(signed);
+    signed[std.mem.find(u8, signed, "usize").?] = 'i'; // unreachable: the sample's first type
+    const nothing = try Compiled.Dwarf.unnamedForTests(gpa, &.{});
+    defer gpa.free(nothing);
+    var roots: [3]Compiled = undefined;
+    var made: usize = 0;
+    defer for (roots[0..made]) |*root| root.deinit();
+    for ([_][]const u8{ bytes, signed, nothing }, [_]std.Target.Os.Tag{ .windows, .linux, .macos }) |object, system| {
+        roots[made] = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, object), "/pkg");
+        roots[made].system = system;
+        made += 1;
+    }
+    const windows = &roots[0];
+    const linux = &roots[1];
+    const macos = &roots[2];
+    const text = "// s\n\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + marker; }\n    pub fn second(n: usize) usize { return n; }\n};\nconst marker: usize = 1;\n";
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = text }}, &.{}, .{});
+    defer project.deinit();
+    const project_rules = [_]Context.Rule{.{ .definition = .{ .id = system_tests.id, .name = "SIGN", .group = .family_policy, .purpose = "what one system's types make wrong", .version = 1 }, .check = system_tests.check }};
+    const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = system_tests.id, .level = .gate }} };
+    const Case = struct { roots: []const *const Compiled, on: ?[]const std.Target.Os.Tag, fixes: bool };
+    for ([_]Case{
+        // Wrong on Windows and right on Linux, whichever is given first: the fix would break Linux.
+        .{ .roots = &.{ windows, linux }, .on = &.{.windows}, .fixes = false },
+        .{ .roots = &.{ linux, windows }, .on = &.{.windows}, .fixes = false },
+        // The other system's roots never hold the site.
+        .{ .roots = &.{ windows, macos }, .on = &.{.windows}, .fixes = true },
+        // One system judged, by one root or two: nothing to tell apart.
+        .{ .roots = &.{windows}, .on = &.{}, .fixes = true },
+        .{ .roots = &.{ windows, windows }, .on = &.{}, .fixes = true },
+        .{ .roots = &.{ linux, macos }, .on = null, .fixes = false },
+    }) |case| {
+        var report = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = case.roots });
+        defer report.deinit();
+        // `marker`, which no type decides, holds on every system.
+        const found: usize = if (case.on == null) 1 else 2;
+        try std.testing.expectEqual(found, report.diagnostics.len);
+        try std.testing.expectEqualStrings("marker written", report.diagnostics[found - 1].message);
+        try std.testing.expectEqual(0, report.diagnostics[found - 1].systems.len);
+        if (case.on) |on| {
+            try std.testing.expectEqualStrings("n is unsigned", report.diagnostics[0].message);
+            try std.testing.expectEqualSlices(std.Target.Os.Tag, on, report.diagnostics[0].systems);
+            try std.testing.expectEqual(case.fixes, report.diagnostics[0].fix.len != 0);
+        }
+        // `second`'s `n`, which no system's roots hold: `first`'s is held by one at least.
+        try std.testing.expectEqual(1, report.not_reached.len);
+        try std.testing.expectEqual(1, report.not_reached[0].sites);
+    }
+    // Three systems in every order they can be given: one report, byte for byte, and what holds on
+    // two of them is in it once.
+    var first: ?[]const u8 = null;
+    defer if (first) |rendered| gpa.free(rendered);
+    for ([_][3]*const Compiled{ .{ windows, linux, macos }, .{ windows, macos, linux }, .{ linux, windows, macos }, .{ linux, macos, windows }, .{ macos, windows, linux }, .{ macos, linux, windows } }) |order| {
+        var report = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &order });
+        defer report.deinit();
+        var rendered: std.Io.Writer.Allocating = .init(gpa);
+        defer rendered.deinit();
+        try report.write(&rendered.writer, &project, .json);
+        try std.testing.expectEqual(2, report.diagnostics.len);
+        if (first) |expected| try std.testing.expectEqualStrings(expected, rendered.written()) else first = try rendered.toOwnedSlice();
+    }
+    // A root that names no system beside one that does is no system's.
+    roots[1].system = null;
+    try std.testing.expectError(error.InvalidSelection, run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = &.{ windows, linux } }));
 }
 test "with compiled roots, a syntactic ban reports in unreached code and a ban that needs a type counts its sites: not reached, or untyped where the compilation gives none" {
     const gpa = std.testing.allocator;

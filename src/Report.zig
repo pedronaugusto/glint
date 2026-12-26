@@ -102,6 +102,10 @@ pub const Diagnostic = struct {
     related: []const Span = &.{},
     /// The finding's deterministic fix, when it has one: edits of its file's bytes.
     fix: []const Edit = &.{},
+    /// The systems the finding holds on, where the run judged others too and it does not hold on
+    /// them (`Runner.Options.compiled`): each by the types its own compiled roots give. Empty for a
+    /// finding that holds on every system judged.
+    systems: []const std.Target.Os.Tag = &.{},
 };
 /// One replacement of a file's bytes from `start` to `end` with `text`.
 pub const Edit = struct {
@@ -133,11 +137,12 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
     switch (format) {
         .text => {
             // A finding at gate fails the run; one that only reports says so.
-            for (self.diagnostics) |diagnostic| try writer.print("{s}: {s}:{d}:{d}: {s}{s}\n", .{
-                diagnostic.name,      project.at(diagnostic.span.file).input.name,
-                diagnostic.span.line, diagnostic.span.column,
-                diagnostic.message,   if (diagnostic.level == .gate) "" else " (report)",
-            });
+            for (self.diagnostics) |diagnostic| {
+                try writer.print("{s}: {s}:{d}:{d}: {s}", .{ diagnostic.name, project.at(diagnostic.span.file).input.name, diagnostic.span.line, diagnostic.span.column, diagnostic.message });
+                for (diagnostic.systems, 0..) |system, i| try writer.print("{s}{t}", .{ if (i == 0) " (on " else ", ", system });
+                if (diagnostic.systems.len != 0) try writer.writeByte(')');
+                try writer.writeAll(if (diagnostic.level == .gate) "\n" else " (report)\n");
+            }
             for (self.errors) |run_error| if (run_error.file) |file| {
                 try writer.print("error: {s}: {s}\n", .{ project.at(file).input.name, run_error.why });
             } else try writer.print("error: {s}\n", .{run_error.why});
@@ -285,6 +290,8 @@ fn jsonDiagnostic(writer: *std.Io.Writer, project: *const Project, d: Diagnostic
     }
     try stream.objectField("related");
     try relatedLocations(&stream, project, d.related, false);
+    try stream.objectField("systems");
+    try stream.write(d.systems);
     try stream.endObject();
 }
 
@@ -345,7 +352,7 @@ fn sarifDiagnostic(writer: *std.Io.Writer, project: *const Project, d: Diagnosti
     try stream.objectField("relatedLocations");
     try relatedLocations(&stream, project, d.related, true);
     try stream.objectField("properties");
-    try stream.write(.{ .ruleVersion = d.rule_version, .class = d.class, .policyLevel = d.level, .bugClass = d.bug_class });
+    try stream.write(.{ .ruleVersion = d.rule_version, .class = d.class, .policyLevel = d.level, .bugClass = d.bug_class, .systems = d.systems });
     try stream.endObject();
 }
 
