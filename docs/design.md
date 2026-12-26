@@ -329,6 +329,11 @@ are the compiler's, those of each system whose root holds it:
 - The join (`Compiled.zig`) keys a declaration by its file and the line of its first token, as the AST gives
   it. A site is answered within its enclosing declaration: a local or parameter by the types the instances of
   its function gave it. A site whose enclosing declaration no root holds is not reached.
+- A container written as a branch of a choice (`const Saved = if (windows) struct { ... } else struct { ... };`) is
+  compiled under a name and a file with no line, which its declaration imports. It is the one branch nothing it
+  holds refutes: its kind, its fields' names, the primitives written for them, its declarations and their lines
+  (`compiled/Answers.zig`, `chosen`). Where more than one is left its sites are undecided, and what a branch the
+  root does not take declares is not reached.
 - What a rule sees: a rule reaches the run's reader only through its `RuleContext` (`Typed.Door`, recovered by
   `@fieldParentPtr`, so a rule naming Typed does not compile), and not reached lives in one place, the
   context's site query, which answers `.not_reached`. A rule that asks it of a site it looks for, a ban or hygiene, counts

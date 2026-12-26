@@ -1382,6 +1382,10 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.unspecified_type, false, &.{.{ Attribute.name, Form.string }} },
         .{ Tag.pointer_type, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.type, Form.ref4 } } },
         .{ Tag.formal_parameter, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.type, Form.ref4 } } },
+        .{ Tag.union_type, true, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata } } },
+        .{ Tag.enumeration_type, true, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata } } },
+        .{ Tag.enumerator, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.const_value, Form.udata } } },
+        .{ Tag.imported_declaration, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.ZIG_parent, Form.ref4 }, .{ Attribute.import, Form.ref4 } } },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -2104,6 +2108,80 @@ test "an ELF of another machine is refused by its machine, whole as it is" {
 
 /// The test sample, for the index's tests (`Compiled.zig`).
 pub const sampleForTests = sample;
+
+/// A container of `s.zig` Zig names after the declaration it is written for and gives no line
+/// (`s.Saved__struct_1`), as a test's object holds it: its fields and a function it declares.
+pub const Unnamed = struct {
+    name: []const u8,
+    kind: enum { structure, @"union", enumeration } = .structure,
+    fields: []const struct { []const u8, enum { u32, u64, i32 } } = &.{},
+    function: ?struct { name: []const u8, line: u32 } = null,
+    /// The declarations of `s` that import it.
+    importers: []const []const u8,
+};
+
+/// An ELF file holding a unit of the file struct `s` (`/pkg/src/s.zig`) and `containers`.
+pub fn unnamedForTests(gpa: std.mem.Allocator, containers: []const Unnamed) ![]u8 {
+    var abbrev = try sampleAbbrev(gpa);
+    defer abbrev.deinit();
+    var info: Builder = .{ .gpa = gpa };
+    defer info.deinit();
+    try info.int(u32, 0); // length, patched
+    try info.int(u16, 5);
+    try info.bytes.append(gpa, std.dwarf.UT.compile);
+    try info.bytes.append(gpa, 8);
+    try info.int(u32, 0); // abbrev offset
+    try info.u(1);
+    try info.str("s.zig");
+    try info.int(u32, 0); // stmt_list
+    try info.str("/pkg");
+    var primitives: [3]u32 = undefined;
+    for ([_][]const u8{ "u32", "u64", "i32" }, &primitives) |name, *offset| {
+        offset.* = @intCast(info.bytes.items.len); // safe: a test's few bytes
+        try info.u(2);
+        try info.str(name);
+    }
+    const file_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
+    try info.u(3);
+    try info.str("s");
+    try info.u(0);
+    try info.u(0); // end of s
+    for (containers) |container| {
+        const container_at: u32 = @intCast(info.bytes.items.len); // safe: a test's few bytes
+        try info.u(switch (container.kind) {
+            .structure => 3,
+            .@"union" => 22,
+            .enumeration => 23,
+        });
+        try info.str(container.name);
+        try info.u(0);
+        for (container.fields, 0..) |field, i| {
+            try info.u(if (container.kind == .enumeration) 24 else 5);
+            try info.str(field[0]);
+            if (container.kind == .enumeration) try info.u(i) else try info.int(u32, primitives[@backingInt(field[1])]);
+        }
+        try info.u(0); // end of the container
+        if (container.function) |function| {
+            try info.u(6);
+            try info.str(function.name);
+            try info.int(u32, container_at);
+            try info.u(function.line);
+            try info.int(u64, 0x1000);
+            try info.u(0); // end of the function
+        }
+        for (container.importers) |name| {
+            try info.u(25);
+            try info.str(name);
+            try info.int(u32, file_at);
+            try info.int(u32, container_at);
+        }
+    }
+    try info.u(0); // end of unit
+    info.patch32(0, @intCast(info.bytes.items.len - 4)); // safe: a test's few bytes
+    var line = try sampleLine(gpa, .nowhere);
+    defer line.deinit();
+    return elfOf(gpa, .{ .info = info.bytes.items, .abbrev = abbrev.bytes.items, .line = line.bytes.items });
+}
 /// `incrementalCode`, its line programs whole, for a test of the indexes over it.
 pub fn incrementalForTests(gpa: std.mem.Allocator) ![]u8 {
     return incrementalCode(gpa, .whole);

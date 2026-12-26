@@ -4,12 +4,18 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Breaking
+
+- `Compiled.Dwarf.Error` has `NotX86_64`, and so have `Compiled.Dwarf.parse`, `Compiled.Dwarf.rows` and `Compiled.Dwarf.readBytesForTests`: a `switch` over it that names every error names one more.
+
 ### Added
 
 - `addCompiledRoots` compiles a root for x86_64 on any system, where it refused all but Linux: configure with `-Dtarget=x86_64-windows -Dofmt=elf`, and give `--compiled` each system's roots in one run. A root in another object format fails the step, which says so.
 
 ### Fixed
 
+- A struct, union or enum written as a branch of a choice (`const Saved = if (windows) struct { ... } else struct { ... };`, or a `switch`'s prongs) has its compiled type: the branch is the one its fields, the primitives they are written with, its declarations and their lines leave. Such a site was left undecided. Where two branches may be it, or a builtin makes one, it still is.
+- A container a field or a result writes in place in such a branch, or in a type function's container, has its compiled type too.
 - `--compiled` refuses an ELF built for another machine than x86_64 (`NotX86_64`), and says how to build one it reads. An arm64 object was read with the offsets between its sections left at zero, so its types were wrong without a word.
 
 ## [0.12.0] - 2026-12-26

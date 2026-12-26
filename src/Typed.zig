@@ -283,7 +283,7 @@ pub fn reached(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) E
     const roots = self.rootsOf(file);
     if (roots.len == 0) return true;
     const tree = &self.project.at(file).file.tree;
-    const reach = try answers.site(self.project, roots, file, tree.firstToken(node)) orelse return true;
+    const reach = try answers.site(self.gpa, self.project, roots, file, tree.firstToken(node)) orelse return true;
     return reach != .not_reached;
 }
 
@@ -682,7 +682,7 @@ pub fn containerHolds(self: *Typed, holder: Container, want: Container, stops: [
     var held: answers.Held = .no;
     var emitted = false;
     for (self.compiled) |c| {
-        const entry = (try answers.entryOf(self.project, c, holder.file, holder.scope)) orelse continue;
+        const entry = (try answers.entryOf(self.gpa, self.project, c, holder.file, holder.scope)) orelse continue;
         emitted = true;
         switch (try answers.containerHolds(self.gpa, self.project, c, entry, wanted, stopped.items, 0)) {
             .yes => return .yes,
@@ -705,7 +705,7 @@ pub fn builtHolds(self: *Typed, file: Project.FileId, scope: Model.Scope.Id, nam
     var members: std.ArrayList(answers.Held) = .empty;
     var emitted = false;
     for (self.compiled) |c| {
-        const entry = (try answers.declaredContainer(self.project, c, file, scope, name)) orelse continue;
+        const entry = (try answers.declaredContainer(self.gpa, self.project, c, file, scope, name)) orelse continue;
         emitted = true;
         for (answers.memberTypes(c, entry), 0..) |types, i| {
             const held: answers.Held = if (types.items.len == 0) .unknown else try answers.typeHolds(self.gpa, self.project, c, types.items[0], wanted, stopped.items, 0);

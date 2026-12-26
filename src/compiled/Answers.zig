@@ -37,18 +37,26 @@ pub const Instance = struct {
     entry: u32,
 };
 
-/// The type the compilation gives `of`'s field `name`, read with its arguments; null where it
-/// has no such field or its type is not read from the compilation yet.
+/// The type the compilation gives `of`'s field `name`, read with its arguments, a container the
+/// field writes in place among them (`written`); null where it has no such field or its type is
+/// not read from the compilation yet.
 pub fn member(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8) error{OutOfMemory}!?Type {
     const t = of.compiled.member(of.entry, name) orelse return null;
-    return typeOf(gpa, project, of.compiled, t, 0);
+    return declarationType(gpa, project, of, name, .field, t);
 }
 
 /// The type `of`'s function `name` returns, as the compilation gives it, read with its
 /// arguments; null where it has no such function or its result's type is not read yet.
 pub fn result(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8) error{OutOfMemory}!?Type {
     const t = of.compiled.result(of.entry, name) orelse return null;
-    return typeOf(gpa, project, of.compiled, t, 0);
+    return declarationType(gpa, project, of, name, .result, t);
+}
+
+/// The type `t` the compilation gives `of`'s declaration `name`, read through the type expression
+/// the source writes for it, where it writes one.
+fn declarationType(gpa: std.mem.Allocator, project: *const Project, of: Instance, name: []const u8, as: Of, t: u32) error{OutOfMemory}!?Type {
+    const node = writtenNode(project, of.file, of.scope, name, as) orelse return typeOf(gpa, project, of.compiled, t, 0);
+    return written(gpa, project, of.compiled, t, of.file, node, 0);
 }
 
 /// The type of the parameter at `position` (a bound receiver first) of `of`'s function `name`,
@@ -134,11 +142,9 @@ pub const Of = enum { field, result, global, result_errors };
 /// types.
 pub fn declaredType(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, of: Of) error{OutOfMemory}!?[]const Type {
     if (!answerable(project, compiled)) return null;
-    const source = project.at(file);
     var found: std.ArrayList(Type) = .empty;
     for (compiled) |c| {
-        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
-        const container = containerEntry(c, &source.model, source.file, compiled_file, scope) orelse continue;
+        const container = (try entryOf(gpa, project, c, file, scope)) orelse continue;
         const t = switch (of) {
             .field => c.member(container, name),
             .result => c.result(container, name),
@@ -208,6 +214,8 @@ fn written(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, 
     for (source.model.scopes, 0..) |s, i| {
         if (s.kind == .container and s.node == at) return .{ .instance = .{ .file = file, .scope = @fromBackingInt(@intCast(i)), .compiled = c, .entry = stripped } }; // safe: scopes are counted in u32
     }
+    // One of the containers written in a choice (`state: if (windows) struct { ... } else struct { ... }`).
+    if (try branchOf(gpa, project, c, stripped, file, at, .may_be_this)) |scope| return .{ .instance = .{ .file = file, .scope = scope, .compiled = c, .entry = stripped } };
     // A name the source binds to a declaration of a container (a function's own `const Major =
     // enum { ... }`, which Zig names `File.function.Major` with a file and no line).
     switch (tree.nodeTag(at)) {
@@ -274,17 +282,18 @@ pub const Want = struct { file: Project.FileId, scope: Model.Scope.Id };
 pub const Held = enum { yes, no, unknown };
 
 /// The entry of the container `scope` of `file` in `c`; null where `c` emits none.
-pub fn entryOf(project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id) error{OutOfMemory}!?u32 {
-    const source = project.at(file);
-    const compiled_file = (try compiledFile(project, c, source.id)) orelse return null;
-    return containerEntry(c, &source.model, source.file, compiled_file, scope);
+pub fn entryOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id) error{OutOfMemory}!?u32 {
+    return switch (try containerEntry(gpa, project, c, file, scope, 0)) {
+        .entry => |entry| entry,
+        .not_taken, .unknown => null,
+    };
 }
 
 /// The entry of the type the declaration `name` of the container `scope` names, where it is a
 /// structure or a union `c` emits (`const Log = @Struct(...)`, which Zig places at the
 /// declaration with no container the source writes); null where it emits none.
-pub fn declaredContainer(project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8) error{OutOfMemory}!?u32 {
-    const container = (try entryOf(project, c, file, scope)) orelse return null;
+pub fn declaredContainer(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8) error{OutOfMemory}!?u32 {
+    const container = (try entryOf(gpa, project, c, file, scope)) orelse return null;
     const decl = c.declaration(container, name) orelse return null;
     const e = c.dwarf.entries.slice();
     // A tuple is no declaration's own: the declaration imports it (`const Log = @Tuple(...)`).
@@ -521,7 +530,7 @@ pub const Reach = enum { held, not_reached };
 /// `local`). Null where no root is given, where the declaration is no container's, or where a
 /// root's entry for its container is not found: a container inside a function (each instance
 /// has its own) or one whose own declaration is emitted but whose entry is not read.
-pub fn declared(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, index: Model.Declaration.Id) error{OutOfMemory}!?Reach {
+pub fn declared(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, index: Model.Declaration.Id) error{OutOfMemory}!?Reach {
     if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     const model = &source.model;
@@ -534,7 +543,7 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
     var unknown = false;
     for (compiled) |c| {
         const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
-        const reach = reachIn(c, model, source.file, compiled_file, record.scope, record.name, 0) orelse {
+        const reach = (try reachIn(gpa, project, c, file, record.scope, record.name, 0)) orelse {
             unknown = true;
             continue;
         };
@@ -550,7 +559,7 @@ pub fn declared(project: *const Project, compiled: []const *const Compiled, file
 /// it (`declared`); not reached where none does. A struct inside a function (a generic's) is
 /// held as that function is, and a test as its block is. Null where no root is given or the
 /// place is not read: a finding there stands.
-pub fn site(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, token: Ast.TokenIndex) error{OutOfMemory}!?Reach {
+pub fn site(gpa: std.mem.Allocator, project: *const Project, compiled: []const *const Compiled, file: Project.FileId, token: Ast.TokenIndex) error{OutOfMemory}!?Reach {
     if (!answerable(project, compiled)) return null;
     const source = project.at(file);
     const model = &source.model;
@@ -567,7 +576,7 @@ pub fn site(project: *const Project, compiled: []const *const Compiled, file: Pr
         }
     }
     const decl = containerDeclarationAt(model, tree, token) orelse return null;
-    return declared(project, compiled, file, decl);
+    return declared(gpa, project, compiled, file, decl);
 }
 
 /// Whether a root holds the function declared on `line` of `file`.
@@ -602,42 +611,80 @@ fn containerDeclarationAt(model: *const Model, tree: *const Ast, token: Ast.Toke
 }
 
 /// Whether root `c` emits the declaration `name` of container `scope`. A container with no
-/// entry of its own is not compiled where its own declaration is not.
-fn reachIn(c: *const Compiled, model: *const Model, source_file: *const File, file: u32, scope: Model.Scope.Id, name: []const u8, depth: u8) ?Reach {
+/// entry of its own is not compiled where its own declaration is not, nor where that declaration
+/// is another branch of the choice it is written in.
+fn reachIn(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id, name: []const u8, depth: u8) error{OutOfMemory}!?Reach {
     if (depth > 32) return null;
-    if (containerEntry(c, model, source_file, file, scope)) |container| return if (c.declaration(container, name) != null) .held else .not_reached;
-    const outer = containerDeclaration(model, scope) orelse return null;
+    const model = &project.at(file).model;
+    switch (try containerEntry(gpa, project, c, file, scope, depth)) {
+        .entry => |container| return if (c.declaration(container, name) != null) .held else .not_reached,
+        .not_taken => return .not_reached,
+        .unknown => {},
+    }
+    const outer = containerDeclaration(model, &project.at(file).file.tree, scope) orelse return null;
     const record = model.declarations[@backingInt(outer)];
-    return switch (reachIn(c, model, source_file, file, record.scope, record.name, depth + 1) orelse return null) {
+    return switch ((try reachIn(gpa, project, c, file, record.scope, record.name, depth + 1)) orelse return null) {
         .held => null,
         .not_reached => .not_reached,
     };
 }
 
-/// Root `c`'s entry for container `scope`: the file's own structure, or the container declared
-/// on its line. Null for a container inside a function, whose every instance has an entry of
-/// its own, and where none is found.
-fn containerEntry(c: *const Compiled, model: *const Model, source_file: *const File, file: u32, scope: Model.Scope.Id) ?u32 {
+/// Root `c`'s entry for a container the source writes; that the root takes another branch of the
+/// choice it is written in; or that no entry is found: it is not compiled, or is inside a function,
+/// whose every instance has an entry of its own.
+const ContainerEntry = union(enum) { entry: u32, not_taken, unknown };
+
+/// Root `c`'s entry for container `scope` of `file`: the file's own structure, the container
+/// declared on its line, or the one its declaration imports where it is a branch of a choice
+/// (`chosen`).
+fn containerEntry(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, file: Project.FileId, scope: Model.Scope.Id, depth: u8) error{OutOfMemory}!ContainerEntry {
+    if (depth > 16) return .unknown;
+    const source = project.at(file);
+    const model = &source.model;
+    const compiled_file = (try compiledFile(project, c, source.id)) orelse return .unknown;
     const s = model.scopes[@backingInt(scope)];
-    if (s.kind == .file) return c.file_structs.get(file);
-    if (s.kind != .container) return null;
+    if (s.kind == .file) return if (c.file_structs.get(compiled_file)) |entry| .{ .entry = entry } else .unknown;
+    if (s.kind != .container) return .unknown;
     var at = s.parent;
     while (at) |id| : (at = model.scopes[@backingInt(id)].parent) {
         switch (model.scopes[@backingInt(id)].kind) {
-            .file, .container => {},
-            else => return null,
+            // A choice's branch or prong, and a labelled block it breaks out of, are scopes too.
+            .file, .container, .branch, .block => {},
+            .function, .loop, .@"test", .@"comptime" => return .unknown,
         }
     }
-    return c.containers.get(.{ .file = file, .line = lineOf(source_file, s.first) });
+    if (c.containers.get(.{ .file = compiled_file, .line = lineOf(source.file, s.first) })) |entry| return .{ .entry = entry };
+    const index = containerDeclaration(model, &source.file.tree, scope) orelse return .unknown;
+    const record = model.declarations[@backingInt(index)];
+    const outer = switch (try containerEntry(gpa, project, c, file, record.scope, depth + 1)) {
+        .entry => |entry| entry,
+        .not_taken => return .not_taken,
+        .unknown => return .unknown,
+    };
+    const e = c.dwarf.entries.slice();
+    const importer = c.declaration(outer, record.name) orelse return .unknown;
+    if (e.items(.kind)[importer] != .imported) return .unknown;
+    const entry = c.entry(e.items(.type)[importer]) orelse return .unknown;
+    const taken = (try chosen(gpa, project, c, entry, 0)) orelse return .unknown;
+    return if (taken.file == file and taken.scope == scope) .{ .entry = entry } else .not_taken;
 }
 
-/// The declaration whose value is the container `scope` (`const Inner = struct { ... }`), in
-/// the scope around it; null for any other container.
-fn containerDeclaration(model: *const Model, scope: Model.Scope.Id) ?Model.Declaration.Id {
+/// The declaration whose value is the container `scope` (`const Inner = struct { ... }`), or a
+/// choice it is a branch of, in the scope around it; null for any other container.
+fn containerDeclaration(model: *const Model, tree: *const Ast, scope: Model.Scope.Id) ?Model.Declaration.Id {
     const s = model.scopes[@backingInt(scope)];
     if (s.kind != .container) return null;
-    const outer = s.parent orelse return null;
-    const holder = model.parentOf(s.node) orelse return null;
+    // A branch or a prong is a scope of its own, for its capture.
+    var outer = s.parent orelse return null;
+    while (switch (model.scopes[@backingInt(outer)].kind) {
+        .file, .container, .function, .@"test" => false,
+        else => true,
+    }) outer = model.scopes[@backingInt(outer)].parent orelse return null;
+    var holder = model.parentOf(s.node) orelse return null;
+    while (switch (syntax.formOf(tree.nodeTag(holder))) {
+        .@"if", .@"switch", .prong, .grouped => true,
+        else => false,
+    }) holder = model.parentOf(holder) orelse return null;
     var names = model.scopes[@backingInt(outer)].names.valueIterator();
     while (names.next()) |id| {
         const record = model.declarations[@backingInt(id.*)];
@@ -830,8 +877,149 @@ fn containerOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compil
     }
     // A file's own structure.
     if (c.file_structs.get(file)) |s| if (s == ty) return .{ .container = .{ .file = project_file, .scope = model.root() } };
+    if (try chosen(gpa, project, c, ty, 0)) |at| return .{ .instance = .{ .file = at.file, .scope = at.scope, .compiled = c, .entry = ty } };
     if (c.instance(ty)) return instanceNamed(gpa, project, c, ty, project_file);
     return writtenInFunction(c, ty, project_file, model, tree);
+}
+
+/// The container `ty` is, where the source writes it in a choice a declaration names: `const Saved =
+/// if (windows) struct { ... } else struct { ... };`, or a `switch`'s prongs. Zig names it
+/// `Saved__struct_N`, with its file and no line, and imports it where `Saved` is declared: it is the
+/// one branch what it holds does not refute (`refuted`). Null for any other container, and where
+/// more than one branch may be it.
+fn chosen(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, depth: u8) error{OutOfMemory}!?Want {
+    if (depth > 16) return null;
+    const e = c.dwarf.entries.slice();
+    const owner = unnamedOwner(e.items(.name)[ty]) orelse return null;
+    const importers = c.importers.getPtr(ty) orelse return null;
+    for (importers.items) |importer| {
+        // An alias of the declaration that writes it imports it too, by its own name.
+        const name = e.items(.name)[importer];
+        if (!std.mem.endsWith(u8, owner, name) or (owner.len > name.len and owner[owner.len - name.len - 1] != '.')) continue;
+        const holder = c.dwarf.at(e.items(.zig_parent)[importer]) orelse continue;
+        const outer: Want = switch ((try containerOf(gpa, project, c, holder)) orelse continue) {
+            .container => |at| .{ .file = at.file, .scope = at.scope },
+            .instance => |at| .{ .file = at.file, .scope = at.scope },
+            else => continue,
+        };
+        const decl = binding.member(project, .{ .file = outer.file, .scope = outer.scope }, name) orelse continue;
+        const source = project.at(decl.file);
+        const record = source.model.declarations[@backingInt(decl.index)];
+        if (record.kind != .variable) continue;
+        const value = (source.file.tree.fullVarDecl(record.node) orelse continue).ast.init_node.unwrap() orelse continue;
+        // What a branch only names has a name of its own, which is not this one's.
+        if (try branchOf(gpa, project, c, ty, decl.file, value, .named_elsewhere)) |scope| return .{ .file = decl.file, .scope = scope };
+    }
+    return null;
+}
+
+/// What Zig named a container after that the source gives no name, `a.Saved` of `a.Saved__struct_1`;
+/// null for any other name.
+fn unnamedOwner(name: []const u8) ?[]const u8 {
+    inline for (.{ "__struct_", "__union_", "__enum_" }) |mark| if (std.mem.findLast(u8, name, mark)) |at| {
+        const number = name[at + mark.len ..];
+        if (number.len != 0 and std.mem.findNone(u8, number, "0123456789") == null) return name[0..at];
+    };
+    return null;
+}
+
+/// The one container among those `node` may give (`syntax.valuesOf`) that nothing `ty` holds
+/// refutes; null where none or more than one is left, or where a branch gives what may be `ty`
+/// and is not read: a container a builtin makes, and with `may_be_this` one that is only named.
+fn branchOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, file: Project.FileId, node: Ast.Node.Index, names: enum { named_elsewhere, may_be_this }) error{OutOfMemory}!?Model.Scope.Id {
+    const source = project.at(file);
+    const tree = &source.file.tree;
+    const leaves = switch (try syntax.valuesOf(gpa, tree, &source.model, node)) {
+        .leaves => |leaves| leaves,
+        .unknown => return null,
+    };
+    var found: ?Model.Scope.Id = null;
+    for (leaves) |leaf| {
+        var buffer: [2]Ast.Node.Index = undefined;
+        const container = tree.fullContainerDecl(&buffer, leaf) orelse {
+            if (syntax.builtinName(tree, leaf)) |builtin| if (!std.mem.eql(u8, builtin, "@compileError")) return null;
+            if (names == .may_be_this and !(tree.nodeTag(leaf) == .identifier and Model.primitive(tree.tokenSlice(tree.nodeMainToken(leaf))))) return null;
+            continue;
+        };
+        const scope = for (source.model.scopes) |s| {
+            if (s.kind == .container and s.node == leaf) break s.id;
+        } else return null;
+        if (try refuted(gpa, project, c, ty, .{ .file = file, .scope = scope }, container)) continue;
+        if (found != null) return null;
+        found = scope;
+    }
+    return found;
+}
+
+/// Whether the compiled container `ty` cannot be the one written at `at`: it is of another kind,
+/// its fields are others, a field the source writes a primitive or a container for has one that is
+/// not it, or it declares what `at` does not, or on a line outside it.
+fn refuted(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, ty: u32, at: Want, container: Ast.full.ContainerDecl) error{OutOfMemory}!bool {
+    const source = project.at(at.file);
+    const tree = &source.file.tree;
+    const e = c.dwarf.entries.slice();
+    const kind = e.items(.kind)[ty];
+    if (switch (tree.tokenTag(container.ast.main_token)) {
+        .keyword_struct => kind != .structure,
+        .keyword_enum => kind != .enumeration,
+        .keyword_union => kind != .@"union",
+        else => true,
+    }) return true;
+    if (c.decls.getPtr(ty)) |decls| for (decls.keys(), decls.values()) |name, entries| {
+        if (binding.member(project, .{ .file = at.file, .scope = at.scope }, name) == null) return true;
+        const first = lineOf(source.file, tree.firstToken(source.model.scopes[@backingInt(at.scope)].node));
+        const last = lineOf(source.file, tree.lastToken(source.model.scopes[@backingInt(at.scope)].node));
+        for (entries.items) |each| {
+            const line = e.items(.line)[each];
+            if (line != 0 and (line < first or line > last)) return true;
+        }
+    };
+    // One whose fields no root asked for states none.
+    if (e.items(.declaration)[ty]) return false;
+    var fields: usize = 0;
+    for (container.ast.members) |member_node| {
+        const field = tree.fullContainerField(member_node) orelse continue;
+        if (field.ast.tuple_like and kind != .enumeration) return true;
+        // An enum's `_` is no enumerator.
+        if (kind == .enumeration and std.mem.eql(u8, tree.tokenSlice(field.ast.main_token), "_")) continue;
+        fields += 1;
+        const name = Model.identifier(gpa, tree.tokenSlice(field.ast.main_token)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidIdentifier => return true,
+        };
+        if (kind == .enumeration) {
+            if (c.enumeratorValue(ty, name) == null) return true;
+            continue;
+        }
+        const held = c.member(ty, name) orelse return true;
+        const written_type = field.ast.type_expr.unwrap() orelse continue;
+        // A container written in place: one this field's cannot be is none of this branch's.
+        var in_place: [2]Ast.Node.Index = undefined;
+        if (tree.fullContainerDecl(&in_place, written_type)) |inner| {
+            const inner_scope = for (source.model.scopes) |s| {
+                if (s.kind == .container and s.node == written_type) break s.id;
+            } else continue;
+            if (try refuted(gpa, project, c, c.strip(held, false), .{ .file = at.file, .scope = inner_scope }, inner)) return true;
+            continue;
+        }
+        if (tree.nodeTag(written_type) != .identifier) continue;
+        const primitive = tree.tokenSlice(tree.nodeMainToken(written_type));
+        if (Model.primitive(primitive) and e.items(.kind)[held] == .base and !std.mem.eql(u8, primitive, e.items(.name)[held])) return true;
+    }
+    return fields != heldFields(c, ty);
+}
+
+/// How many fields the compiled container `ty` has: a structure's or union's members, an
+/// enumeration's enumerators.
+fn heldFields(c: *const Compiled, ty: u32) usize {
+    const e = c.dwarf.entries.slice();
+    if (e.items(.kind)[ty] != .enumeration) return if (c.members.getPtr(ty)) |members| members.count() else 0;
+    var count: usize = 0;
+    var j = ty + 1;
+    while (j < e.len and e.items(.parent)[j] != Compiled.none and e.items(.parent)[j] >= ty) : (j += 1) {
+        if (e.items(.parent)[j] == ty and e.items(.kind)[j] == .enumerator) count += 1;
+    }
+    return count;
 }
 
 /// An enum written in place in a function's body (`std.meta.stringToEnum(enum { a, b }, s)`),
@@ -1059,12 +1247,95 @@ test "a container declaration no compiled root emits is not reached; one it emit
         const index = for (model.declarations, 0..) |record, i| {
             if (std.mem.eql(u8, record.name, case[0])) break @as(Model.Declaration.Id, @fromBackingInt(@intCast(i))); // safe: a test's few declarations
         } else return error.TestUnexpectedResult;
-        std.testing.expectEqual(case[1], try declared(&project, roots, file, index)) catch |err| {
+        std.testing.expectEqual(case[1], try declared(gpa, &project, roots, file, index)) catch |err| {
             std.debug.print("{s}\n", .{case[0]});
             return err;
         };
     }
-    try std.testing.expectEqual(@as(?Reach, null), try declared(&project, &.{}, file, @fromBackingInt(0)));
+    try std.testing.expectEqual(@as(?Reach, null), try declared(gpa, &project, &.{}, file, @fromBackingInt(0)));
+}
+
+test "a container written in a choice is the one branch its fields, their primitives, its declarations and their lines leave" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Each branch on a line of its own, which the cases name it by.
+    const source =
+        \\const w = @import("builtin").os.tag == .windows;
+        \\const Fields = if (w) struct { mode: u32, kind: u32 }
+        \\    else struct { termios: u32 };
+        \\const Kinds = if (w) struct { value: u64 }
+        \\    else struct { value: i32 };
+        \\const Lines = if (w) struct { value: u32, fn get() void {} }
+        \\    else struct { value: u32, fn get() void {} };
+        \\const Names = if (w) struct { value: Word, fn open() void {} }
+        \\    else struct { value: Word, fn close() void {} };
+        \\const Alike = if (w) struct { value: Word }
+        \\    else struct { value: Word };
+        \\const Built = if (w) struct { value: u32 }
+        \\    else @Struct(.auto, null, &.{"value"}, &.{u32}, &.{.{}});
+        \\const Refused = switch (w) { true => struct { value: u32 },
+        \\    false => @compileError("none") };
+        \\const Unions = switch (w) { true => extern union { a: u32, b: u32 },
+        \\    false => extern union { a: u32, @"type": u32 } };
+        \\const Enums = switch (w) { true => enum { a, b },
+        \\    false => enum { a, b, c } };
+        \\const Forms = if (w) struct { a: u32 }
+        \\    else extern union { a: u32 };
+        \\const Again = Fields;
+        \\const Word = u32;
+        \\
+    ;
+    const Case = struct { Compiled.Dwarf.Unnamed, ?u32 };
+    const cases = [_]Case{
+        .{ .{ .name = "s.Fields__struct_1", .fields = &.{.{ "termios", .u32 }}, .importers = &.{ "Again", "Fields" } }, 3 },
+        .{ .{ .name = "s.Kinds__struct_2", .fields = &.{.{ "value", .i32 }}, .importers = &.{"Kinds"} }, 5 },
+        .{ .{ .name = "s.Lines__struct_3", .fields = &.{.{ "value", .u32 }}, .function = .{ .name = "get", .line = 7 }, .importers = &.{"Lines"} }, 7 },
+        .{ .{ .name = "s.Names__struct_4", .fields = &.{.{ "value", .u32 }}, .function = .{ .name = "open", .line = 8 }, .importers = &.{"Names"} }, 8 },
+        // Nothing says which of two alike, or whether it is the one a builtin makes.
+        .{ .{ .name = "s.Alike__struct_5", .fields = &.{.{ "value", .u32 }}, .importers = &.{"Alike"} }, null },
+        .{ .{ .name = "s.Built__struct_6", .fields = &.{.{ "value", .u32 }}, .importers = &.{"Built"} }, null },
+        .{ .{ .name = "s.Refused__struct_7", .fields = &.{.{ "value", .u32 }}, .importers = &.{"Refused"} }, 14 },
+        .{ .{ .name = "s.Unions__union_8", .kind = .@"union", .fields = &.{ .{ "a", .u32 }, .{ "type", .u32 } }, .importers = &.{"Unions"} }, 17 },
+        .{ .{ .name = "s.Enums__enum_9", .kind = .enumeration, .fields = &.{ .{ "a", .u32 }, .{ "b", .u32 } }, .importers = &.{"Enums"} }, 18 },
+        .{ .{ .name = "s.Forms__union_10", .kind = .@"union", .fields = &.{.{ "a", .u32 }}, .importers = &.{"Forms"} }, 21 },
+        // Named after another declaration than the one that imports it, and imported by none.
+        .{ .{ .name = "s.Other__struct_11", .fields = &.{.{ "termios", .u32 }}, .importers = &.{"Fields"} }, null },
+        .{ .{ .name = "s.Fields__struct_12", .fields = &.{.{ "termios", .u32 }}, .importers = &.{} }, null },
+        // Fields neither branch writes.
+        .{ .{ .name = "s.Fields__struct_13", .fields = &.{.{ "other", .u32 }}, .importers = &.{"Fields"} }, null },
+    };
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = source }}, &.{}, .{});
+    defer project.deinit();
+    const file = project.at(try project.fileAt(0));
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0].name});
+        const bytes = try Compiled.Dwarf.unnamedForTests(gpa, &.{case[0]});
+        defer gpa.free(bytes);
+        var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+        defer c.deinit();
+        const entry = for (c.dwarf.entries.items(.name), 0..) |name, i| {
+            if (std.mem.eql(u8, name, case[0].name)) break @as(u32, @intCast(i)); // safe: a test's few entries
+        } else return error.TestUnexpectedResult;
+        const got = try typeOf(a, &project, &c, entry, 0);
+        try std.testing.expectEqual(case[1], if (got) |t| lineOf(file.file, file.model.scopes[@backingInt(t.instance.scope)].first) else null);
+        const taken = (got orelse continue).instance;
+        try std.testing.expectEqual(entry, taken.entry);
+        // From the source to the entry: the branch taken has it, and no other branch is compiled.
+        const importer = case[0].importers[case[0].importers.len - 1];
+        for (file.model.scopes) |s| {
+            if (s.kind != .container) continue;
+            const outer = file.model.declarations[@backingInt(containerDeclaration(&file.model, &file.file.tree, s.id).?)];
+            if (!std.mem.eql(u8, outer.name, importer)) continue;
+            const held = try containerEntry(a, &project, &c, file.id, s.id, 0);
+            try std.testing.expectEqual(if (s.id == taken.scope) ContainerEntry{ .entry = entry } else .not_taken, held);
+            // So is what each declares: held where the entry has it, not reached elsewhere.
+            const function = case[0].function orelse continue;
+            const reach = try reachIn(a, &project, &c, file.id, s.id, function.name, 0);
+            try std.testing.expectEqual(if (s.id == taken.scope) Reach.held else .not_reached, reach);
+        }
+    }
 }
 
 test "a structure is a slice by its own name, with a sentinel or without" {
@@ -1122,7 +1393,7 @@ test "an incremental build that follows no sources, or whose place has two entri
         fn of(p: *const Project, from: []const *const Compiled, in: Project.FileId, at: *const Model, name: []const u8) !?Reach {
             const index = at.scopes[0].names.get(name) orelse return error.TestUnexpectedResult;
             const body = p.at(in).file.tree.lastToken(at.declarations[@backingInt(index)].node);
-            return site(p, from, in, body);
+            return site(std.testing.allocator, p, from, in, body);
         }
     };
     try std.testing.expectEqual(null, try Ask.of(&project, roots, file, model, "outer"));

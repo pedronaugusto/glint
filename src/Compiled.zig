@@ -43,6 +43,10 @@ children: []const u32,
 /// variables, its nested containers. An instance's method, which names only its origin, is
 /// named by the origin's name.
 decls: std.AutoHashMapUnmanaged(u32, Names),
+/// The declarations of a container that import a type, by the type: what names a container the
+/// source writes in a choice (`const Saved = if (windows) struct { ... } else struct { ... };`),
+/// whose own entry has a file and no line (`Saved__struct_1`).
+importers: std.AutoHashMapUnmanaged(u32, std.ArrayList(u32)) = .empty,
 /// Each structure's and union's members by name, with their types.
 members: std.AutoHashMapUnmanaged(u32, Names),
 /// Each file's own structure, by file id.
@@ -175,7 +179,7 @@ pub fn deinit(c: *Compiled) void {
 pub fn reindex(c: *Compiled) error{OutOfMemory}!void {
     c.whole = false;
     c.unindex();
-    inline for (.{ &c.paths, &c.functions, &c.locals, &c.decls, &c.members, &c.file_structs, &c.module_roots, &c.containers, &c.inlined, &c.declared, &c.realized }) |table| table.* = .empty;
+    inline for (.{ &c.paths, &c.functions, &c.locals, &c.decls, &c.importers, &c.members, &c.file_structs, &c.module_roots, &c.containers, &c.inlined, &c.declared, &c.realized }) |table| table.* = .empty;
     c.files = &.{};
     c.own_start = &.{};
     c.own = &.{};
@@ -212,7 +216,7 @@ fn unindex(c: *Compiled) void {
     c.module_roots.deinit(gpa);
     c.containers.deinit(gpa);
     c.inlined.deinit(gpa);
-    inline for (.{ &c.declared, &c.realized }) |table| {
+    inline for (.{ &c.declared, &c.realized, &c.importers }) |table| {
         var it = table.valueIterator();
         while (it.next()) |list| list.deinit(gpa);
         table.deinit(gpa);
@@ -572,6 +576,11 @@ fn build(c: *Compiled) error{OutOfMemory}!void {
         if (name.len == 0) name = names[c.origin(i)];
         if (name.len == 0) continue;
         try add(gpa, &c.decls, zp, name, i);
+        if (kinds[i] == .imported) if (c.dwarf.at(e.items(.type)[i])) |t| {
+            const got = try c.importers.getOrPut(gpa, t);
+            if (!got.found_existing) got.value_ptr.* = .empty;
+            try got.value_ptr.append(gpa, i);
+        };
     }
     try c.indexScopes(&per_unit);
     c.whole = true;
