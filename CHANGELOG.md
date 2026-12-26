@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
 ### Breaking
 
 - `RuleContext.comptimeValue`, which a project's own rule calls, answers a `RuleContext.ComptimeValue`, where it answered an optional value: `value` holds the value, `open` is a site the source fixes no value at, and `not_reached` is code no compiled root holds, with what the source writes there. Null meant either of the last two, so a rule passed unreached code without counting it: `switch` on the answer, and give a `not_reached` site the rule looks for to `undecidedAt` or `unknownAt`.
