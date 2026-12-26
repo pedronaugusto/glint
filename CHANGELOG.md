@@ -4,13 +4,15 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-26
+
 ### Added
 
 - `glint --man` writes the manual page, and `glint --completions SHELL` the completion script for bash, zsh, fish or PowerShell, each from the command line's own declaration. Neither checks a file; `cli.Arguments` has both as `man` and `completions`.
 
 ### Fixed
 
-- glint compiles for 32-bit x86 (`x86-linux-musl`), the module and the command line: a project's snapshot number was counted in 64 bits at once, which that processor's baseline cannot do. A process there makes at most 4,294,967,295 projects, and the next is `SnapshotLimit`.
+- glint builds for 32-bit x86 (`x86-linux-musl`), the module and the command line, and its test suite runs there: a project's snapshot number was counted in 64 bits at once, which that processor's baseline cannot do. A process there makes at most 4,294,967,295 projects, and the next is `SnapshotLimit`.
 - A `build.zig.zon` whose name holds an invalid escape (`.name = "\ld"`), which Zig refuses, or that gives its name or its fingerprint twice, ends the run and says where. The command line and `Policy.read` read its paths alone and passed it, where `Package.read` refused it.
 
 ## [0.11.0] - 2026-12-25
