@@ -11,7 +11,6 @@
         "aggregate/indexed_scheme/twin.zig",
         "capture/captured_namespace/hole.zig",
         "compile_time/generic_type_comparison/hole.zig",
-        "compile_time/generic_type_comparison/twin.zig",
         "destructure/destructured_namespace/hole.zig",
         "inline_loop/unrolled_namespace/hole.zig",
         "operator/concatenated_namespaces/hole.zig",

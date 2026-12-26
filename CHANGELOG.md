@@ -16,6 +16,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
   - Z052 leaves a constant of a type that holds no byte (`const context: Context = undefined;` of a struct with no fields), and calls one of a type parameter's undecided.
   - Z053 no longer takes the `errdefer` of a test for one of the function around it.
   - Z057 leaves a call whose function takes the place by a pointer to a constant, which writes nothing there.
+- A rule a package declares for a replaced type (aegis's A008) no longer counts an operand of a comparison of types it cannot read (`K.SecretKey != T` of a type parameter `K`): Zig compares a type only with a type, so no value is held there.
 
 ## [0.11.1] - 2026-12-26
 

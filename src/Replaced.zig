@@ -192,6 +192,8 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
     // Under a ban, a reference spelling a target's name that does not resolve is no pass
     // (`Context.unknownAt`), and under hygiene undecided.
     for (unread.items) |missed| {
+        // An operand of a comparison of types is none, read or not (`K.SecretKey != T`).
+        if (try typeComparison(c, missed.node)) continue;
         const token = c.project.at(c.file).file.tree.firstToken(missed.node);
         if (declared.kind == .ban) try c.unknownAt(definition.id, token, missed.why) else try c.undecidedAt(definition.id, token, missed.why);
     }
