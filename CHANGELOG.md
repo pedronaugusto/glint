@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
 ### Breaking
 
 - `Compiled.Dwarf.Error` has `NotX86_64`, and so have `Compiled.Dwarf.parse`, `Compiled.Dwarf.rows` and `Compiled.Dwarf.readBytesForTests`: a `switch` over it that names every error names one more.
