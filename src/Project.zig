@@ -480,15 +480,16 @@ pub fn token(self: *const Project, h: Handle, id: TokenId) QueryError!std.zig.As
     return id.raw();
 }
 
-// Process-local identities are monotonic; allocator reuse cannot revive stale handles.
-const Identity = enum(u64) { _ };
+// Process-local identities are monotonic; allocator reuse cannot revive stale handles. As wide as
+// an address, which every target counts atomically: one that runs out is refused, never used again.
+const Identity = enum(usize) { _ };
 const no_identity: Identity = @fromBackingInt(0);
 var last_identity: aegis.Atomic(Identity) = .init(no_identity);
 fn nextIdentity() error{SnapshotLimit}!u64 {
     var previous = last_identity.load(.monotonic);
     while (true) {
         const raw = @backingInt(previous);
-        if (raw == std.math.maxInt(u64)) return error.SnapshotLimit;
+        if (raw == std.math.maxInt(usize)) return error.SnapshotLimit;
         if (last_identity.cmpxchgWeak(previous, @fromBackingInt(raw + 1), .monotonic, .monotonic)) |observed| previous = observed else return raw + 1;
     }
 }
