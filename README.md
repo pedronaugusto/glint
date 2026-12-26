@@ -66,10 +66,10 @@ another system is typed by that system's roots, given in the same run: `-Dtarget
 windows` installs Windows's under `windows/compiled-roots`. Name each root's system (`--compiled linux=BINARY
 --compiled windows=BINARY`) and each system is judged by its own: a finding that does not hold on all of them says
 where it does, as `(on windows)`. glint holds one system's roots in memory at a time. preflight's lint
-collects a package's roots by itself: every test, every module the package exports and every artifact it builds for
-x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture,
-and a generic function nothing instantiates, no root compiles: its sites are not reached, as they are for the
-compiler.
+collects a package's roots by itself: every test, every module the package exports and every artifact it builds,
+each public container reached, and its build scripts. Code for a system no root given is built for, or for another
+architecture, and a generic function nothing instantiates are in no root: their sites are not reached, as they are
+not for the compiler.
 
 A package's `glint.json` names a profile (`standard` where it names none), sets single rules over it, and
 holds the seams, limits, vendored files and test paths; [docs/design.md](docs/design.md) lists its keys. The

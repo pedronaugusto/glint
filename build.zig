@@ -469,7 +469,7 @@ pub const CompiledRoot = struct {
 /// and no other step.
 pub fn addCompiledRoots(b: *std.Build, given: []const CompiledRoot) *std.Build.Step {
     // One step for every caller: a package's own roots and those a tool of its build adds.
-    const step = if (b.top_level_steps.get(roots.step_name)) |top| &top.step else b.step(roots.step_name, "Compile the roots glint reads types from (run with -Dtarget=x86_64-linux)");
+    const step = if (b.top_level_steps.get(roots.step_name)) |top| &top.step else b.step(roots.step_name, "Compile the roots glint reads types from (run with -Dtarget=x86_64-linux, or another system's and -Dofmt=elf)");
     for (given) |root| {
         const n = step.dependencies.items.len;
         if (unreadable(b, root)) |why| {
