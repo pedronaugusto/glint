@@ -313,7 +313,7 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
                 break :undecided if (other) null else found;
             },
             // A member spelled as no exit is none, whatever its holder is.
-            .any => if (spelledAmong(tree, made.callee_expr, names)) null else continue,
+            .any => if (spelledAmong(tree, made.callee_expr, &names)) null else continue,
         };
         const why: binding.Unknown = if (call.callee == .any) call.callee.any else .unsupported;
         if (try bareUse(c, tree, model, node)) |use| {
@@ -346,23 +346,22 @@ pub fn exits(c: *Context, definition: Rule.Definition) Context.Error!void {
 }
 
 /// The name of each exit of `all`, and of each alias of one in the program.
-fn exitNames(c: *Context, all: []const Entry) Context.Error![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
+fn exitNames(c: *Context, all: []const Entry) Context.Error!Governed.Names {
+    var names: Governed.Names = .empty;
     for (all) |entry| {
-        for (entry.governance.exits) |exit| try names.append(c.allocator, declName(c.project, exit));
-        try Governed.aliasNames(c, .program, entry.governance.exits, null, &names);
+        for (entry.governance.exits) |exit| try names.put(c.allocator, declName(c.project, exit), {});
+        for ((try Governed.aliasNames(c, .program, entry.governance.exits, null)).keys()) |name| try names.put(c.allocator, name, {});
     }
-    return names.items;
+    return names;
 }
 
 /// Whether a call's callee may be a member named one of `names`: a member access spelling
 /// another is none of them, and a plain name may hold any.
-fn spelledAmong(tree: *const Ast, callee: Ast.Node.Index, names: []const []const u8) bool {
+fn spelledAmong(tree: *const Ast, callee: Ast.Node.Index, names: *const Governed.Names) bool {
     const at = syntax.ungrouped(tree, callee);
     if (tree.nodeTag(at) != .field_access) return true;
     const spelled = tree.tokenSlice(tree.nodeData(at).node_and_token[1]);
-    for (names) |name| if (std.mem.eql(u8, name, spelled)) return true;
-    return false;
+    return names.contains(spelled);
 }
 
 /// An exit's bare value given to `use` at `token`: a finding where the call is `entry`'s exit

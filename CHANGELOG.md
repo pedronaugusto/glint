@@ -17,6 +17,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
   - Z053 no longer takes the `errdefer` of a test for one of the function around it.
   - Z057 leaves a call whose function takes the place by a pointer to a constant, which writes nothing there.
 - A rule a package declares for a replaced type (aegis's A008) no longer counts an operand of a comparison of types it cannot read (`K.SecretKey != T` of a type parameter `K`): Zig compares a type only with a type, so no value is held there.
+- A run over a large package with nothing compiled ends: what else a declaration is called is read once a run, not again at each call that does not resolve. relic's 582 files take 2 minutes, where the run had not ended after 25.
 
 ## [0.11.1] - 2026-12-26
 

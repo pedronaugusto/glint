@@ -152,12 +152,8 @@ pub const Unread = struct { node: Ast.Node.Index, why: binding.Unknown };
 pub fn sitesLeaving(self: *Context, governed: []const Governed, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
     if (governed.len == 0) return;
     // What each target is also called, by an alias whose own site this run does not report.
-    const renamed = try self.allocator.alloc([]const []const u8, governed.len);
-    for (governed, renamed) |g, *names| {
-        var found: std.ArrayList([]const u8) = .empty;
-        try aliasNames(self, .unreported, g.decls, g.symbol, &found);
-        names.* = found.items;
-    }
+    const renamed = try self.allocator.alloc(*const Names, governed.len);
+    for (governed, renamed) |g, *names| names.* = try aliasNames(self, .unreported, g.decls, g.symbol);
     const tree = &self.project.at(self.file).file.tree;
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
@@ -234,7 +230,7 @@ fn leave(self: *Context, unread: *std.ArrayList(Unread), node: Ast.Node.Index, w
 }
 
 /// A literal field's name spelling a governed member: a site where the literal's type has it.
-fn literalSite(self: *Context, governed: []const Governed, renamed: []const []const []const u8, literal: Ast.Node.Index, value: Ast.Node.Index, label: Ast.TokenIndex, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
+fn literalSite(self: *Context, governed: []const Governed, renamed: []const *const Names, literal: Ast.Node.Index, value: Ast.Node.Index, label: Ast.TokenIndex, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
     const tree = &self.project.at(self.file).file.tree;
     const spelled = try Model.identifier(self.allocator, tree.tokenSlice(label));
     if (!spelledAny(self, governed, renamed, spelled, label)) return;
@@ -278,7 +274,7 @@ pub fn fieldHolder(self: *Context, node: Ast.Node.Index, by: FieldBuiltin) Conte
 /// A field builtin by a name it ranges over or computes, or by any name where only its result
 /// names its holder: each governed member its holder has that the name may be is a site; a
 /// holder that does not resolve is the caller's to judge where a governed name may be named.
-fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, named: Typed.FieldName, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
+fn fieldSites(self: *Context, governed: []const Governed, renamed: []const *const Names, node: Ast.Node.Index, by: FieldBuiltin, named: Typed.FieldName, out: *std.ArrayList(Site), unread: *std.ArrayList(Unread)) Context.Error!void {
     // A computed name spells nothing. Reflection over a governed type's own fields is the
     // governed ban's own site (`GovernedState`), one finding whatever the name; but a holder
     // that declares a governed declaration (`@field(std.Io, name)`, `std.Io` declaring `Mutex`)
@@ -297,7 +293,7 @@ fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []con
     for (governed, renamed) |g, names| {
         if (own and !isField(self, g)) continue;
         // An alias names a declaration, never a field.
-        const aliases: []const []const u8 = if (own) &.{} else names;
+        const aliases: []const []const u8 = if (own) &.{} else names.keys();
         for ([_][]const []const u8{ &.{g.name}, aliases }) |list| for (list) |name| {
             if (!self.mayName(named, name) or (self.inTest(site) and g.target.production)) continue;
             if (value == .unknown) return leave(self, unread, node, value.unknown);
@@ -317,7 +313,7 @@ fn fieldSites(self: *Context, governed: []const Governed, renamed: []const []con
 /// A field builtin whose name is computed: unread (`comptime_dependent`) where its holder
 /// declares a governed declaration that is no field, or an alias of one, under that name; none
 /// where it declares none, as the builtin reaches only its holder's own members.
-fn computedSite(self: *Context, governed: []const Governed, renamed: []const []const []const u8, node: Ast.Node.Index, by: FieldBuiltin, unread: *std.ArrayList(Unread)) Context.Error!void {
+fn computedSite(self: *Context, governed: []const Governed, renamed: []const *const Names, node: Ast.Node.Index, by: FieldBuiltin, unread: *std.ArrayList(Unread)) Context.Error!void {
     if (by.holder == null) return;
     const tree = &self.project.at(self.file).file.tree;
     const site = tree.nodeMainToken(node);
@@ -330,7 +326,7 @@ fn computedSite(self: *Context, governed: []const Governed, renamed: []const []c
     try containers(self, value, &options);
     for (governed, renamed) |g, names| {
         if (isField(self, g) or (self.inTest(site) and g.target.production)) continue;
-        for (options.items) |container| for ([_][]const []const u8{ &.{g.name}, names }) |list| for (list) |name| {
+        for (options.items) |container| for ([_][]const []const u8{ &.{g.name}, names.keys() }) |list| for (list) |name| {
             if (self.member(container, name) != null) return leave(self, unread, node, .comptime_dependent);
         };
     }
@@ -709,7 +705,7 @@ pub fn unknownIn(value: Typed.Value) ?binding.Unknown {
 }
 
 /// Whether a governed declaration is spelled `spelled` where `site` is.
-fn spelledAny(self: *Context, governed: []const Governed, renamed: []const []const []const u8, spelled: []const u8, site: Ast.TokenIndex) bool {
+fn spelledAny(self: *Context, governed: []const Governed, renamed: []const *const Names, spelled: []const u8, site: Ast.TokenIndex) bool {
     const testing = self.inTest(site);
     for (governed, renamed) |g, names| if (spells(g, names, spelled) and !(testing and g.target.production)) return true;
     return false;
@@ -717,7 +713,7 @@ fn spelledAny(self: *Context, governed: []const Governed, renamed: []const []con
 
 /// The site at `site` for the first governed declaration among `decls`, a definition and its
 /// origin in pairs (`reach`).
-fn append(self: *Context, governed: []const Governed, renamed: []const []const []const u8, site: Ast.TokenIndex, node: Ast.Node.Index, spelled: []const u8, decls: []const binding.Decl, out: *std.ArrayList(Site)) Context.Error!void {
+fn append(self: *Context, governed: []const Governed, renamed: []const *const Names, site: Ast.TokenIndex, node: Ast.Node.Index, spelled: []const u8, decls: []const binding.Decl, out: *std.ArrayList(Site)) Context.Error!void {
     const testing = self.inTest(site);
     for (decls, 0..) |decl, d| for (governed, renamed) |g, names| {
         if (!spells(g, names, spelled) or (testing and g.target.production) or !matches(self, g, decl)) continue;
@@ -733,10 +729,8 @@ fn append(self: *Context, governed: []const Governed, renamed: []const []const [
 }
 
 /// Whether `spelled` names `g`: its own name, or one of `names`, its aliases'.
-fn spells(g: Governed, names: []const []const u8, spelled: []const u8) bool {
-    if (std.mem.eql(u8, g.name, spelled)) return true;
-    for (names) |name| if (std.mem.eql(u8, name, spelled)) return true;
-    return false;
+fn spells(g: Governed, names: *const Names, spelled: []const u8) bool {
+    return std.mem.eql(u8, g.name, spelled) or names.contains(spelled);
 }
 
 /// Which aliases `aliasNames` gives: those in the program's files the run does not select, whose
@@ -745,17 +739,19 @@ fn spells(g: Governed, names: []const []const u8, spelled: []const u8) bool {
 /// or every alias in the program (`.program`: what a call may reach, whatever reports it).
 pub const AliasScope = enum { unreported, program };
 
+/// Names, each once, in the order found.
+pub const Names = std.array_hash_map.String(void);
+
 /// The names the program's files (those `among` names) give `decls` (or a function of the
 /// extern `symbol`) under another name: `pub const zero = std.crypto.secureZero;`. A use that
 /// spells one reaches the declaration. Each alias is found once, by the declaration its value reaches. One
 /// whose value does not resolve reaches what the name it spells last may (`h.sync`, `T.sync`):
 /// it is also called so where that name is a declaration's or its aliases' (a use of it is
-/// then unknown, `paired`); a name `@field` computes may be any.
-pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const binding.Decl, symbol: ?[]const u8, out: *std.ArrayList([]const u8)) Context.Error!void {
-    // What it keeps in its memo stays for the run; `out` and its own list grow in the caller's
-    // memory (`rule_memory`), which owns `out`: grown in the run's, `out` was a buffer the
-    // caller's next append handed an allocator that never made it (an arena that had made
-    // nothing yet read its first node as null: almanac's run over aegis, exit 139).
+/// then unknown, `paired`); a name `@field` computes may be any. The answer is the run's, read
+/// once for each question: a rule asks it at every call whose callee does not resolve. It is read
+/// again only where a file of std's was read since, whose aliases may be more of them.
+pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const binding.Decl, symbol: ?[]const u8) Context.Error!*const Names {
+    // The memo and every answer stay for the run.
     const rule_memory = self.keep();
     defer self.allocator = rule_memory;
     const found = try self.memo(Aliases(among));
@@ -767,6 +763,8 @@ pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const bin
             try aliasesIn(self, among, found, source);
         }
     }
+    const question: Question = .{ .decls = decls, .symbol = symbol };
+    if (found.answers.get(question)) |answer| if (answer.std_files == found.std_files.count()) return answer.names;
     // std's own aliases of a std target (`ArrayListUnmanaged = ArrayList`, `ArrayListAligned =
     // array_list.Aligned`): in the target's file, or a std file that imports it, each once.
     for (decls) |decl| {
@@ -774,37 +772,60 @@ pub fn aliasNames(self: *Context, comptime among: AliasScope, decls: []const bin
         try stdAliasesIn(self, among, found, decl.file);
         for (self.project.importersOf(decl.file)) |edge| if (try self.standard(edge.from)) try stdAliasesIn(self, among, found, edge.from);
     }
-    const start = out.items.len;
-    for (decls) |decl| if (found.by_origin.get(decl)) |names| try out.appendSlice(rule_memory, names.items);
+    const names = try self.allocator.create(Names);
+    names.* = .empty;
+    for (decls) |decl| if (found.by_origin.get(decl)) |each| for (each.items) |name| try names.put(self.allocator, name, {});
     if (symbol) |wanted| {
         var each = found.by_origin.iterator();
         while (each.next()) |entry| if (externSymbol(self.project, entry.key_ptr.*)) |own| if (std.mem.eql(u8, own, wanted)) {
-            try out.appendSlice(rule_memory, entry.value_ptr.items);
+            for (entry.value_ptr.items) |name| try names.put(self.allocator, name, {});
         };
     }
     // The aliases whose value does not resolve that spell one of these names, or of theirs.
-    var spelled: std.ArrayList([]const u8) = .empty;
-    for (decls) |decl| try spelled.append(rule_memory, self.project.at(decl.file).model.declarations[@backingInt(decl.index)].name);
-    if (symbol) |wanted| try spelled.append(rule_memory, wanted);
-    try spelled.appendSlice(rule_memory, out.items[start..]);
+    var spelled: std.StringHashMapUnmanaged(void) = .empty;
+    for (decls) |decl| try spelled.put(self.allocator, self.project.at(decl.file).model.declarations[@backingInt(decl.index)].name, {});
+    if (symbol) |wanted| try spelled.put(self.allocator, wanted, {});
+    for (names.keys()) |name| try spelled.put(self.allocator, name, {});
     var grew = true;
     while (grew) {
         grew = false;
+        found.compared += found.unknown.items.len;
         for (found.unknown.items) |alias| {
-            const named = for (spelled.items) |name| {
-                if (std.mem.eql(u8, name, alias.name)) break true;
-            } else false;
-            if (named) continue;
-            const reaches = if (alias.spells) |last| for (spelled.items) |name| {
-                if (std.mem.eql(u8, name, last)) break true;
-            } else false else true;
-            if (!reaches) continue;
-            try spelled.append(rule_memory, alias.name);
-            try out.append(rule_memory, alias.name);
+            if (alias.spells) |last| if (!spelled.contains(last)) continue;
+            if ((try spelled.getOrPut(self.allocator, alias.name)).found_existing) continue;
+            try names.put(self.allocator, alias.name, {});
             grew = true;
         }
     }
+    const answer = try found.answers.getOrPut(self.allocator, question);
+    if (!answer.found_existing) answer.key_ptr.* = .{
+        .decls = try self.allocator.dupe(binding.Decl, decls),
+        .symbol = if (symbol) |wanted| try self.allocator.dupe(u8, wanted) else null,
+    };
+    answer.value_ptr.* = .{ .names = names, .std_files = found.std_files.count() };
+    return names;
 }
+
+/// What `aliasNames` is asked: the declarations, or the extern symbol, whose other names it gives.
+const Question = struct {
+    decls: []const binding.Decl,
+    symbol: ?[]const u8,
+
+    const By = struct {
+        pub fn hash(_: By, question: Question) u64 {
+            var hasher: std.hash.Wyhash = .init(0);
+            for (question.decls) |decl| std.hash.autoHash(&hasher, decl);
+            if (question.symbol) |symbol| hasher.update(symbol);
+            return hasher.final();
+        }
+        pub fn eql(_: By, a: Question, b: Question) bool {
+            if (a.decls.len != b.decls.len or (a.symbol == null) != (b.symbol == null)) return false;
+            for (a.decls, b.decls) |one, other| if (!std.meta.eql(one, other)) return false;
+            return a.symbol == null or std.mem.eql(u8, a.symbol.?, b.symbol.?);
+        }
+    };
+};
+
 /// The aliases one file declares, into the memo.
 fn aliasesIn(self: *Context, comptime among: AliasScope, found: *Aliases(among), source: anytype) Context.Error!void {
     const tree = &source.file.tree;
@@ -889,6 +910,10 @@ fn Aliases(comptime among: AliasScope) type {
         unknown: std.ArrayList(struct { name: []const u8, spells: ?[]const u8 }) = .empty,
         /// The std files whose aliases are in it.
         std_files: std.AutoHashMapUnmanaged(Project.FileId, void) = .empty,
+        /// Each answer `aliasNames` gave, and how many std files' aliases it was read from.
+        answers: std.HashMapUnmanaged(Question, struct { names: *const Names, std_files: u32 }, Question.By, std.hash_map.default_max_load_percentage) = .empty,
+        /// How many unresolved aliases the answers were read from, over the run: the work, for a test.
+        compared: usize = 0,
     };
 }
 
@@ -1230,11 +1255,8 @@ fn notCalled(c: *Context, call: Typed.calls.Call, decls: []const binding.Decl, p
     if (!takes) return true;
     if (tree.nodeTag(call.callee_expr) != .field_access) return false;
     const spelled = try Model.identifier(c.allocator, tree.tokenSlice(tree.nodeData(call.callee_expr).node_and_token[1]));
-    var names: std.ArrayList([]const u8) = .empty;
-    try names.append(c.allocator, if (std.mem.findScalarLast(u8, path, '.')) |dot| path[dot + 1 ..] else path);
-    try aliasNames(c, .program, decls, null, &names);
-    for (names.items) |name| if (std.mem.eql(u8, name, spelled)) return false;
-    return true;
+    const own = if (std.mem.findScalarLast(u8, path, '.')) |dot| path[dot + 1 ..] else path;
+    return !std.mem.eql(u8, own, spelled) and !(try aliasNames(c, .program, decls, null)).contains(spelled);
 }
 
 /// Whether a table of A001's has a row for std's declaration at `path`.
@@ -1291,4 +1313,32 @@ test "each function of std's that takes a format and its arguments is a row of A
         };
     };
     try std.testing.expect(formats > 15);
+}
+
+const one_rule = @import("one_rule_test.zig");
+const work_tests = struct {
+    /// How many unresolved aliases the last run compared.
+    threadlocal var compared: usize = 0;
+    /// Asks of each call whether it is one of two functions of std's.
+    fn check(c: *Context, _: Rule) Context.Error!void {
+        for (try c.callsIn(c.file)) |call| for ([_][]const u8{ "testing.expect", "math.isNan" }) |path| {
+            _ = try stdCall(c, call.node, path);
+        };
+        compared = (try c.memo(Aliases(.program))).compared;
+    }
+    /// How many aliases a run compares over a file of `calls` calls whose callee does not resolve.
+    fn of(calls: usize) !usize {
+        var source: std.ArrayList(u8) = .empty;
+        defer source.deinit(std.testing.allocator);
+        try source.appendSlice(std.testing.allocator, "const std = @import(\"std\"); pub fn f(h: anytype) void { const held = h.expect; const other = h.sink.write; _ = held; _ = other; ");
+        for (0..calls) |_| try source.appendSlice(std.testing.allocator, "h.send(true); ");
+        try source.append(std.testing.allocator, '}');
+        try one_rule.expectFindings(check, source.items, 0);
+        return compared;
+    }
+};
+test "the aliases a declaration may have are read once a run, however many calls ask for them" {
+    const few = try work_tests.of(2);
+    try std.testing.expect(few != 0);
+    try std.testing.expectEqual(few, try work_tests.of(64));
 }
