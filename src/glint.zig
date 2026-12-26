@@ -126,8 +126,14 @@ pub const binding = struct {
 pub const Typed = @import("Typed.zig");
 /// What an expression or a type is, as far as glint can say: `Typed`'s answer to a project rule.
 pub const Value = @import("Typed.zig").Value;
+/// A name a file declares (a variable, a function, a parameter, a capture or a field), with the
+/// scope that holds it and how many references in the file name it.
 pub const Declaration = @import("Model.zig").Declaration;
+/// A part of a file that holds names of its own (the file, a container, a function, a block), its
+/// first and last token, and the scope around it.
 pub const Scope = @import("Model.zig").Scope;
+/// A use of a name in a file, and the declaration of that file it names by scope alone, or why
+/// none is known.
 pub const Reference = @import("Model.zig").Reference;
 
 /// The filesystem command-line driver a project's own linter calls with its compiled rules.
