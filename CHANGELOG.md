@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- `--compiled` refuses an ELF built for another machine than x86_64 (`NotX86_64`), and says how to build one it reads. An arm64 object was read with the offsets between its sections left at zero, so its types were wrong without a word.
+
 ## [0.12.0] - 2026-12-26
 
 ### Breaking

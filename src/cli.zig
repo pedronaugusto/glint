@@ -751,7 +751,7 @@ fn readCompiled(gpa: std.mem.Allocator, io: std.Io, path: []const u8, package_ro
     return Compiled.load(gpa, io, path, package_root) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         else => {
-            try problems.print("glint: --compiled {s}: not read as an x86_64 ELF with Zig's DWARF ({t}); build it with -fno-llvm -fno-lld\n", .{ path, err });
+            try problems.print("glint: --compiled {s}: not read as an x86_64 ELF with Zig's DWARF ({t}); build it for x86_64, on any system, with -ofmt=elf -fno-llvm -fno-lld\n", .{ path, err });
             try problems.flush();
             return error.InvalidArguments;
         },

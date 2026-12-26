@@ -186,7 +186,7 @@ test "fuzz: a package's manifest" {
 fn indexed(bytes: []const u8) anyerror!bool {
     const dwarf = Dwarf.parse(std.testing.allocator, bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidDebugInfo, error.NotElf64, error.CompressedSection, error.MissingSection => return false,
+        error.InvalidDebugInfo, error.NotElf64, error.NotX86_64, error.CompressedSection, error.MissingSection => return false,
     };
     // A DWARF kept is indexed whole, as a run indexes it.
     var index = try Compiled.init(std.testing.allocator, dwarf, "/pkg");

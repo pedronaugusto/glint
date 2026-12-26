@@ -38,7 +38,9 @@ relative_lines: usize,
 /// written, and a declaration an update took out may keep its entry (`Lines.follow`).
 incremental: bool,
 
-pub const Error = error{ InvalidDebugInfo, NotElf64, CompressedSection, MissingSection, OutOfMemory };
+/// `NotX86_64` is an ELF of another machine: its relocations are none this reader applies, so its
+/// entries would be read with every offset between sections left at zero.
+pub const Error = error{ InvalidDebugInfo, NotElf64, NotX86_64, CompressedSection, MissingSection, OutOfMemory };
 
 /// What an entry is, as glint reads it.
 pub const Kind = enum(u8) {
@@ -276,6 +278,7 @@ fn readSections(gpa: std.mem.Allocator, bytes: []const u8) Error!Sections {
     if (bytes.len < 64) return error.NotElf64;
     const header = bytes[0..64];
     if (!std.mem.eql(u8, header[0..4], "\x7fELF") or header[4] != 2 or header[5] != 1) return error.NotElf64;
+    if (std.mem.readInt(u16, header[0x12..0x14], .little) != @backingInt(std.elf.EM.X86_64)) return error.NotX86_64;
     const shoff = std.mem.readInt(u64, header[0x28..0x30], .little);
     const shentsize = std.mem.readInt(u16, header[0x3a..0x3c], .little);
     const shnum = std.mem.readInt(u16, header[0x3c..0x3e], .little);
@@ -1663,6 +1666,7 @@ fn elfOf(gpa: std.mem.Allocator, given: Contents) ![]u8 {
         try elf.int(u64, content[1].len);
         try elf.bytes.appendNTimes(gpa, 0, 24);
     }
+    std.mem.writeInt(u16, elf.bytes.items[0x12..0x14], @backingInt(std.elf.EM.X86_64), .little);
     std.mem.writeInt(u64, elf.bytes.items[0x28..0x30], shoff, .little);
     std.mem.writeInt(u16, elf.bytes.items[0x3a..0x3c], 64, .little);
     std.mem.writeInt(u16, elf.bytes.items[0x3c..0x3e], contents.len + 1, .little);
@@ -2085,6 +2089,16 @@ test "a file cut anywhere, or not ELF, is refused whole" {
             d.deinit(gpa);
             return error.TestUnexpectedResult;
         } else |_| {}
+    }
+}
+
+test "an ELF of another machine is refused by its machine, whole as it is" {
+    const gpa = std.testing.allocator;
+    const bytes = try sample(gpa);
+    defer gpa.free(bytes);
+    for ([_]std.elf.EM{ .AARCH64, .RISCV, .NONE }) |machine| {
+        std.mem.writeInt(u16, bytes[0x12..0x14], @backingInt(machine), .little);
+        try std.testing.expectError(error.NotX86_64, readBytes(gpa, bytes));
     }
 }
 
