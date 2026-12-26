@@ -339,7 +339,7 @@ are the compiler's:
 - Systems (`Runner.Options.compiled`, `Compiled.system`): the rules run once for each system the roots name, over
   that system's roots alone, so no rule reads two systems' types of one site. The run joins what they find: one
   finding however many systems it holds on, naming them where it does not hold on every one; its fix kept only
-  where no other system's roots hold the site; a site not reached where none holds it, and outside where any
+  where every other system leaves the site out of its roots or gives it the same fix; a site not reached where none holds it, and outside where any
   cannot decide it. Roots that name no system are judged together, as one. The systems are judged in Zig's order
   of them, whatever order they are given in, and one at a time (`Runner.begin`, `judge`, `finish`): the command
   line reads a system's roots, judges it and lets them go, so its memory is the largest system's, not all of

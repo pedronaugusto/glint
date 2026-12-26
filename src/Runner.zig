@@ -58,6 +58,8 @@ diagnostics: std.ArrayList(Report.Diagnostic) = .empty,
 /// reaches it (a generic's instances, paths to one site, each system); the related spans of each
 /// time are its.
 emitted: std.StringHashMapUnmanaged(Emitted) = .empty,
+/// Each fix given a site, with the systems whose types gave it (`fixKey`).
+fixes: std.StringHashMapUnmanaged(SystemSet) = .empty,
 errors: std.ArrayList(Report.RunError) = .empty,
 suppressed: usize = 0,
 stale: std.ArrayList(Report.Stale) = .empty,
@@ -81,7 +83,8 @@ outside: Sites = .empty,
 not_reached: Sites = .empty,
 
 /// A file the run reads: its settings, and what its suppressions met on the systems judged so far.
-const Reading = struct {
+/// The run's own: `begin` makes them.
+pub const Reading = struct {
     source: *const Project.Source,
     config: rules.Config,
     places: *const Places,
@@ -94,8 +97,8 @@ const Reading = struct {
 /// Systems of a run, by their index in `systems`: each of Zig's once, or the one no root names.
 const SystemSet = std.bit_set.Static(std.meta.tags(std.Target.Os.Tag).len);
 /// A finding made: the index of its diagnostic, null where a suppression took it, and the systems
-/// it was made on. `unlike`: another of them gave it another fix.
-const Emitted = struct { diagnostic: ?usize, on: SystemSet, fix: []const Report.Edit, unlike: bool = false };
+/// it was made on.
+const Emitted = struct { diagnostic: ?usize, on: SystemSet };
 const Hidden = struct { key: []const u8, diagnostic: Report.Diagnostic };
 /// Sites of rules, each with the systems it was counted on.
 const Sites = std.AutoHashMapUnmanaged(struct { Project.FileId, rules.Rule, u32 }, SystemSet);
@@ -349,34 +352,37 @@ fn packageChecks(runner: *Runner, context: *Context, scratch: *std.heap.ArenaAll
 }
 
 /// Gives each finding the systems it holds on, where the run judged others it does not, and lets
-/// its fix go where another system's roots hold its site: what is wrong on one may be right there.
+/// its fix go where it is not right on every system judged: each other one must leave the site out
+/// of its roots, or give the site the same fix, in whatever words its type puts the finding.
 fn nameSystems(runner: *Runner) error{OutOfMemory}!void {
     const systems = runner.systems.items;
     if (systems.len < 2) return;
-    // The systems each site was found on, whichever words each system's type gave the finding.
-    var found: Sites = .empty;
     var each = runner.emitted.valueIterator();
-    while (each.next()) |emitted| if (emitted.diagnostic) |index| {
-        const diagnostic = &runner.diagnostics.items[index];
-        if (emitted.unlike) diagnostic.fix = &.{};
+    while (each.next()) |emitted| {
+        const diagnostic = &runner.diagnostics.items[emitted.diagnostic orelse continue];
         if (emitted.on.count() != systems.len) {
             var tags: std.ArrayList(std.Target.Os.Tag) = .empty;
             for (systems, 0..) |system, i| if (emitted.on.isSet(i)) try tags.append(runner.a, system.?); // unreachable: two systems are each named (judge)
             diagnostic.systems = tags.items;
         }
-        const on = try found.getOrPutValue(runner.a, .{ diagnostic.span.file, diagnostic.rule, diagnostic.span.start }, .empty);
-        on.value_ptr.setUnion(emitted.on);
-    };
-    for (runner.diagnostics.items) |*diagnostic| {
         if (diagnostic.fix.len == 0) continue;
-        const on = found.get(.{ diagnostic.span.file, diagnostic.rule, diagnostic.span.start }).?; // unreachable: each diagnostic is one emitted
+        const span = diagnostic.span;
+        const given = runner.fixes.get(try runner.fixKey(diagnostic.rule, span.file, span.start, diagnostic.fix)).?; // unreachable: emitRelated put each finding's
         // No owner, a container's own field: held wherever the file is.
-        const owner = answers.ownerAt(runner.project, diagnostic.span.file, diagnostic.span.start);
+        const owner = answers.ownerAt(runner.project, span.file, span.start);
         for (0..systems.len) |i| {
-            if (on.isSet(i)) continue;
-            if (owner == null or !runner.unheld.contains(.{ i, diagnostic.span.file, owner.? })) diagnostic.fix = &.{};
+            if (given.isSet(i)) continue;
+            if (owner == null or !runner.unheld.contains(.{ i, span.file, owner.? })) diagnostic.fix = &.{};
         }
     }
+}
+
+/// A fix of a site, as `fixes` names it.
+fn fixKey(runner: *Runner, rule: rules.Rule, file: Project.FileId, start: u32, fix: []const Report.Edit) error{OutOfMemory}![]const u8 {
+    var key: std.ArrayList(u8) = .empty;
+    try key.print(runner.a, "{d} {d} {d}", .{ @backingInt(rule), @backingInt(file), start });
+    for (fix) |edit| try key.print(runner.a, " {d} {d} {} {d}:{s}", .{ edit.start, edit.end, edit.nests, edit.text.len, edit.text });
+    return key.items;
 }
 
 /// The places `config` names, made once for every file whose setting shares them.
@@ -526,11 +532,12 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
     const metadata = rules.definition(rule, self.definitions) orelse return error.InvalidSelection;
     const span: Report.Span = .{ .file = self.file, .start = start, .end = end, .line = line + 1, .column = file.column(start) };
     const key = try self.a.print("{d} {d} {d} {d} {s}", .{ @backingInt(rule), @backingInt(self.file), start, end, message });
+    if (fix.len != 0) {
+        const given = try self.fixes.getOrPutValue(self.a, try self.fixKey(rule, self.file, start, fix), .empty);
+        given.value_ptr.set(self.system);
+    }
     const seen = try self.emitted.getOrPut(self.a, key);
     if (seen.found_existing) {
-        // One system gives a finding the fix it first met; another that gives it another has none
-        // that is right on both.
-        if (!seen.value_ptr.on.isSet(self.system) and !sameEdits(seen.value_ptr.fix, fix)) seen.value_ptr.unlike = true;
         seen.value_ptr.on.set(self.system);
         const index = seen.value_ptr.diagnostic orelse return;
         const diagnostic = &self.diagnostics.items[index];
@@ -544,8 +551,7 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
         diagnostic.related = merged.items;
         return;
     }
-    const copied: []const Report.Edit = if (fix.len != 0) try Fix.copy(self.a, fix) else &.{};
-    seen.value_ptr.* = .{ .diagnostic = null, .on = .empty, .fix = copied };
+    seen.value_ptr.* = .{ .diagnostic = null, .on = .empty };
     seen.value_ptr.on.set(self.system);
     // A site in a seam the project declares for this rule is the seam's, counted, not reported.
     if (self.places.seamOf(self.project.at(self.file).input.place(), metadata.name)) |seam| {
@@ -557,7 +563,7 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
         .correctness => .correctness,
         .zig_style => .zig_style,
         .family_policy => .family_policy,
-    }, .level = self.config.level(rule), .severity = if (rule == .Z003) .@"error" else .warning, .span = span, .message = try self.a.dupe(u8, message), .related = try self.a.dupe(Report.Span, related), .bug_class = metadata.purpose, .fix = copied };
+    }, .level = self.config.level(rule), .severity = if (rule == .Z003) .@"error" else .warning, .span = span, .message = try self.a.dupe(u8, message), .related = try self.a.dupe(Report.Span, related), .bug_class = metadata.purpose, .fix = if (fix.len != 0) try Fix.copy(self.a, fix) else &.{} };
     for (self.current.suppressions, 0..) |*suppression, index| {
         const matched = suppression.matches(rule, line, start) catch {
             // A second site of a rule the suppression names, on its line: it hides neither, so
@@ -586,11 +592,6 @@ fn emitRelated(self: *Runner, rule: rules.Rule, start: u32, end: u32, message: [
     try self.diagnostics.append(self.a, diagnostic);
 }
 
-fn sameEdits(x: []const Report.Edit, y: []const Report.Edit) bool {
-    if (x.len != y.len) return false;
-    for (x, y) |one, other| if (one.start != other.start or one.end != other.end or one.nests != other.nests or !std.mem.eql(u8, one.text, other.text)) return false;
-    return true;
-}
 fn sinkDiagnostic(sink: *Context.Sink, rule: rules.Rule, start: u32, end: u32, message: []const u8, related: []const Report.Span, fix: []const Report.Edit) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     try runner.emitRelated(rule, start, end, message, related, fix);
@@ -936,6 +937,54 @@ test "a suppression hides its site on every system, whatever words each gives it
         for (report.diagnostics) |diagnostic| {
             const on: []const std.Target.Os.Tag = if (std.mem.eql(u8, diagnostic.message, "usize")) &.{.windows} else if (std.mem.eql(u8, diagnostic.message, "isize")) &.{.linux} else &.{};
             try std.testing.expectEqualSlices(std.Target.Os.Tag, on, diagnostic.systems);
+        }
+    }
+}
+/// A rule whose every `n` has a fix, on whichever system: in one wording or the system's own, and
+/// one edit or the system's own.
+fn SystemFixes(comptime number: u16, comptime own_words: bool, comptime own_fix: bool) type {
+    return struct {
+        const id: rules.Rule = @fromBackingInt(number); // safe: a test's own extension identity.
+        fn check(c: *Context) Context.Error!void {
+            const tree = &c.project.at(c.file).file.tree;
+            for (0..tree.nodes.len) |i| {
+                const node: std.zig.Ast.Node.Index = @fromBackingInt(@intCast(i)); // safe: a test's few nodes
+                if (tree.nodeTag(node) != .identifier or !std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "n")) continue;
+                const start = tree.tokenStart(tree.nodeMainToken(node));
+                switch (try c.resolveIn(c.file, node)) {
+                    .primitive => |name| try c.emitFixed(id, start, start + 1, if (own_words) name else "a number", &.{}, &.{.{ .start = start, .end = start + 1, .text = if (own_fix) name else "0" }}),
+                    else => {},
+                }
+            }
+        }
+    };
+}
+test "a fix stays only where every system that holds its site gives the site that fix, whatever the words of each" {
+    const gpa = std.testing.allocator;
+    const bytes = try Compiled.Dwarf.sampleForTests(gpa);
+    defer gpa.free(bytes);
+    const signed = try gpa.dupe(u8, bytes);
+    defer gpa.free(signed);
+    signed[std.mem.find(u8, signed, "usize").?] = 'i'; // unreachable: the sample's first type
+    var windows = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer windows.deinit();
+    windows.system = .windows;
+    var linux = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, signed), "/pkg");
+    defer linux.deinit();
+    linux.system = .linux;
+    const text = "// s\n\npub const List = struct {\n    len: usize,\n    pub fn first(n: usize) usize { return n + 1; }\n    pub fn second(n: usize) usize { return n; }\n};\n";
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = text }}, &.{}, .{});
+    defer project.deinit();
+    inline for (.{ .{ false, false, 1, true }, .{ false, true, 1, false }, .{ true, false, 2, true }, .{ true, true, 2, false } }, 1006..) |case, number| {
+        const own_words, const own_fix, const found: usize, const stays = case;
+        const rule = SystemFixes(number, own_words, own_fix);
+        const project_rules = [_]Context.Rule{.{ .definition = .{ .id = rule.id, .name = "FIXES", .group = .family_policy, .purpose = "a fix each system may give another", .version = 1 }, .check = rule.check }};
+        const config: rules.Config = .{ .enabled = .empty, .selections = &.{.{ .rule = rule.id, .level = .gate }} };
+        for ([_][]const *const Compiled{ &.{ &windows, &linux }, &.{ &linux, &windows }, &.{&windows} }) |roots| {
+            var report = try run(gpa, &project, .{ .config = config, .project_rules = &project_rules, .compiled = roots });
+            defer report.deinit();
+            try std.testing.expectEqual(if (roots.len == 1) 1 else found, report.diagnostics.len);
+            for (report.diagnostics) |diagnostic| try std.testing.expectEqual(stays or roots.len == 1, diagnostic.fix.len != 0);
         }
     }
 }

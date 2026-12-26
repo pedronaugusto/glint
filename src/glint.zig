@@ -23,6 +23,11 @@ pub const Report = @import("Report.zig");
 pub const run = @import("Runner.zig").run;
 /// What a run checks: the rules and levels, compiled project rules, per-file settings, the `Io`.
 pub const RunOptions = @import("Runner.zig").Options;
+/// A run in its three parts, for a caller that holds one system's compiled roots at a time as the
+/// command line does: `begin`, `judge` once for each system in `inOrder`'s order, loading its
+/// roots before and letting them go after, then `finish`; `deinit` last. `run` is these over roots
+/// all held at once.
+pub const Runner = @import("Runner.zig");
 /// What a compiled root established (`RunOptions.compiled`), loaded from its binary with
 /// `Compiled.load`: the one way glint's `--compiled` and a host running glint as a library
 /// read one.
