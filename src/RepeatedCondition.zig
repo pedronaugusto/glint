@@ -4,7 +4,8 @@
 //!   condition is false.
 //! - An `if` with an `else` whose two bodies are written with the same tokens: both paths do the
 //!   same. An `else if` is a chain, not a body. An `if` that captures a payload or an error is
-//!   left out, since one name may then hold a different value in each body.
+//!   left out, since one name may then hold a different value in each body, and so is one whose
+//!   bodies read where they are written (`@src()`).
 //! A condition that may run code (a call, a dereference: `Written.mayRun`) or reads through a
 //! pointer to volatile memory (`Written.steady`) is not read: it may differ between evaluations.
 //! A `switch` with repeated items is already a compile error.
@@ -50,7 +51,21 @@ fn identicalBodies(c: *Context, rule: Rule, tree: *const Ast, branch: Ast.full.I
     if (tree.fullIf(otherwise) != null) return;
     if (empty(tree, branch.ast.then_expr)) return;
     if (!Written.sameTokens(tree, branch.ast.then_expr, otherwise)) return;
+    if (readsPlace(tree, otherwise)) return;
     try c.at(rule, branch.ast.if_token, "both bodies of this if are written alike: the condition decides nothing");
+}
+
+/// Whether a body reads where in the program it is written: `@src()`, whose line is its own, and
+/// `@returnAddress()`, which one call of each body gives another value.
+fn readsPlace(tree: *const Ast, body: Ast.Node.Index) bool {
+    var token = tree.firstToken(body);
+    const last = tree.lastToken(body);
+    while (token <= last) : (token += 1) {
+        if (tree.tokenTag(token) != .builtin) continue;
+        const name = tree.tokenSlice(token);
+        if (std.mem.eql(u8, name, "@src") or std.mem.eql(u8, name, "@returnAddress")) return true;
+    }
+    return false;
 }
 
 /// Whether a body is an empty block: two empty bodies are a placeholder, not a mistake.
@@ -84,4 +99,9 @@ test "identical bodies: reported where both are alike, not for a capture, an emp
     try one_rule.expectFindings(check, "pub fn f(a: ?u32) u32 { return if (a) |v| v else 0; }", 0);
     try one_rule.expectFindings(check, "pub fn f(a: bool) void { if (a) {} else {} }", 0);
     try one_rule.expectFindings(check, "pub fn f(a: bool, b: bool) u32 { return if (a) 1 else if (b) 1 else 2; }", 0);
+}
+
+test "identical bodies: two that read where they are written are not alike" {
+    try one_rule.expectFindings(check, "fn log(at: anytype) void { _ = at; } pub fn f(a: bool) void { if (a) { log(@src()); } else { log(@src()); } }", 0);
+    try one_rule.expectFindings(check, "fn log(at: anytype) void { _ = at; } pub fn f(a: bool) void { if (a) { log(@This()); } else { log(@This()); } }", 1);
 }

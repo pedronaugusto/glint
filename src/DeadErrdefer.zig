@@ -2,10 +2,12 @@
 //! written return type is a primitive (`void`, `u8`, `bool`, `noreturn`, …), a pointer, an
 //! optional or an array of any type, none of which is an error union. A return type written by
 //! a name that is not a primitive, or inferred (`!T`), or an error union, is not read. An
-//! `errdefer` inside a nested function or a container's function is that function's.
+//! `errdefer` inside a nested function or a container's function is that function's, and one in a
+//! test is the test's, which may fail.
 const std = @import("std");
 const Ast = std.zig.Ast;
 const Context = @import("RuleContext.zig");
+const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
 
@@ -15,10 +17,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
     for (tree.nodes.items(.tag), 0..) |tag, i| {
         if (tag != .@"errdefer") continue;
         const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-        var at = node;
-        const function = while (model.parentOf(at)) |parent| : (at = parent) {
-            if (tree.nodeTag(parent) == .fn_decl) break parent;
-        } else continue;
+        const function = holder(tree, model, node) orelse continue;
         var buffer: [1]Ast.Node.Index = undefined;
         const proto = tree.fullFnProto(&buffer, function) orelse continue;
         // `fn f() !T`: the `!` is a token before the return type, with no node of its own.
@@ -27,6 +26,18 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (!neverError(tree, result)) continue;
         try c.at(rule, tree.nodeMainToken(node), "an errdefer in a function that cannot return an error: it never runs");
     }
+}
+
+/// The function whose body `node` is a statement of; null in a test or a container's `comptime`
+/// block, those of a container a function declares included: neither is that function's.
+fn holder(tree: *const Ast, model: *const Model, node: Ast.Node.Index) ?Ast.Node.Index {
+    var at = node;
+    while (model.parentOf(at)) |parent| : (at = parent) {
+        if (tree.nodeTag(parent) == .fn_decl) return parent;
+        var members: [2]Ast.Node.Index = undefined;
+        if (tree.nodeTag(parent) == .test_decl or tree.fullContainerDecl(&members, parent) != null) return null;
+    }
+    return null;
 }
 
 /// Whether a written type is one no error union can be.
@@ -52,4 +63,10 @@ test "dead errdefer: in a void, an integer or an optional function reported; an 
     try one_rule.expectFindings(check, "fn g() void {} pub fn f() !void { errdefer g(); }", 0);
     try one_rule.expectFindings(check, "fn g() void {} pub fn f() error{X}!u8 { errdefer g(); return 1; }", 0);
     try one_rule.expectFindings(check, "const R = error{X}!u8; fn g() void {} pub fn f() R { errdefer g(); return 1; }", 0);
+}
+
+test "dead errdefer: one in a test or a method of a container a function holds is not that function's" {
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() void { const S = struct { test { errdefer g(); return error.X; } }; _ = S; }", 0);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() void { const S = struct { fn h() !void { errdefer g(); return error.X; } }; _ = S; }", 0);
+    try one_rule.expectFindings(check, "fn g() void {} pub fn f() !void { const S = struct { fn h() void { errdefer g(); } }; _ = S; }", 1);
 }

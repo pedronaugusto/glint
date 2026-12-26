@@ -173,7 +173,7 @@ fn followable(c: *Context, decl: binding.Decl) Context.Error!bool {
 }
 
 /// Whether `definition`'s doc comment deprecates it: a line starting `Deprecated` (then the
-/// line's end or `:;,. `), or std's older `This function is deprecated`. The words are in any case
+/// line's end, `:`, `;`, `,`, `.` or a word `saysWhy` takes), or std's older `This function is deprecated`. The words are in any case
 /// where the line opens the comment or a paragraph of it; a line that goes on with a paragraph
 /// starts a sentence by its capital alone (a wrapped `deprecated spelling of a flag` is prose).
 pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
@@ -188,7 +188,20 @@ pub fn deprecated(c: *const Context, definition: binding.Decl) bool {
         const opens = token == 0 or tree.tokenTag(token - 1) != .doc_comment or docLine(tree, token - 1).len == 0;
         if (!opens and (line.len == 0 or !std.ascii.isUpper(line[0]))) continue;
         if (std.ascii.startsWithIgnoreCase(line, "this function is deprecated")) return true;
-        if (std.ascii.startsWithIgnoreCase(line, "deprecated") and (line.len == 10 or std.mem.findScalar(u8, ":;,. ", line[10]) != null)) return true;
+        if (!std.ascii.startsWithIgnoreCase(line, "deprecated")) continue;
+        if (line.len == 10 or std.mem.findScalar(u8, ":;,.", line[10]) != null) return true;
+        if (line[10] == ' ' and saysWhy(line[11..])) return true;
+    }
+    return false;
+}
+
+/// Whether what follows `Deprecated ` goes on to say why, since when or what instead (`in favor of
+/// ...`): any other word may be what it describes (`Deprecated names a file still spells`).
+fn saysWhy(rest: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, rest, " \t,;:.");
+    const word = words.next() orelse return true;
+    for ([_][]const u8{ "in", "since", "as", "by", "from", "after", "because", "due", "use", "see", "please", "now" }) |each| {
+        if (std.ascii.eqlIgnoreCase(word, each)) return true;
     }
     return false;
 }

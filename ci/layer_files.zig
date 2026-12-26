@@ -60,6 +60,7 @@ pub const layers = [_]Layer{
         "src/GovernedState.zig",
         "src/Unchecked.zig",
         "src/SameTypeIds.zig",
+        "src/CompileTimeCalls.zig",
         "src/Escapes.zig",
         "src/Metrics.zig",
     } },

@@ -7,9 +7,11 @@
 //! bits on every target Zig builds for, so a counter of fewer is narrower than it.
 //! A bound and step the program states as it compiles (`const n: usize = 10;`) that the counter
 //! holds through its last step is no overflow, and not reported. Nor is a loop that runs as the
-//! program compiles (`inline while`, one under `comptime`), where Zig refuses an overflow.
+//! program compiles (`inline while`, one under `comptime`, one in a function called only as it
+//! compiles), where Zig refuses an overflow.
 const std = @import("std");
 const Ast = std.zig.Ast;
+const CompileTimeCalls = @import("CompileTimeCalls.zig");
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
@@ -62,6 +64,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             const reached: ?u128 = std.math.add(u128, last, by) catch null;
             if (reached) |value| if (value <= max) continue;
         };
+        if (try CompileTimeCalls.holds(c, node)) continue;
         try c.at(rule, loop.ast.while_token, try c.allocator.print("the counter holds {d} bits beside a sign and its bound more: where the bound passes what the counter holds, it overflows before the loop ends", .{bits}));
     }
 }
@@ -101,4 +104,10 @@ test "narrow counter: a counter of any width Zig has is read, against a constant
     try one_rule.expectFindings(check, "const n: u256 = " ++ most ++ "; pub fn f() void { var i: u200 = 0; while (i <= n) : (i += 1) {} }", 0);
     try one_rule.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: i0 = 0; while (i < n) : (i += 1) {} }", 1);
     try one_rule.expectFindings(check, "const n: u8 = 1; pub fn f() void { var i: u0 = 0; while (i < n) : (i += 1) {} }", 1);
+}
+
+test "narrow counter: a loop in a function called only as the program compiles is not reported" {
+    const total = "fn total(n: usize) u32 { var sum: u32 = 0; var i: u8 = 0; while (i < n) : (i += 1) sum += i; return sum; } ";
+    try one_rule.expectFindings(check, total ++ "pub const ten = total(10);", 0);
+    try one_rule.expectFindings(check, total ++ "pub fn f(n: usize) u32 { return total(n); }", 1);
 }

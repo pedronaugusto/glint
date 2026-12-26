@@ -4,9 +4,10 @@
 //! (`u8`, `i32`, `f64`, `bool`), of more than the configured bytes (`max_stack_array`, 64 KiB by default). Zig compiles a 64 MiB local array and
 //! the program aborts when it runs. A `const` local holding a value known as it compiles is not in
 //! the frame, so only `var` is read, and nothing inside `comptime` or in a function returning
-//! `type`. A length or element whose size is not written leaves the site unread.
+//! `type` or one the program calls only as it compiles (`const table = build();`). A length or element whose size is not written leaves the site unread.
 const std = @import("std");
 const Ast = std.zig.Ast;
+const CompileTimeCalls = @import("CompileTimeCalls.zig");
 const Context = @import("RuleContext.zig");
 const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
@@ -26,7 +27,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const written = declared.ast.type_node.unwrap() orelse continue;
         const bytes = arrayBytes(tree, written) orelse continue;
         if (bytes <= most) continue;
-        if (!inRuntimeFunction(tree, model, node)) continue;
+        if (!inRuntimeFunction(tree, model, node) or try CompileTimeCalls.holds(c, node)) continue;
         try c.at(rule, declared.ast.mut_token + 1, try c.allocator.print("a local array of {d} bytes, above the {d} a frame is allowed here: a thread's stack may not hold it; allocate it, or keep it in a container", .{ bytes, most }));
     }
 }
@@ -94,4 +95,13 @@ test "large stack array: the limit is the configuration's" {
     var loose: @import("Rule.zig").Config = .none();
     loose.max_stack_array = 2 << 20;
     try one_rule.expectFindingsWith(check, loose, "pub fn f() u8 { var buf: [1 << 20]u8 = undefined; buf[0] = 1; return buf[0]; }", 0);
+}
+
+test "large stack array: a local of a function called only as the program compiles is in no stack" {
+    const table = "fn table() [1 << 17]u8 { var t: [1 << 17]u8 = undefined; for (&t) |*b| b.* = 1; return t; } ";
+    try one_rule.expectFindings(check, table ++ "const made = table(); pub fn f(i: usize) u8 { return made[i]; }", 0);
+    try one_rule.expectFindings(check, table ++ "pub fn f(i: usize) u8 { const made = comptime table(); return made[i]; }", 0);
+    try one_rule.expectFindings(check, table ++ "pub fn f(i: usize) u8 { return table()[i]; }", 1);
+    // Called by nothing the run reads: it may be called as the program runs.
+    try one_rule.expectFindings(check, "pub " ++ table, 1);
 }

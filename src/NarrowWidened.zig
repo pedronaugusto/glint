@@ -10,10 +10,14 @@
 //! whose type is not written leaves the site unread, as does a product of two operands known as
 //! the program compiles (`const a: u32 = 1000;`, a `comptime` parameter or variable), which the
 //! compiler computes and checks. A shift it computes drops the high bits all the same, so one is
-//! left unread only where both operands are written constants.
+//! left unread only where both operands are written constants. A product by a `u0`, a `u1` or a
+//! constant 0 or 1 (`flag * n`) cannot overflow, and one in a function the program calls only as it
+//! compiles is computed there: neither is reported.
 const std = @import("std");
 const Ast = std.zig.Ast;
+const CompileTimeCalls = @import("CompileTimeCalls.zig");
 const Context = @import("RuleContext.zig");
+const Model = @import("Model.zig");
 const Rule = @import("Rule.zig").Rule;
 const syntax = @import("syntax.zig");
 const Written = @import("Written.zig");
@@ -52,6 +56,8 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (tree.nodeTag(operation) == .mul) {
             if (Written.comptimeKnown(tree, model, lhs) and Written.comptimeKnown(tree, model, rhs)) continue;
             if (Written.atCompileTime(tree, model, operation)) continue;
+            // `flag * n` is 0 or `n`: it fits the operands' type.
+            if (atMostOne(tree, model, lhs) or atMostOne(tree, model, rhs)) continue;
         }
         const narrow = if (tree.nodeTag(operation) == .shl)
             narrowWidth(tree, model, lhs, false)
@@ -62,15 +68,27 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             .literal => continue,
         };
         if (bits >= wide) continue;
+        if (tree.nodeTag(operation) == .mul and try CompileTimeCalls.holds(c, operation)) continue;
         try c.at(rule, tree.nodeMainToken(operation), try c.allocator.print("`{s}` is computed at {d} bits and widened to {d} only after: it overflows first; widen an operand before the operation", .{ tree.tokenSlice(tree.nodeMainToken(operation)), bits, wide }));
     }
+}
+
+/// Whether an operand is 0 or 1 whatever the program does: a `u0` or a `u1` by its written type,
+/// or a constant of that value.
+fn atMostOne(tree: *const Ast, model: *const Model, operand: Ast.Node.Index) bool {
+    if (Written.constantInteger(tree, model, operand)) |value| if (value <= 1) return true;
+    const written = Written.typeOf(tree, model, operand) orelse return false;
+    return switch (Written.primitive(tree, written) orelse return false) {
+        .sized => |sized| !sized.signed and sized.bits <= 1,
+        else => false,
+    };
 }
 
 /// What an operand says of the operation's width: its written `uN`/`iN` width; `literal` (it takes
 /// the other's) where `literal_ok` and it is an integer literal; null where it says nothing known.
 const Width = union(enum) { bits: u16, literal };
 
-fn narrowWidth(tree: *const Ast, model: *const @import("Model.zig"), operand: Ast.Node.Index, literal_ok: bool) ?Width {
+fn narrowWidth(tree: *const Ast, model: *const Model, operand: Ast.Node.Index, literal_ok: bool) ?Width {
     if (literal_ok and Written.literalInteger(tree, operand) != null) return .literal;
     const written = Written.typeOf(tree, model, operand) orelse return null;
     return switch (Written.primitive(tree, written) orelse return null) {
@@ -127,4 +145,19 @@ test "narrow widened: a product the compiler computes, not reported; one with an
     try one_rule.expectFindings(check, "pub fn f() u64 { return comptime blk: { var a: u32 = 2; a += 1; break :blk @as(u64, a * a); }; }", 0);
     try one_rule.expectFindings(check, "extern const a: u32; pub fn f() u64 { return @as(u64, a * a); }", 1);
     try one_rule.expectFindings(check, "pub fn G(comptime a: u32, comptime n: u5) type { return struct { pub const x: u64 = a << n; }; }", 1);
+}
+
+test "narrow widened: a product by a value of 0 or 1 cannot overflow, and is not reported" {
+    try one_rule.expectFindings(check, "pub fn f(on: u1, n: u32) u64 { return @as(u64, on * n); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(on: u1, n: i32) i64 { return @as(i64, n * on); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u1, b: u1) u8 { const x: u8 = a * b; return x; }", 0);
+    try one_rule.expectFindings(check, "const scale: u32 = 1; pub fn f(n: u32) u64 { return @as(u64, n * scale); }", 0);
+    try one_rule.expectFindings(check, "pub fn f(a: u2, n: u32) u64 { return @as(u64, a * n); }", 1);
+    // -1 times -1 is past an i1.
+    try one_rule.expectFindings(check, "pub fn f(a: i1, b: i1) i8 { return @as(i8, a * b); }", 1);
+}
+
+test "narrow widened: a product in a function called only as the program compiles is not reported" {
+    try one_rule.expectFindings(check, "fn area(a: u32, b: u32) u64 { return @as(u64, a * b); } pub const whole = area(3, 4);", 0);
+    try one_rule.expectFindings(check, "fn area(a: u32, b: u32) u64 { return @as(u64, a * b); } pub const whole = area(3, 4); pub fn f(n: u32) u64 { return area(n, n); }", 1);
 }

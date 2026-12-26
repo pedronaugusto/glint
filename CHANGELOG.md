@@ -4,6 +4,19 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Wrong reports, each gone:
+  - Z011 no longer takes a comment that begins with "deprecated" and describes something else (`/// Deprecated names a file still spells.`) for a deprecation: a word follows that says why, since when or what instead.
+  - Z035 no longer calls `x = parent[x]; parent[x] = x;` or `node = node.next; node.next = node;` a swap without a temporary: the first store moves the place the second writes.
+  - Z036 leaves two bodies that read where they are written (`@src()`, `@returnAddress()`) alone.
+  - Z037 leaves a product by a `u0`, a `u1` or a constant 0 or 1, which cannot overflow.
+  - Z037, Z038 and Z051 report nothing in a function the program calls only as it compiles (`const table = build();`), as P009 already did not: its frame is in no stack, and Zig refuses its overflow.
+  - Z046 leaves a camelCase field whose type is a function behind a constant's name (`onEvent: Callback`), and calls one whose type it does not know undecided.
+  - Z052 leaves a constant of a type that holds no byte (`const context: Context = undefined;` of a struct with no fields), and calls one of a type parameter's undecided.
+  - Z053 no longer takes the `errdefer` of a test for one of the function around it.
+  - Z057 leaves a call whose function takes the place by a pointer to a constant, which writes nothing there.
+
 ## [0.11.1] - 2026-12-26
 
 ### Added

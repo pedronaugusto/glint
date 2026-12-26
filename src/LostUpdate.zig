@@ -11,7 +11,9 @@
 //! - the name the left side starts with, where that name's declaration writes a pointer type and
 //!   the left side reaches through it (`p: *S` and `p.n += f(p)`, `s: []u32` and
 //!   `s[i] += f(s)`; not `s.len += f(s)`, whose `len` is the name's own).
-//! Hygiene: a call handed the place is reported whether or not it writes there, and what the
+//! Hygiene: a call handed the place is reported whether or not its body writes there, but not where
+//! the function takes it by a pointer to a constant (`b[0] ^= sum(b)`, `fn sum(s: []const u8)`),
+//! which writes nothing, unless the left side dereferences a pointer held there. What the
 //! syntax does not show is silent, so the silence claims nothing. An alias the
 //! syntax does not show is not read: a pointer copied into another name, a method's receiver, and
 //! an address held in a field of an argument (`x += f(.{ .p = &x })`, excluded: an aggregate's
@@ -23,20 +25,26 @@ const Rule = @import("Rule.zig").Rule;
 const Written = @import("Written.zig");
 const Model = @import("Model.zig");
 const syntax = @import("syntax.zig");
+const Typed = @import("Typed.zig");
+const binding = @import("binding.zig");
 
 /// The most steps a left side is read through; a longer one is not read.
 const max_steps = 16;
 
-/// A left side: the places it is written through, itself first and its name last, and the
-/// pointers it dereferences.
+/// A left side: the places it is written through, itself first and its name last.
 const Place = struct {
     steps: [max_steps]Ast.Node.Index = undefined,
     step_count: usize = 0,
-    derefs: [max_steps]Ast.Node.Index = undefined,
-    deref_count: usize = 0,
 
     fn root(p: *const Place) Ast.Node.Index {
         return p.steps[p.step_count - 1];
+    }
+
+    /// Whether the left side is reached from its step `step` through a pointer it dereferences by
+    /// name (`p.*.n` from `p`): memory a constant holding that pointer leaves writable.
+    fn throughPointer(p: *const Place, tree: *const Ast, step: usize) bool {
+        for (p.steps[0..step]) |each| if (tree.nodeTag(each) == .deref) return true;
+        return false;
     }
 };
 
@@ -58,8 +66,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             if (tree.firstToken(call_node) < first or tree.lastToken(call_node) > last) continue;
             var buffer: [1]Ast.Node.Index = undefined;
             const call = tree.fullCall(&buffer, call_node) orelse continue;
-            const handed = for (call.ast.params) |argument| {
-                if (hands(tree, model, &place, argument)) break argument;
+            const handed = for (call.ast.params, 0..) |argument, position| {
+                const step = hands(tree, model, &place, argument) orelse continue;
+                if (try onlyReads(c, made, position) and !place.throughPointer(tree, step)) continue;
+                break argument;
             } else continue;
             try c.at(rule, tree.nodeMainToken(node), try c.allocator.print(
                 "`{s}` is loaded before the call on the right runs, and the call is handed `{s}`: what it writes there is lost; name the call's result in a statement before",
@@ -82,11 +92,7 @@ fn read(tree: *const Ast, target: Ast.Node.Index) ?Place {
         switch (tree.nodeTag(at)) {
             .identifier => return place,
             .field_access => at = tree.nodeData(at).node_and_token[0],
-            .deref => {
-                at = tree.nodeData(at).node;
-                place.derefs[place.deref_count] = at;
-                place.deref_count += 1;
-            },
+            .deref => at = tree.nodeData(at).node,
             .array_access => {
                 const indexed, const index = tree.nodeData(at).node_and_node;
                 if (Written.mayRun(tree, index)) return null;
@@ -98,26 +104,59 @@ fn read(tree: *const Ast, target: Ast.Node.Index) ?Place {
     }
 }
 
-/// Whether `argument` hands a call the place `place` names, in one of the forms the file's
-/// comment lists.
-fn hands(tree: *const Ast, model: *const Model, place: *const Place, argument: Ast.Node.Index) bool {
+/// Whether each function `made` may call takes its argument at `position` (as the call writes
+/// them) by a pointer to a constant, optional or not (`*const T`, `[]const u8`): it writes nothing
+/// there. A callee or a parameter's type not known is no answer: false.
+fn onlyReads(c: *Context, made: Typed.calls.Call, position: usize) Context.Error!bool {
+    const functions: []const binding.Decl = switch (made.callee) {
+        .function => |*function| function[0..1],
+        .choice => |each| each,
+        .any => return false,
+    };
+    const received: usize = switch (made.receiver) {
+        .none => 0,
+        .bound => 1,
+        .unknown => return false,
+    };
+    for (functions) |function| {
+        const source = c.project.at(function.file);
+        const tree = &source.file.tree;
+        var buffer: [1]Ast.Node.Index = undefined;
+        const proto = tree.fullFnProto(&buffer, source.model.declarations[@backingInt(function.index)].node) orelse return false;
+        var parameters = proto.iterate(tree);
+        var at: usize = 0;
+        const written = while (parameters.next()) |parameter| : (at += 1) {
+            if (at == position + received) break parameter.type_expr orelse return false;
+        } else return false;
+        var held = Written.ungrouped(tree, written);
+        if (tree.nodeTag(held) == .optional_type) held = Written.ungrouped(tree, tree.nodeData(held).node);
+        const pointer = tree.fullPtrType(held) orelse return false;
+        if (pointer.const_token == null) return false;
+    }
+    return functions.len != 0;
+}
+
+/// The step of `place` that `argument` hands a call the memory of, in one of the forms the file's
+/// comment lists; null where it hands none.
+fn hands(tree: *const Ast, model: *const Model, place: *const Place, argument: Ast.Node.Index) ?usize {
     const handed = uncast(tree, argument);
     if (tree.nodeTag(handed) == .address_of) {
         const operand = Written.ungrouped(tree, tree.nodeData(handed).node);
-        for (place.steps[0..place.step_count]) |step| {
-            if (Written.sameTokens(tree, operand, step)) return true;
+        for (place.steps[0..place.step_count], 0..) |step, i| {
+            if (Written.sameTokens(tree, operand, step)) return i;
         }
-        return false;
+        return null;
     }
-    for (place.derefs[0..place.deref_count]) |pointer| {
-        if (Written.sameTokens(tree, handed, pointer)) return true;
+    for (place.steps[0..place.step_count], 0..) |step, i| {
+        if (tree.nodeTag(step) == .deref and Written.sameTokens(tree, handed, tree.nodeData(step).node)) return i;
     }
-    if (place.step_count < 2 or tree.nodeTag(handed) != .identifier) return false;
-    if (!Written.sameTokens(tree, handed, place.root())) return false;
-    const written = Written.typeOf(tree, model, place.root()) orelse return false;
-    const pointer = tree.fullPtrType(written) orelse return false;
+    if (place.step_count < 2 or tree.nodeTag(handed) != .identifier) return null;
+    if (!Written.sameTokens(tree, handed, place.root())) return null;
+    const written = Written.typeOf(tree, model, place.root()) orelse return null;
+    const pointer = tree.fullPtrType(written) orelse return null;
     // A slice's own `len` or `ptr` is in the name itself: the call is handed a copy of it.
-    return pointer.size == .one or place.step_count > 2 or tree.nodeTag(place.steps[0]) != .field_access;
+    if (pointer.size != .one and place.step_count == 2 and tree.nodeTag(place.steps[0]) == .field_access) return null;
+    return place.step_count - 2;
 }
 
 /// `argument` past parentheses and the casts that keep an address: `@as(T, a)`'s `a`, and the one
@@ -181,4 +220,14 @@ test "lost update: what the syntax does not show is not read" {
     try one_rule.expectFindings(check, "const W = struct { p: *u32 }; fn fw(w: W) u32 { w.p.* = 0; return 1; } pub fn g() u32 { var x: u32 = 1; x += fw(.{ .p = &x }); return x; }", 0);
     // An index that runs code is not read.
     try one_rule.expectFindings(check, "fn i() usize { return 0; } fn f(s: []u32) u32 { _ = s; return 1; } pub fn g(s: []u32) void { s[i()] += f(s); }", 0);
+}
+
+test "lost update: a call whose parameter points at a constant writes nothing there" {
+    try one_rule.expectFindings(check, "fn sum(s: []const u8) u8 { return s[0]; } pub fn g(b: []u8) void { b[0] ^= sum(b); }", 0);
+    try one_rule.expectFindings(check, "fn size(x: *const u32) u32 { return x.*; } pub fn g() u32 { var x: u32 = 1; x += size(&x); return x; }", 0);
+    try one_rule.expectFindings(check, "const S = struct { n: u32, fn of(k: u32, s: *const S) u32 { return s.n + k; } }; pub fn g(s: *S) void { s.n += S.of(1, s); }", 0);
+    try one_rule.expectFindings(check, "fn size(x: ?*const u32) u32 { return x.?.*; } pub fn g() u32 { var x: u32 = 1; x += size(&x); return x; }", 0);
+    // The other parameter is the constant one.
+    try one_rule.expectFindings(check, "fn f(a: *const u32, x: *u32) u32 { x.* = a.*; return 1; } pub fn g(a: *const u32) u32 { var x: u32 = 1; x += f(a, &x); return x; }", 1);
+    try one_rule.expectFindings(check, "pub fn g(f: *const fn (*u32) u32) u32 { var x: u32 = 1; x += f(&x); return x; }", 1);
 }

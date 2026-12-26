@@ -35,8 +35,7 @@
 const std = @import("std");
 const Context = @import("RuleContext.zig");
 const Model = @import("Model.zig");
-const Project = @import("Project.zig");
-const binding = @import("binding.zig");
+const CompileTimeCalls = @import("CompileTimeCalls.zig");
 const Rule = @import("Rule.zig").Rule;
 const syntax = @import("syntax.zig");
 const Typed = @import("Typed.zig");
@@ -73,7 +72,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                     .literal => {},
                 }
             }
-            if (c.functionHolding(c.file, node)) |declared| if (try self.compileTimeOnly(declared, 0)) continue;
+            if (c.functionHolding(c.file, node)) |declared| if (try CompileTimeCalls.only(c, declared)) continue;
             const message = switch (frame) {
                 .local => |local| blk: {
                     const name = model.declarations[@backingInt(local)].name;
@@ -148,90 +147,6 @@ const Walk = struct {
         const declared = self.c.functionHolding(self.c.file, self.tree.nodeData(function).node_and_node[1]) orelse return false;
         const record = self.model.declarations[@backingInt(declared.index)];
         return record.scope == self.model.root() and std.mem.eql(u8, record.name, "main");
-    }
-
-    /// Whether the program calls `function` at compile time alone: each use of it the run reads,
-    /// one at least, is a call in a container's declaration, under `comptime`, in a function
-    /// returning `type`, or in another such function (three deep). Its frame is comptime memory
-    /// then. A use that is no call may run it. A member of its name on a value of no known type shows
-    /// no use, as a decl literal's does (`literalNames`).
-    fn compileTimeOnly(self: Walk, function: binding.Decl, depth: u8) Context.Error!bool {
-        const c = self.c;
-        if (depth == 4) return false;
-        const name = c.project.at(function.file).model.declarations[@backingInt(function.index)].name;
-        const standard = try c.standard(function.file);
-        var called = false;
-        for (c.project.sources) |*source| {
-            if (source.input.kind == .zon or source.input.external) continue;
-            // Nothing of std names the program's functions.
-            if (!standard and try c.standard(source.id)) continue;
-            for (source.model.references) |reference| {
-                if (reference.unknown == .literal_context) {
-                    if (!try self.literalNames(source, reference.node, function, name)) continue;
-                } else if (source.id != function.file or reference.declaration != function.index) continue;
-                if (self.recursive(source, reference.node, function)) continue;
-                if (!try self.calledAtCompileTime(source, reference.node, depth)) return false;
-                called = true;
-            }
-            const tree = &source.file.tree;
-            for (tree.nodes.items(.tag), 0..) |tag, i| {
-                if (tag != .field_access) continue;
-                const node: Ast.Node.Index = @fromBackingInt(@intCast(i));
-                if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeData(node).node_and_token[1])), name)) continue;
-                switch (try c.definition(source.id, node)) {
-                    .decl => |decl| if (!std.meta.eql(decl, function)) continue,
-                    .none, .unknown => continue,
-                }
-                if (self.recursive(source, node, function)) continue;
-                if (!try self.calledAtCompileTime(source, node, depth)) return false;
-                called = true;
-            }
-        }
-        return called;
-    }
-
-    /// Whether the decl literal at `node` (`.init(n)`) names `function`, `name` its name: the type
-    /// its place gives it declares it. One whose place has no known type shows no use.
-    fn literalNames(self: Walk, source: *const Project.Source, node: Ast.Node.Index, function: binding.Decl, name: []const u8) Context.Error!bool {
-        const c = self.c;
-        const tree = &source.file.tree;
-        if (!std.mem.eql(u8, try binding.memberName(c.allocator, tree.tokenSlice(tree.nodeMainToken(node))), name)) return false;
-        const decls = switch (try c.literalDeclarations(source.id, node, name)) {
-            .decls => |decls| decls,
-            .unknown => return false,
-        };
-        for (decls) |decl| if (std.meta.eql(decl, function)) return true;
-        return false;
-    }
-
-    /// Whether the use of `function` at `node` is its own body's: it runs where the function does.
-    fn recursive(self: Walk, source: *const Project.Source, node: Ast.Node.Index, function: binding.Decl) bool {
-        const holder = self.c.functionHolding(source.id, node) orelse return false;
-        return std.meta.eql(holder, function);
-    }
-
-    /// Whether the use at `node` is the callee of a call evaluated at compile time.
-    fn calledAtCompileTime(self: Walk, source: *const Project.Source, node: Ast.Node.Index, depth: u8) Context.Error!bool {
-        const tree = &source.file.tree;
-        var at = source.model.parentOf(node) orelse return false;
-        var buffer: [1]Ast.Node.Index = undefined;
-        const call = tree.fullCall(&buffer, at) orelse return false;
-        if (call.ast.fn_expr != node) return false;
-        while (source.model.parentOf(at)) |parent| : (at = parent) {
-            switch (tree.nodeTag(parent)) {
-                .@"comptime" => return true,
-                .test_decl => return false,
-                .fn_decl => {
-                    const holder = self.c.functionHolding(source.id, node) orelse return false;
-                    return binding.typeFunction(self.c.project, holder) or try self.compileTimeOnly(holder, depth + 1);
-                },
-                else => {},
-            }
-            if (tree.fullVarDecl(parent)) |made| if (made.comptime_token != null) return true;
-            var members: [2]Ast.Node.Index = undefined;
-            if (tree.fullContainerDecl(&members, parent) != null) return true;
-        }
-        return true;
     }
 
     /// `written` and each part of it a literal puts in an aggregate or a choice gives, through

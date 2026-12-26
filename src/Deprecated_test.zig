@@ -67,6 +67,8 @@ test "Z011 reads a deprecation where the doc comment or a paragraph of it opens 
     const Case = struct { doc: []const u8, findings: usize };
     for ([_]Case{
         .{ .doc = "/// Parses the options, accepting both the current and the\n/// deprecated spelling of each flag.", .findings = 0 },
+        .{ .doc = "/// Deprecated names a file still spells.", .findings = 0 },
+        .{ .doc = "/// Deprecated since 0.17.", .findings = 1 },
         .{ .doc = "/// Says in the output where\n/// this function is deprecated.", .findings = 0 },
         .{ .doc = "/// deprecated: use `fresh`.", .findings = 1 },
         .{ .doc = "/// Parses the options.\n///\n/// deprecated, use `fresh`.", .findings = 1 },

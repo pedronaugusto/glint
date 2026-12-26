@@ -6,7 +6,8 @@
 //!   type is not written is not read.
 //! - `x = x`, a place assigned itself.
 //! - `a = b; b = a;` as consecutive statements: the swap written without a temporary, which
-//!   leaves both holding `b`.
+//!   leaves both holding `b`. Not where `b` names `a` (`x = parent[x]; parent[x] = x;`, `node =
+//!   node.next; node.next = node;`): the first store moves the place the second writes.
 //! An operand that may run code (a call, a dereference: `Written.mayRun`) or reads a member or an
 //! element through a pointer to volatile memory (`regs.status = regs.status`, which acknowledges a
 //! register's flags: `Written.steady`) is not read: two evaluations of it may differ. Only what is
@@ -59,6 +60,8 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                     if (Written.mayRun(tree, a) or Written.mayRun(tree, b)) continue;
                     if (Written.sameTokens(tree, a, b)) continue; // `x = x` is reported above.
                     if (!Written.sameTokens(tree, a, a2) or !Written.sameTokens(tree, b, b2)) continue;
+                    // `x = parent[x]; parent[x] = x;`: the first store moves the second place.
+                    if (names(tree, b, a)) continue;
                     if (!try Written.steady(c, rule, tree.nodeMainToken(second), first)) continue;
                     try c.at(rule, tree.nodeMainToken(second), "the second half of a swap written without a temporary: both places now hold the same value");
                 }
@@ -66,6 +69,19 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             else => {},
         }
     }
+}
+
+/// Whether the place `place` is written, token for token, inside `node`.
+fn names(tree: *const Ast, node: Ast.Node.Index, place: Ast.Node.Index) bool {
+    const opens = tree.firstToken(node);
+    const closes = tree.lastToken(node);
+    for (0..tree.nodes.len) |i| {
+        const part: Ast.Node.Index = @fromBackingInt(@intCast(i));
+        const at = tree.nodeMainToken(part);
+        if (at < opens or at > closes or tree.nodeTag(part) != tree.nodeTag(place)) continue;
+        if (Written.sameTokens(tree, part, place)) return true;
+    }
+    return false;
 }
 
 const one_rule = @import("one_rule_test.zig");
@@ -104,4 +120,13 @@ test "same operands: a member or an element read through a pointer to volatile m
     try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(r: *R) void { r.s = r.s; }", 1);
     try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f() void { var r: R = .{ .s = 1 }; r.s = r.s; }", 1);
     try one_rule.expectFindings(check, "const R = struct { s: u32 }; pub fn f(p: []const *R) void { p[0].s = p[0].s; }", 1);
+}
+
+test "same operands: a second place the first store moves is no swap" {
+    // The root of a set made its own parent, a node linked to itself, an index followed and marked.
+    try one_rule.expectFindings(check, "pub fn f(parent: []u32) u32 { var x: u32 = 3; x = parent[x]; parent[x] = x; return x; }", 0);
+    try one_rule.expectFindings(check, "const N = struct { next: *N }; pub fn f(first: *N) *N { var n: *N = first; n = n.next; n.next = n; return n; }", 0);
+    try one_rule.expectFindings(check, "const S = struct { i: u32, t: [4]u32 }; pub fn f(s: *S) void { s.i = s.t[s.i]; s.t[s.i] = s.i; }", 0);
+    // The first place names the second, which the first store leaves where it is.
+    try one_rule.expectFindings(check, "pub fn f(t: []u32) u32 { var i: u32 = 3; t[i] = i; i = t[i]; return i; }", 1);
 }

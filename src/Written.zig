@@ -30,6 +30,29 @@ pub fn typeOf(tree: *const Ast, model: *const Model, node: Ast.Node.Index) ?Ast.
     };
 }
 
+/// A type expression where it is written, or why it is not known.
+pub const TypeAt = union(enum) { at: struct { file: Project.FileId, node: Ast.Node.Index }, unknown: binding.Unknown };
+
+/// The type expression the constant that `node` of `file` names is written with (`Buffer`, of
+/// `const Buffer = [16]u8;`): one name's, so a caller that meets another name asks again. Unknown
+/// for a type parameter, a `var`, and any expression that is no name.
+pub fn typeNamed(c: *Context, file: Project.FileId, node: Ast.Node.Index) Context.Error!TypeAt {
+    const tree = &c.project.at(file).file.tree;
+    switch (tree.nodeTag(node)) {
+        .identifier, .field_access => {},
+        else => return .{ .unknown = .untyped },
+    }
+    const decl = switch (try c.definition(file, node)) {
+        .decl => |decl| decl,
+        .none => return .{ .unknown = .untyped },
+        .unknown => |why| return .{ .unknown = why },
+    };
+    const source = c.project.at(decl.file);
+    const constant = source.file.tree.fullVarDecl(source.model.declarations[@backingInt(decl.index)].node) orelse return .{ .unknown = .untyped };
+    if (source.file.tree.tokenTag(constant.ast.mut_token) != .keyword_const) return .{ .unknown = .untyped };
+    return .{ .at = .{ .file = decl.file, .node = constant.ast.init_node.unwrap() orelse return .{ .unknown = .untyped } } };
+}
+
 /// A primitive type by its spelling. Zig refuses a declaration that shadows a primitive's name,
 /// so the spelling is the type. `sized` is an integer of a width the spelling states (`u32`,
 /// `i7`); `integer` one whose width depends on the target or the C ABI (`usize`, `c_int`) or is
