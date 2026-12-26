@@ -1,4 +1,4 @@
-// A012 (opt-in): std's namespace an unrolled loop's capture, its unbounded list made: a finding.
+// A012 (opt-in): std's namespace an unrolled loop's capture, its unbounded list made: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn f() usize {

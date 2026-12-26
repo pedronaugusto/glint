@@ -1,4 +1,4 @@
-// A008: std's crypto an element of tuples joined by ++, its hand wipe called: a finding.
+// A008: std's crypto an element of tuples joined by ++, its hand wipe called: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 const both = .{std.mem} ++ .{std.crypto};

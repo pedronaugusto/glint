@@ -1,4 +1,4 @@
-// A007: std's atomic an element of tuples joined by ++, its raw cell made: a finding.
+// A007: std's atomic an element of tuples joined by ++, its raw cell made: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 const both = .{std.mem} ++ .{std.atomic};

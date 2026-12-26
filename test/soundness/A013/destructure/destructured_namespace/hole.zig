@@ -1,4 +1,4 @@
-// A013: std's debug namespace named by a destructure, its assert called: a finding.
+// A013: std's debug namespace named by a destructure, its assert called: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn f(n: u32) u32 {

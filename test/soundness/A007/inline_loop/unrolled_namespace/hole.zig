@@ -1,4 +1,4 @@
-// A007: std's atomic an unrolled loop's capture, its raw cell made through it: a finding.
+// A007: std's atomic an unrolled loop's capture, its raw cell made through it: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn make() u32 {

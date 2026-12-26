@@ -1,4 +1,4 @@
-// A007: std's atomic named by a destructure, its raw cell reached through it: a finding.
+// A007: std's atomic named by a destructure, its raw cell reached through it: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 pub fn make() u32 {

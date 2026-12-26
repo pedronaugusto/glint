@@ -1,4 +1,4 @@
-// A013: std's debug namespace converted to a type by @as, its assert called: a finding.
+// A013: std's debug namespace converted to a type by @as, its assert called: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 const ns = @as(type, std.debug);

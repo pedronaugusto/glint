@@ -1,4 +1,4 @@
-// A013: std's debug namespace captured from an optional, its assert called: a finding.
+// A013: std's debug namespace captured from an optional, its assert called: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 const held: ?type = std.debug;

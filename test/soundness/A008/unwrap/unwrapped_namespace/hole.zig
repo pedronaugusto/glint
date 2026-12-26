@@ -1,4 +1,4 @@
-// A008: std's crypto unwrapped from an optional by .?, its hand wipe called: a finding.
+// A008: std's crypto unwrapped from an optional by .?, its hand wipe called: counted, never a pass.
 const aegis = @import("aegis");
 const std = @import("std");
 const held: ?type = std.crypto;
