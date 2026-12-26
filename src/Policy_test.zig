@@ -126,7 +126,7 @@ test "a document glint cannot hold is refused whole, and says where or what" {
 test "a manifest Zig would refuse is refused; with none every file is held to what ships, and that is said once" {
     var diagnostics: Policy.Diagnostics = .init(testing.allocator);
     defer diagnostics.deinit();
-    for ([_][]const u8{ ".{ .name = ", ".{ .name = .a }", ".{ .paths = 1 }", "\xff" }) |bad| {
+    for ([_][]const u8{ ".{ .name = ", ".{ .name = .a }", ".{ .paths = 1 }", ".{ .name = \"\\ld\", .paths = .{\"\"} }", "\xff" }) |bad| {
         const before = diagnostics.items().len;
         try testing.expectError(error.InvalidConfiguration, Policy.read(testing.allocator, null, bad, .{ .diagnostics = &diagnostics }));
         try testing.expectEqual(before + 1, diagnostics.items().len);

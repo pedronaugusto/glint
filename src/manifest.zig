@@ -1,13 +1,22 @@
 //! A `build.zig.zon` as `Package` and `Policy` read it.
 const std = @import("std");
 
-/// `.paths` alone, required, as Zig requires it: `said` is what is wrong and where, as
-/// `1:14: error: ...`.
-pub fn shipped(a: std.mem.Allocator, manifest: []const u8, said: *[]const u8) error{ InvalidManifest, OutOfMemory }![]const []const u8 {
+/// What a manifest says of its package, each field as `Package` has it.
+pub const Manifest = struct { name: []const u8 = "", fingerprint: ?u64 = null, paths: []const []const u8 = &.{} };
+
+/// Reads `manifest`, the one way for `Package` and `Policy`: every field is read whoever asks, so an
+/// invalid one is refused for both. `said` is what is wrong and where, as `1:14: error:
+/// ...`. `.paths` that is missing or no list of strings is refused where it is `required`, as Zig
+/// requires it, and else none.
+pub fn read(a: std.mem.Allocator, manifest: []const u8, paths: enum { required, optional }, said: *[]const u8) Tree.Error!Manifest {
     const tree: Tree = try .init(a, manifest, said);
     const all = try tree.fields(tree.root()) orelse return tree.refuse(tree.root(), "expected a struct");
-    const paths = try tree.field(all, "paths") orelse return tree.refuse(tree.root(), "missing required field paths");
-    return try tree.strings(paths) orelse tree.refuse(paths, "expected a list of strings");
+    var found: Manifest = .{};
+    if (try tree.field(all, "name")) |value| found.name = try tree.enumLiteral(value) orelse try tree.string(value) orelse "";
+    if (try tree.field(all, "fingerprint")) |value| found.fingerprint = tree.unsigned(value);
+    const listed = try tree.field(all, "paths") orelse return if (paths == .required) tree.refuse(tree.root(), "missing required field paths") else found;
+    found.paths = try tree.strings(listed) orelse if (paths == .required) return tree.refuse(listed, "expected a list of strings") else &.{};
+    return found;
 }
 
 /// A manifest's syntax tree, on an arena. The manifest is read from Zig's syntax tree, as Zig
@@ -165,7 +174,7 @@ pub const Tree = struct {
     }
 };
 
-test "what is wrong with .paths is said where it is" {
+test "what is wrong with a manifest is said where it is" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     for ([_][2][]const u8{
@@ -173,9 +182,11 @@ test "what is wrong with .paths is said where it is" {
         .{ ".{ .name = .a }", "1:1: error: missing required field paths" },
         .{ ".{\n .paths = .{\"\"},\n .paths = .{\"\"} }", "3:11: error: a field given twice" },
         .{ ".{ .name = ", "1:12: error: expected expression, found 'EOF'" },
+        // Refused for the name, which Zig refuses too, though only the paths are asked for.
+        .{ ".{ .name = \"\\ld\", .paths = .{\"\"} }", "1:12: error: an invalid string" },
     }) |case| {
         var said: []const u8 = "";
-        try std.testing.expectError(error.InvalidManifest, shipped(arena.allocator(), case[0], &said));
+        try std.testing.expectError(error.InvalidManifest, read(arena.allocator(), case[0], .required, &said));
         try std.testing.expectEqualStrings(case[1], said);
     }
 }

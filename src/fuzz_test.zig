@@ -178,7 +178,9 @@ test "fuzz: a package's manifest" {
         ".{ .name = ",
     };
     try Mutated(2048, manifested).examples(examples);
-    try shakedown.check(std.testing.allocator, examples, Mutated(2048, manifested).body, Mutated(2048, manifested).reach);
+    // A name whose escape is none, `"\ld"`: Zig refuses it, and a policy did not read it.
+    const kept: shakedown.CheckOptions = .{ .reach = Mutated(2048, manifested).reach.reach, .regressions = &.{"0:1:2:5:0:0:c:5c"} };
+    try shakedown.check(std.testing.allocator, examples, Mutated(2048, manifested).body, kept);
 }
 
 fn indexed(bytes: []const u8) anyerror!bool {

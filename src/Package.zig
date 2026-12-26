@@ -2,7 +2,6 @@
 //! editor.
 const std = @import("std");
 const manifests = @import("manifest.zig");
-const Tree = manifests.Tree;
 const Package = @This();
 
 /// The name; empty where the manifest writes none.
@@ -13,16 +12,11 @@ fingerprint: ?u64 = null,
 paths: []const []const u8 = &.{},
 
 /// Reads `manifest`; what is returned is on `a`. `InvalidManifest`: it is no manifest Zig's parser
-/// reads as a struct (`Tree`).
+/// reads as a struct, or a field read here is given twice or holds an invalid name or string.
 pub fn read(a: std.mem.Allocator, manifest: []const u8) error{ InvalidManifest, OutOfMemory }!Package {
     var said: []const u8 = "";
-    const tree: Tree = try .init(a, manifest, &said);
-    const all = try tree.fields(tree.root()) orelse return error.InvalidManifest;
-    var package: Package = .{};
-    if (try tree.field(all, "name")) |value| package.name = try tree.enumLiteral(value) orelse try tree.string(value) orelse "";
-    if (try tree.field(all, "fingerprint")) |value| package.fingerprint = tree.unsigned(value);
-    if (try tree.field(all, "paths")) |value| package.paths = try tree.strings(value) orelse &.{};
-    return package;
+    const found = try manifests.read(a, manifest, .optional, &said);
+    return .{ .name = found.name, .fingerprint = found.fingerprint, .paths = found.paths };
 }
 
 test "a manifest gives the package's name, fingerprint and paths, each where it is written" {
@@ -75,10 +69,10 @@ test "a manifest is read as Zig reads it: what Package does not read is parsed a
             const package = try read(a, case[0]);
             try std.testing.expectEqualStrings("p", package.name);
             try std.testing.expectEqualDeep(@as([]const []const u8, &.{"src"}), package.paths);
-            try std.testing.expectEqualDeep(package.paths, try manifests.shipped(a, case[0], &said));
+            try std.testing.expectEqualDeep(package.paths, (try manifests.read(a, case[0], .required, &said)).paths);
         } else {
             try std.testing.expectError(error.InvalidManifest, read(a, case[0]));
-            try std.testing.expectError(error.InvalidManifest, manifests.shipped(a, case[0], &said));
+            try std.testing.expectError(error.InvalidManifest, manifests.read(a, case[0], .required, &said));
             try std.testing.expect(said.len != 0);
         }
     }

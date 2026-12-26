@@ -218,11 +218,11 @@ fn readManifest(told: *Told, state: *State, a: Allocator, manifest: ?[]const u8)
     };
     if (!std.unicode.utf8ValidateSlice(bytes)) return told.refuse(.manifest, "not UTF-8", .{});
     var said: []const u8 = "";
-    const paths = manifest_reader.shipped(a, bytes, &said) catch |err| switch (err) {
+    const package = manifest_reader.read(a, bytes, .required, &said) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.InvalidManifest => return told.refuse(.manifest, "{s}:{s}", .{ manifest_path, said }),
     };
-    state.shipped = try allResolved(a, paths);
+    state.shipped = try allResolved(a, package.paths);
 }
 
 fn readLevels(told: *Told, state: *State, a: Allocator, given: Document) error{OutOfMemory}!void {
