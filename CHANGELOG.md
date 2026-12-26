@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `addCompiledRoots` compiles a root for x86_64 on any system, where it refused all but Linux: configure with `-Dtarget=x86_64-windows -Dofmt=elf`, and give `--compiled` each system's roots in one run. A root in another object format fails the step, which says so.
+
 ### Fixed
 
 - `--compiled` refuses an ELF built for another machine than x86_64 (`NotX86_64`), and says how to build one it reads. An arm64 object was read with the offsets between its sections left at zero, so its types were wrong without a word.

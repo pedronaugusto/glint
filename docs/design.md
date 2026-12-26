@@ -316,8 +316,9 @@ expression, read by the readers an untyped `.{ ... }` literal written in place g
 gives it its type (`const k: K = @import("k.zon")` is a `K`).
 
 **Types from the compiler.** Given the binaries the package's build compiled (`--compiled BINARY`, repeated:
-a root built with Zig's self-hosted x86_64 backend, `-fno-llvm -fno-lld`, its files named relative to the
-package; roots are x86_64-linux only), a site's types are the compiler's:
+a root built with Zig's self-hosted x86_64 backend, `-ofmt=elf -fno-llvm -fno-lld`, its files named relative to
+the package; roots are x86_64 ELF objects, of any system, and one of another machine is refused), a site's types
+are the compiler's, those of each system whose root holds it:
 
 - The reader (`src/compiled/zig-0.17/Dwarf.zig`, one directory per Zig version) reads the ELF's `.debug_info`,
   `.debug_abbrev`, string sections and line programs' file tables as untrusted input: every count and offset

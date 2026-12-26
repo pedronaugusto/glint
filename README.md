@@ -51,8 +51,8 @@ glint --completions zsh > ~/.zfunc/_glint   # bash, zsh, fish or powershell
 ```
 
 Types come from compiled roots, `--compiled BINARY` (repeated): an object the package's build compiled for
-x86_64 Linux with Zig's self-hosted backend (`-fno-llvm -fno-lld`), whose DWARF gives each local's and
-parameter's type and says which functions were compiled. A rule that needs a site's type, a ban or
+x86_64, on any system, with Zig's self-hosted backend (`-ofmt=elf -fno-llvm -fno-lld`), whose DWARF gives each
+local's and parameter's type and says which functions were compiled. A rule that needs a site's type, a ban or
 hygiene, counts it as not reached where no root holds the function. A run without roots decides no typed
 site, and its report says how many each rule left. A package makes them in its build.zig, a root for each test and
 each program:
@@ -61,7 +61,9 @@ each program:
 _ = @import("glint").addCompiledRoots(b, &.{.{ .name = "tests", .module = tests.root_module }});
 ```
 
-`zig build compiled-roots -Dtarget=x86_64-linux` then installs `zig-out/compiled-roots/0-tests.o`. preflight's lint
+`zig build compiled-roots -Dtarget=x86_64-linux` then installs `zig-out/compiled-roots/0-tests.o`. Code for
+another system is typed by that system's roots, given in the same run: `-Dtarget=x86_64-windows -Dofmt=elf --prefix
+windows` installs Windows's under `windows/compiled-roots`. A site two systems type apart has both types. preflight's lint
 collects a package's roots by itself: every test, every module the package exports and every artifact it builds for
 x86_64 Linux, each public container reached, and its build scripts. Code for another system or architecture,
 and a generic function nothing instantiates, no root compiles: its sites are not reached, as they are for the

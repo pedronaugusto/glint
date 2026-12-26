@@ -202,6 +202,22 @@ pub fn dev(b: *std.Build, tools: type) void {
     // `addCompiledRoots`, over a test root and a plain one, both of the target glint reads.
     const plain = b.createModule(.{ .root_source_file = p.path("examples/plain.zig"), .target = linux, .optimize = .debug });
     helper_check.dependOn(addCompiledRoots(b, &.{ .{ .name = "plain-tests", .module = plain }, .{ .name = "plain", .module = plain, .tests = false } }));
+    // The same root for the other systems a package has code for, as ELF: glint reads the three
+    // systems' objects in one run.
+    const systems = b.addRunArtifact(executable);
+    systems.addArgs(&.{ "--only", "P007" });
+    for ([_]std.Target.Os.Tag{ .linux, .windows, .macos }) |os| {
+        const built: CompiledRoot = .{ .name = b.fmt("plain-{t}", .{os}), .module = b.createModule(.{
+            .root_source_file = p.path("examples/plain.zig"),
+            .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = os, .ofmt = .elf }),
+            .optimize = .debug,
+        }) };
+        if (unreadable(b, built)) |why| helper_check.dependOn(&b.addFail(b.fmt("{s} {s}", .{ built.name, why })).step);
+        systems.addArg("--compiled");
+        systems.addFileArg(compiledObject(b, built).getEmittedBin());
+    }
+    systems.addFileArg(p.path("examples/plain.zig"));
+    helper_check.dependOn(&systems.step);
     helper_check.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = p.path("examples/plain.zig"), .target = tools.preflight.toolTarget(b) }) })).step);
     // The project linter on each test platform, over a file its rule passes, which imports
     // nothing a run would have to map.
@@ -426,7 +442,7 @@ pub fn addLinter(b: *std.Build, dependency: *std.Build.Dependency, options: Lint
 pub const CompiledRoot = struct {
     /// What its file is named by, after its number.
     name: []const u8,
-    /// Made for x86_64 Linux, with its debug information.
+    /// Made for x86_64, on any system, as an ELF, with its debug information.
     module: *std.Build.Module,
     /// Whether its `test` blocks are compiled, as a test's root is; else the module as an object.
     tests: bool = true,
@@ -436,8 +452,11 @@ pub const CompiledRoot = struct {
 };
 /// Declares the step `compiled-roots`, or adds to it: each root compiled as an object by Zig's own
 /// backend, whose DWARF glint reads types from (`--compiled`), never linked or run, and installed as
-/// `compiled-roots/<n>-<name>.o`. Run it with `-Dtarget=x86_64-linux`: configured for another
-/// target, or stripped, a root fails the step by its name, and no other step.
+/// `compiled-roots/<n>-<name>.o`. Run it with `-Dtarget=x86_64-linux`, and once more for each other
+/// system the package has code for, into a prefix of its own (`-Dtarget=x86_64-windows -Dofmt=elf
+/// --prefix DIR`): only a system's own compilation types its code, and glint reads them together.
+/// Configured for another machine or object format, or stripped, a root fails the step by its name,
+/// and no other step.
 pub fn addCompiledRoots(b: *std.Build, given: []const CompiledRoot) *std.Build.Step {
     // One step for every caller: a package's own roots and those a tool of its build adds.
     const step = if (b.top_level_steps.get(roots.step_name)) |top| &top.step else b.step(roots.step_name, "Compile the roots glint reads types from (run with -Dtarget=x86_64-linux)");
@@ -456,7 +475,8 @@ pub fn addCompiledRoots(b: *std.Build, given: []const CompiledRoot) *std.Build.S
 fn unreadable(b: *std.Build, root: CompiledRoot) ?[]const u8 {
     const resolved = root.module.resolved_target orelse return "names no target: give its module one, x86_64-linux in this step";
     const target = resolved.result;
-    if (target.cpu.arch != .x86_64 or target.os.tag != .linux) return b.fmt("is built for {t}-{t}: configure with -Dtarget=x86_64-linux", .{ target.cpu.arch, target.os.tag });
+    if (target.cpu.arch != .x86_64) return b.fmt("is built for {t}-{t}: configure with -Dtarget=x86_64-linux", .{ target.cpu.arch, target.os.tag });
+    if (target.ofmt != .elf) return b.fmt("is built for x86_64-{t} as {t}: add -Dofmt=elf, the one format glint reads", .{ target.os.tag, target.ofmt });
     if (root.module.strip orelse false) return "is stripped: its debug information is what glint reads";
     return null;
 }
