@@ -152,11 +152,20 @@ pub fn castType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.I
     if (!try self.reached(file, node)) return .{ .unknown = .not_reached };
     return self.typed().castType(file, node);
 }
-/// The compile-time value at `node`, null where it is not fixed there or not reached
-/// (`Typed.comptimeValue`).
-pub fn comptimeValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!?Typed.Comptime {
-    if (!try self.reached(file, node)) return null;
-    return self.typed().comptimeValue(file, node);
+/// What a site is fixed to at compile time (`comptimeValue`).
+pub const ComptimeValue = union(enum) {
+    value: Typed.Comptime,
+    /// Fixed by nothing the source writes there: only the compilation or the running program has it.
+    open,
+    /// Code no compiled root holds, with the value the source writes there, if any: by it a rule
+    /// tells whether the site is one it looks for, to count it, never to decide it.
+    not_reached: ?Typed.Comptime,
+};
+/// The compile-time value at `node` (`Typed.comptimeValue`).
+pub fn comptimeValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!ComptimeValue {
+    const written = try self.typed().comptimeValue(file, node);
+    if (!try self.reached(file, node)) return .{ .not_reached = written };
+    return if (written) |value| .{ .value = value } else .open;
 }
 /// The field name a builtin's argument spells (`Typed.fieldName`).
 pub fn fieldName(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!Typed.FieldName {

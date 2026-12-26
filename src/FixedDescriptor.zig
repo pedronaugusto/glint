@@ -33,15 +33,21 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         if (call.ast.params.len < 2) continue;
         // Cheap first: the number, then whose function it is.
         const number = (try fixedNumber(c, call.ast.params[1])) orelse continue;
-        if (number <= last_stream or !try duplicates(c, rule, made)) continue;
+        if (number.value <= last_stream or !try duplicates(c, rule, made)) continue;
         if (try becomesAnother(c, made.node)) continue;
         const token = tree.lastToken(made.callee_expr);
-        try c.at(rule, token, try c.allocator.print("`{s}` onto descriptor {d} closes whatever the process holds there: take the lowest free number from {d} with `fcntl` and `F.DUPFD_CLOEXEC`", .{ tree.tokenSlice(token), number, number }));
+        if (!number.reached) {
+            try c.undecidedAt(rule, token, .not_reached);
+            continue;
+        }
+        try c.at(rule, token, try c.allocator.print("`{s}` onto descriptor {d} closes whatever the process holds there: take the lowest free number from {d} with `fcntl` and `F.DUPFD_CLOEXEC`", .{ tree.tokenSlice(token), number.value, number.value }));
     }
 }
 
-/// The number `node` is where the source fixes it.
-fn fixedNumber(c: *Context, node: Ast.Node.Index) Context.Error!?i128 {
+/// The number `node` is where the source fixes it. One the file itself writes or names is syntax,
+/// read in every file; `reached` is false for one only another file names, asked in code no
+/// compiled root holds.
+fn fixedNumber(c: *Context, node: Ast.Node.Index) Context.Error!?struct { value: i128, reached: bool } {
     const source = c.project.at(c.file);
     const tree = &source.file.tree;
     var at = Written.ungrouped(tree, node);
@@ -51,9 +57,14 @@ fn fixedNumber(c: *Context, node: Ast.Node.Index) Context.Error!?i128 {
         if (args.len != 2) return null;
         at = args[1];
     }
-    if (Written.constantInteger(tree, &source.model, at)) |number| return std.math.cast(i128, number);
-    const value = (try c.comptimeValue(c.file, at)) orelse return null;
-    return if (value == .integer) value.integer else null;
+    if (Written.constantInteger(tree, &source.model, at)) |number| return .{ .value = std.math.cast(i128, number) orelse return null, .reached = true };
+    const fixed = try c.comptimeValue(c.file, at);
+    const value = switch (fixed) {
+        .value => |value| value,
+        .open => return null,
+        .not_reached => |written| written orelse return null,
+    };
+    return if (value == .integer) .{ .value = value.integer, .reached = fixed == .value } else null;
 }
 
 /// Whether the call is one of `duplicators`, in some build at least, or the program's own

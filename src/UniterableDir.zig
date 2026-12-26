@@ -187,8 +187,14 @@ fn opensUniterable(c: *Context, rule: Rule, options: Ast.Node.Index, nested: boo
             if (nested) {
                 if (try Governed.isStd(c, decl, open_options) == .yes) return opensUniterable(c, rule, Written.ungrouped(tree, field), false);
             } else if (try Governed.isStd(c, decl, iterate) == .yes) {
-                const value = (try c.comptimeValue(c.file, field)) orelse return false;
-                return value == .boolean and !value.boolean;
+                switch (try c.comptimeValue(c.file, field)) {
+                    .value => |value| return value == .boolean and !value.boolean,
+                    .open => return false,
+                    .not_reached => {
+                        try c.undecidedAt(rule, tree.firstToken(field), .not_reached);
+                        return false;
+                    },
+                }
             }
         }
     }

@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Breaking
+
+- `RuleContext.comptimeValue`, which a project's own rule calls, answers a `RuleContext.ComptimeValue`, where it answered an optional value: `value` holds the value, `open` is a site the source fixes no value at, and `not_reached` is code no compiled root holds, with what the source writes there. Null meant either of the last two, so a rule passed unreached code without counting it: `switch` on the answer, and give a `not_reached` site the rule looks for to `undecidedAt` or `unknownAt`.
+
 ### Fixed
 
 - Wrong reports, each gone:
@@ -18,6 +22,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
   - Z057 leaves a call whose function takes the place by a pointer to a constant, which writes nothing there.
 - A rule a package declares for a replaced type (aegis's A008) no longer counts an operand of a comparison of types it cannot read (`K.SecretKey != T` of a type parameter `K`): Zig compares a type only with a type, so no value is held there.
 - A run over a large package with nothing compiled ends: what else a declaration is called is read once a run, not again at each call that does not resolve. relic's 582 files take 2 minutes, where the run had not ended after 25.
+- A site in code no compiled root holds is counted not reached where its rule reads a constant first, as the README says of every rule: Z039's comparison with `0`, and Z060's descriptor whose number another file names, were passed without a word. Without compiled roots, Z039 counts a value whose type is written by another name (`x: Word`) too.
 
 ## [0.11.1] - 2026-12-26
 

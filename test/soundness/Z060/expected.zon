@@ -3,4 +3,8 @@
     // in a const. Other rows carry no case of it.
     .no_hole = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .aggregate, .memory, .branch, .unwrap },
     .no_twin = .{ .destructure, .capture, .field, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .aggregate, .memory, .unwrap },
+    // A function no build compiles, whose call nothing resolves.
+    .not_reached = .{
+        "assignment/unreached_number_of_another_file/hole.zig",
+    },
 }

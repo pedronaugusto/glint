@@ -103,24 +103,23 @@ fn writeOnly(c: *Context, options: Ast.Node.Index) Context.Error!union(enum) { n
             .unknown => |why| return .{ .unknown = why },
         };
         if (try isAny(c, decls, create_read)) {
-            const value = try c.comptimeValue(c.file, field);
-            read = if (value != null and value.? == .boolean) value.?.boolean else null;
+            read = switch (try c.comptimeValue(c.file, field)) {
+                .value => |value| if (value == .boolean) value.boolean else null,
+                .open => null,
+                .not_reached => return .{ .unknown = .not_reached },
+            };
         } else if (try isAny(c, decls, open_mode)) {
             has_mode = true;
-            mode = try modeIsWriteOnly(c, field);
+            mode = switch (try c.comptimeValue(c.file, field)) {
+                .value => |value| if (value == .tag) try Governed.stdTag(c, field, value, write_only, false) else null,
+                .open => null,
+                .not_reached => return .{ .unknown = .not_reached },
+            };
         }
     }
     // `.mode` belongs to openFile's options, `.read` to createFile's: the literal says which.
     if (has_mode) return if (mode == true) .{ .opened = .opened } else .no;
     return if (read == false) .{ .opened = .created } else .no;
-}
-
-/// Whether the `mode` a field sets is std's `write_only`, fixed at compile time; null where it is
-/// not fixed or its tag does not resolve.
-fn modeIsWriteOnly(c: *Context, value: Ast.Node.Index) Context.Error!?bool {
-    const fixed = (try c.comptimeValue(c.file, value)) orelse return null;
-    if (fixed != .tag) return null;
-    return Governed.stdTag(c, value, fixed, write_only, false);
 }
 
 /// Whether any of `decls` is std's declaration at `path`.

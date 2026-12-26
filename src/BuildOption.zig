@@ -42,9 +42,11 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
                 },
             };
             // A mode fixed at compile time (`.ReleaseFast`, or a `const` holding one) is hard-coded.
-            if (reads_optimize and try isAny(c, decls, "Build.Module.CreateOptions.optimize") and try c.comptimeValue(c.file, field) != null) {
-                try c.at(rule, tree.firstToken(field), "a module built with a hard-coded optimize mode where the script reads -Doptimize (standardOptimizeOption): this module ignores it");
-            }
+            if (reads_optimize and try isAny(c, decls, "Build.Module.CreateOptions.optimize")) switch (try c.comptimeValue(c.file, field)) {
+                .value => try c.at(rule, tree.firstToken(field), "a module built with a hard-coded optimize mode where the script reads -Doptimize (standardOptimizeOption): this module ignores it"),
+                .open => {},
+                .not_reached => try c.undecidedAt(rule, tree.firstToken(field), .not_reached),
+            };
             if (reads_target and try isAny(c, decls, "Build.Module.CreateOptions.target") and syntax.written(tree, Written.ungrouped(tree, field)) and try Governed.stdCall(c, Written.ungrouped(tree, field), "Build.resolveTargetQuery") == .yes) {
                 try c.at(rule, tree.firstToken(field), "a module built for a hard-coded target where the script reads -Dtarget (standardTargetOptions): this module ignores it");
             }

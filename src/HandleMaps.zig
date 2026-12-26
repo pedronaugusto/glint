@@ -183,7 +183,11 @@ fn issued(c: *Context, at: Ast.Node.Index, key: Ast.Node.Index) Context.Error!bo
         const step = syntax.assignment(tree, node) orelse continue;
         const operator = step.operator orelse continue;
         if (operator != .add and operator != .add_wrap) continue;
-        const by = try c.comptimeValue(c.file, step.value) orelse continue;
+        const by = switch (try c.comptimeValue(c.file, step.value)) {
+            .value => |value| value,
+            // Not reached: `issuedKeys` counted the insert, which is in the same function.
+            .open, .not_reached => continue,
+        };
         if (by != .integer or by.integer <= 0) continue;
         if (try c.samePlace(c.file, step.target, counter) == .yes) return true;
     }

@@ -112,23 +112,25 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
             if (args.len != 1) continue;
             // The mode is a compile-time value, read as the program fixes it: written (`.optimized`),
             // through a constant holding it, or by its full name (`std.builtin.FloatMode.optimized`).
-            if (try c.comptimeValue(c.file, args[0])) |mode| {
+            switch (try c.comptimeValue(c.file, args[0])) {
                 // The mode std's `FloatMode` names, the place the builtin fixes.
-                switch (try Governed.stdTag(c, args[0], mode, "builtin.FloatMode.optimized", true) orelse {
+                .value => |mode| switch (try Governed.stdTag(c, args[0], mode, "builtin.FloatMode.optimized", true) orelse {
                     try c.unknownAt(rule, token, .unresolved);
                     continue;
                 }) {
                     true => try c.at(rule, token, "@setFloatMode(.optimized): float results no build checks; only a measured hot loop validated at its boundary"),
                     false => {},
-                }
-                continue;
+                },
+                // Not fixed where it is written: a `comptime` parameter's is the instantiation's to
+                // decide; anything else (a build's choice) glint does not read, and says so.
+                .open => {
+                    var root = args[0];
+                    while (tree.nodeTag(root) == .field_access) root = tree.nodeData(root).node_and_token[0];
+                    const value = try c.resolveIn(c.file, args[0]);
+                    try c.unknownAt(rule, token, if (c.comptimeParameter(c.file, root)) .generic else if (value == .unknown) value.unknown else .unsupported);
+                },
+                .not_reached => try c.unknownAt(rule, token, .not_reached),
             }
-            // Not fixed where it is written: a `comptime` parameter's is the instantiation's to
-            // decide; anything else (a build's choice) glint does not read, and says so.
-            var root = args[0];
-            while (tree.nodeTag(root) == .field_access) root = tree.nodeData(root).node_and_token[0];
-            const value = try c.resolveIn(c.file, args[0]);
-            try c.unknownAt(rule, token, if (c.comptimeParameter(c.file, root)) .generic else if (value == .unknown) value.unknown else .unsupported);
         }
     }
     const model = &c.project.at(c.file).model;
