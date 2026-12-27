@@ -28,6 +28,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Fixed
 
 - A function's inferred error set that the compilation left as `anyerror`, before it had settled it, is no longer read as an `anyerror` the source wrote: the type reader gives it by its function's name (`error_set`), as which errors it holds is not known. No rule reported by it.
+- The 0.11.0 section says aegis declares the layouts of vocabulary version 3 in its `lint_rules`. It declares none.
 
 ## [0.13.0] - 2026-12-27
 
