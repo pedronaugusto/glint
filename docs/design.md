@@ -268,6 +268,9 @@ references by their spelling in the AST (`binding.zig`, lexical scope alone) and
 compiler (below); what it cannot answer stays unknown, and no rule takes an unknown for a
 finding. A site no compiled root holds is counted for every rule; any other unknown is, under a ban, counted
 outside its language or a run error (`Context.unknownAt`), and under hygiene silent (`Context.undecidedAt`). Reports are text, JSON version 1, or SARIF 2.1.0, ordered deterministically.
+Text has two forms: `text`, for a reader, shows under each finding its line of source with the place marked, and
+`line` is one line a finding, for an editor or a log. Colour is written to a terminal alone, and not where `NO_COLOR`
+is set; what of a source line a terminal would obey (a control character, a mark that turns text around) is a `?`.
 
 **Unknowns.** What the reader cannot answer carries its reason, and the reason says whether the run is incomplete
 (`failure`: glint's own, on code the run holds whole) or the value is outside every ban's language by

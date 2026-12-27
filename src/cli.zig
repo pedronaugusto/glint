@@ -400,7 +400,7 @@ pub const Arguments = struct {
             .disable = .{ .value_name = "ID", .section = "Rules", .help = "Leave this rule out, repeated" },
             .rules = .{ .negatable = false, .section = "Rules", .help = "List every rule with its level (gate, report or off) under these options, its kind and what it finds, and check nothing; with files, the rules the packages they import declare too" },
             .explain = .{ .value_name = "ID", .section = "Rules", .help = "Say what this rule claims, what it reads and what it leaves, with its level here and under each profile, and check nothing; a package's rule is read with a file that imports the package" },
-            .format = .{ .help = "How the report is written" },
+            .format = .{ .help = "How the report is written: text shows each finding's line of source with its place marked, line is one line a finding, for editors and logs" },
             .max_line_length = .{ .value_name = "N", .help = "The line length Z024's readability report allows, in bytes; 100 by default" },
             .max_function_lines = .{ .value_name = "N", .help = "The lines P003 allows a function; 120 by default" },
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
@@ -607,7 +607,18 @@ pub const Options = struct {
     /// written: a caller that shows fixes (glint's soundness suite holds a hole's to the case's
     /// `fixed.zig`).
     fixed: ?*Fixed = null,
+    /// Whether the text report has a terminal's colours: what `colours` says of the file the report
+    /// goes to.
+    colour: bool = false,
 };
+
+/// Whether a report written to `file` has colours: it is a terminal that takes them, and `NO_COLOR` is
+/// not set, or is empty (no-color.org).
+pub fn colours(io: std.Io, file: std.Io.File, environ: *const std.process.Environ.Map) std.Io.Cancelable!bool {
+    const refused_colour = if (environ.get("NO_COLOR")) |value| value.len != 0 else false;
+    // Windows's old console takes a call for each colour, not text: it has none.
+    return try std.Io.Terminal.Mode.detect(io, file, refused_colour, false) == .escape_codes;
+}
 
 /// The files a run's fixes make, each made on `gpa`.
 pub const Fixed = struct {
@@ -918,7 +929,10 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     defer report.deinit();
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
-    try report.write(&rendered.writer, &project, configured.format);
+    if (configured.format == .text)
+        try report.writeText(&rendered.writer, &project, .{ .colour = setup.colour })
+    else
+        try report.write(&rendered.writer, &project, configured.format);
     const bytes = rendered.written();
     try writer.writeAll(bytes);
     try writer.flush();

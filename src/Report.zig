@@ -3,6 +3,8 @@ const std = @import("std");
 const release = @import("release");
 const Project = @import("Project.zig");
 const rules = @import("Rule.zig");
+const Excerpt = @import("Excerpt.zig");
+const Colour = Excerpt.Colour;
 const Report = @This();
 
 arena: std.heap.ArenaAllocator,
@@ -124,7 +126,9 @@ pub const Stale = struct { name: []const u8, span: Span };
 /// A comment or declaration glint cannot read: a suppression, or a part of a package's
 /// `lint_rules`, each told apart in the report.
 pub const Malformed = struct { why: []const u8, span: Span, of: enum { suppression, lint_rules } = .suppression };
-pub const Format = enum { text, json, sarif };
+/// `text` shows each finding's line of source under it, for a reader; `line` is one line a finding, for
+/// an editor, a log or a program that reads lines.
+pub const Format = enum { text, line, json, sarif };
 pub const WriteError = std.Io.Writer.Error || error{InvalidProject};
 
 pub fn deinit(self: *Report) void {
@@ -135,37 +139,8 @@ pub fn deinit(self: *Report) void {
 pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Project, format: Format) WriteError!void {
     if (self.snapshot != project.identity) return error.InvalidProject;
     switch (format) {
-        .text => {
-            // A finding at gate fails the run; one that only reports says so.
-            for (self.diagnostics) |diagnostic| {
-                try writer.print("{s}: {s}:{d}:{d}: {s}", .{ diagnostic.name, project.at(diagnostic.span.file).input.name, diagnostic.span.line, diagnostic.span.column, diagnostic.message });
-                for (diagnostic.systems, 0..) |system, i| try writer.print("{s}{t}", .{ if (i == 0) " (on " else ", ", system });
-                if (diagnostic.systems.len != 0) try writer.writeByte(')');
-                try writer.writeAll(if (diagnostic.level == .gate) "\n" else " (report)\n");
-            }
-            for (self.errors) |run_error| if (run_error.file) |file| {
-                try writer.print("error: {s}: {s}\n", .{ project.at(file).input.name, run_error.why });
-            } else try writer.print("error: {s}\n", .{run_error.why});
-            for (self.stale) |stale| try writer.print("suppression: {s}:{d}:{d}: {s} suppresses nothing\n", .{ project.at(stale.span.file).input.name, stale.span.line, stale.span.column, stale.name });
-            for (self.malformed) |entry| try writer.print("{t}: {s}:{d}:{d}: malformed: {s}\n", .{ entry.of, project.at(entry.span.file).input.name, entry.span.line, entry.span.column, entry.why });
-            for (self.seams) |seam| {
-                try writer.print("seam: {s}: {s}: ", .{ seam.where, seam.reason });
-                for (seam.rules, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
-                try writer.writeAll(if (seam.stale) " (stale: it holds no site)\n" else "\n");
-            }
-            for (self.test_inputs) |entry| try writer.print("test inputs: {s}: {d} files{s}\n", .{ entry.pattern, entry.files, if (entry.files == 0) " (stale)" else "" });
-            if (self.outside.len != 0) {
-                try writer.writeAll("outside: sites only an instantiation, the build or the compilation decides: ");
-                for (self.outside, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
-                try writer.writeByte('\n');
-            }
-            if (self.not_reached.len != 0) {
-                try writer.writeAll("not reached: sites in code no compiled root holds: ");
-                for (self.not_reached, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
-                try writer.writeByte('\n');
-            }
-            if (self.metrics) |metrics| try textMetrics(writer, metrics);
-        },
+        .text => try self.writeText(writer, project, .{}),
+        .line => try self.writeText(writer, project, .{ .source_lines = false }),
         .json => {
             try writer.print("{{\"version\":1,\"analysis_complete\":{s},\"suppressed\":{d},\"stale_suppressions\":{d},\"stale\":[", .{ if (self.complete) "true" else "false", self.suppressed, self.stale.len });
             for (self.stale, 0..) |stale, i| {
@@ -225,6 +200,66 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try writer.writeAll("}}]}\n");
         },
     }
+}
+
+/// How the text report is written.
+pub const Style = struct {
+    /// Each finding's line of source under it, its place marked (`Format.text`); without, a finding is
+    /// one line (`Format.line`).
+    source_lines: bool = true,
+    /// Whether a terminal's colours are written: only a caller that writes to one asks for them.
+    colour: bool = false,
+};
+
+/// The report in text, as `style` says.
+pub fn writeText(self: *const Report, writer: *std.Io.Writer, project: *const Project, style: Style) WriteError!void {
+    if (self.snapshot != project.identity) return error.InvalidProject;
+    // A finding at gate fails the run; one that only reports says so.
+    for (self.diagnostics) |diagnostic| {
+        const input = project.at(diagnostic.span.file).input.name;
+        if (style.colour) try writer.writeAll(if (diagnostic.level == .gate) Colour.fails else Colour.reports);
+        try writer.print("{s}{s}: {s}{s}:{d}:{d}:{s} {s}", .{ diagnostic.name, if (style.colour) Colour.none else "", if (style.colour) Colour.place else "", input, diagnostic.span.line, diagnostic.span.column, if (style.colour) Colour.none else "", diagnostic.message });
+        for (diagnostic.systems, 0..) |system, i| try writer.print("{s}{t}", .{ if (i == 0) " (on " else ", ", system });
+        if (diagnostic.systems.len != 0) try writer.writeByte(')');
+        try writer.writeAll(if (diagnostic.level == .gate) "\n" else " (report)\n");
+        try excerpt(writer, project, diagnostic.span, style);
+    }
+    for (self.errors) |run_error| if (run_error.file) |file| {
+        try writer.print("error: {s}: {s}\n", .{ project.at(file).input.name, run_error.why });
+    } else try writer.print("error: {s}\n", .{run_error.why});
+    for (self.stale) |stale| {
+        try writer.print("suppression: {s}:{d}:{d}: {s} suppresses nothing\n", .{ project.at(stale.span.file).input.name, stale.span.line, stale.span.column, stale.name });
+        try excerpt(writer, project, stale.span, style);
+    }
+    for (self.malformed) |entry| {
+        try writer.print("{t}: {s}:{d}:{d}: malformed: {s}\n", .{ entry.of, project.at(entry.span.file).input.name, entry.span.line, entry.span.column, entry.why });
+        try excerpt(writer, project, entry.span, style);
+    }
+    for (self.seams) |seam| {
+        try writer.print("seam: {s}: {s}: ", .{ seam.where, seam.reason });
+        for (seam.rules, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
+        try writer.writeAll(if (seam.stale) " (stale: it holds no site)\n" else "\n");
+    }
+    for (self.test_inputs) |entry| try writer.print("test inputs: {s}: {d} files{s}\n", .{ entry.pattern, entry.files, if (entry.files == 0) " (stale)" else "" });
+    if (self.outside.len != 0) {
+        try writer.writeAll("outside: sites only an instantiation, the build or the compilation decides: ");
+        for (self.outside, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
+        try writer.writeByte('\n');
+    }
+    if (self.not_reached.len != 0) {
+        try writer.writeAll("not reached: sites in code no compiled root holds: ");
+        for (self.not_reached, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
+        try writer.writeByte('\n');
+    }
+    if (self.metrics) |metrics| try textMetrics(writer, metrics);
+}
+
+/// The line of source `span` is on, its place marked, where `style` shows one. A span of no byte at a
+/// file's start is the file itself, which no line shows.
+fn excerpt(writer: *std.Io.Writer, project: *const Project, span: Span, style: Style) std.Io.Writer.Error!void {
+    if (!style.source_lines or span.end == 0 or span.line == 0) return;
+    const at = span.column -| 1;
+    try Excerpt.write(writer, project.at(span.file).file.lineBytes(span.line - 1).text, at, @as(usize, at) + (span.end -| span.start), style.colour);
 }
 
 /// Each malformed comment or declaration, by its source's name and place.

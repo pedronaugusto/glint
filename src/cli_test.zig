@@ -783,6 +783,52 @@ test "a finding only reported is printed as that and exits 0; one at gate exits 
     try std.testing.expectEqual(@as(u8, 1), try gated.status);
 }
 
+test "source line: text shows each finding's with its place marked, line is one line a finding, and colour comes only where asked, in text alone" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "b.zig", .data = "" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = "pub fn f() void {\n\tg() catch {};\n}\nfn g() !void {}\nconst unused = @import(\"b.zig\");\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{\"profile\": \"none\", \"rules\": [{\"id\": \"Z026\", \"level\": \"gate\"}, {\"id\": \"Z013\", \"level\": \"report\"}]}" });
+    const directory = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    defer a.free(directory);
+    const text = try runPackage(a, &tmp, &.{}, &.{"a.zig"});
+    defer text.deinit(a);
+    try std.testing.expectEqual(1, try text.status);
+    const line = try runPackage(a, &tmp, &.{ "--format", "line" }, &.{"a.zig"});
+    defer line.deinit(a);
+    try std.testing.expectEqual(1, try line.status);
+    // The one-line form is the other without its lines of source, which start with spaces.
+    var bare: std.ArrayList(u8) = .empty;
+    defer bare.deinit(a);
+    var lines = std.mem.splitScalar(u8, std.mem.cutSuffix(u8, text.output, "\n").?, '\n'); // unreachable: the run has findings
+    var shown: usize = 0;
+    while (lines.next()) |each| if (std.mem.startsWith(u8, each, "    ")) {
+        shown += 1;
+    } else try bare.print(a, "{s}\n", .{each});
+    try std.testing.expectEqual(4, shown);
+    try std.testing.expectEqualStrings(line.output, bare.items);
+    try std.testing.expect(std.mem.find(u8, text.output, "\n    g() catch {};\n        ^") != null);
+    try std.testing.expect(std.mem.find(u8, text.output, " (report)\n    const unused = @import(\"b.zig\");\n          ^") != null);
+    // Colour is the caller's to ask, for the text form alone.
+    const file = try std.Io.Dir.path.join(a, &.{ directory, "a.zig" });
+    defer a.free(file);
+    const config = try std.Io.Dir.path.join(a, &.{ directory, "glint.json" });
+    defer a.free(config);
+    for ([_][]const u8{ "text", "line", "json", "sarif" }, [_]bool{ true, false, false, false }) |format, coloured| {
+        var output: std.Io.Writer.Allocating = .init(a);
+        defer output.deinit();
+        try std.testing.expectEqual(1, try cli.execute(a, std.testing.io, &.{ "glint", "--config", config, "--format", format, file }, &output.writer, &quiet.writer, .{ .colour = true }));
+        try std.testing.expectEqual(coloured, std.mem.findScalar(u8, output.written(), 0x1B) != null);
+    }
+    // A file is no terminal, whatever the environment says.
+    var environ: std.process.Environ.Map = .init(a);
+    defer environ.deinit();
+    const plain = try tmp.dir.openFile(std.testing.io, "a.zig", .{});
+    defer plain.close(std.testing.io);
+    try std.testing.expect(!try cli.colours(std.testing.io, plain, &environ));
+}
+
 test "a seam and a test input hold a file named through a link to its package" {
     // On Windows making a link takes a privilege the test may not have.
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;

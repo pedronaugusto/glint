@@ -36,7 +36,7 @@ glint src/main.zig src/other.zig            # the profile `standard`
 glint --reviewed src/main.zig               # every rule not off by default, reported
 glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
 glint --config glint.json --files-from list.txt
-glint --format json src/main.zig            # text, json or sarif
+glint --format line src/main.zig            # text, line (one a finding, for editors and logs), json or sarif
 glint --compiled zig-out/compiled-roots/0-tests.o src/main.zig   # types from a compiled root
 glint --rules --config glint.json           # every rule, at the level this configuration gives it
 glint --explain Z026                        # what a rule claims, reads and leaves

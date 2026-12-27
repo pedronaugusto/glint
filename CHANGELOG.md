@@ -4,7 +4,13 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Breaking
+
+- `--format text` shows under each finding its line of source, the place marked. What reads the report a line at a time asks for `--format line`, which is the form `text` had, byte for byte. In the library `Report.Format` has `line`: a `switch` that names every format names one more.
+
 ### Added
+
+- The text report is coloured on a terminal, unless `NO_COLOR` is set. A linter of your own asks for it with `cli.colours` and `cli.Options.colour`, and a program that writes a report itself with `Report.writeText`.
 
 - `--explain ID` says what a rule claims, what it reads and what it leaves, with its level in the run and under each profile. The text is the rule's row of docs/design.md, not a second copy. `--rules` lists every rule with its level, its kind and one line. Both take the run's options, check nothing and exit 0; with files, they know the rules packages declare too.
 - `Policy.Profile.level`: where a profile holds a rule. `Policy.Options.packages_read`: `resolve` for a caller that read no package.
