@@ -11,6 +11,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Changed
 
 - Z026's message names the comment that answers a site, `// glint-ignore: Z026 -- reason`: a plain comment there does not.
+- Z058 says nothing of a read the code expects to fail, which it reported in a test that a file created without `.read = true` refuses it: the read, or a use of the reader made of the file, in an argument of `std.testing.expectError`, `error.NotOpenForReading` named in the function, or `error.AccessDenied` in the statement.
 - Development on preflight 0.27.0, whose lint reads types from the code of Windows and macOS too.
 
 ## [0.14.0] - 2026-12-27
