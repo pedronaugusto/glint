@@ -127,7 +127,7 @@
       "name": "nightly",
       "dispatch": true,
       "at_once": {
-        "jobs": 16,
+        "jobs": 17,
         "macos": 1
       },
       "jobs": [
@@ -137,14 +137,19 @@
           "work": "d8e2c557efb9cb84404c44c2f3ffd9bb5c11459585d797e1d1f3f3d9f1635fc9"
         },
         {
-          "name": "Linux release legs (ReleaseSafe, hardened)",
+          "name": "test (ubuntu-latest, ReleaseSafe)",
           "os": "ubuntu-latest",
-          "work": "c79ddd8029dfd7e324bd6d54a41fa4fc458d407427ec6e3820150b2188a6d19f"
+          "work": "aacfad74221beb38d623539bca03a543db7354c91b16f83bdedff72068de260c"
         },
         {
-          "name": "Linux release legs (ReleaseFast, coverage)",
+          "name": "test (ubuntu-latest, ReleaseFast)",
           "os": "ubuntu-latest",
-          "work": "343ba919ff886227ea9f1be48b9137abd18f6ddf15330e8974b945c0dfd461e2"
+          "work": "4fba6f5522724e8fa85a919b952aa152f4ee2c0b0d559dba23a508e9788ca81c"
+        },
+        {
+          "name": "Linux release legs (hardened, coverage)",
+          "os": "ubuntu-latest",
+          "work": "f18551d4404f92ea3a7b230592107395722d268dd0648aedb6316e4df0d46ac4"
         },
         {
           "name": "test (macos-latest, ReleaseSafe)",
