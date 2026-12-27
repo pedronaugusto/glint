@@ -867,6 +867,53 @@ test "package files: a file and a directory in a package are held to its glint.j
     try std.testing.expect(std.mem.find(u8, loose.problems, "holds no Zig file the package's lint checks") != null);
 }
 
+test "package files: a directory is the files below it however its path is written, each named with / between its parts" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, strict);
+    // A directory whose name begins with the other's.
+    try tmp.dir.createDirPath(std.testing.io, "src/parts/deep");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/parts/deep/d.zig", .data = unchecked });
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(std.testing.io, ".", a);
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", a);
+    const below = try std.Io.Dir.path.relativeAlloc(a, cwd, null, cwd, root);
+    // From the working directory and whole, with the separators a person writes: `/` on every system.
+    var written: std.ArrayList([2][]const u8) = .empty;
+    for ([_][]const u8{ below, try a.print("./{s}", .{below}), root }) |base| for ([_][2][]const u8{
+        .{ "src/part", "src/part/b.zig" },
+        .{ "src/part/", "src/part/b.zig" },
+        .{ "./src/part", "src/part/b.zig" },
+        .{ "src/parts/../part", "src/part/b.zig" },
+        .{ "src/parts", "src/parts/deep/d.zig" },
+        .{ "src/parts/deep/", "src/parts/deep/d.zig" },
+    }) |each| {
+        const path = try a.print("{s}/{s}", .{ base, each[0] });
+        if (std.Io.Dir.path.sep == '\\') {
+            const slashes = try a.dupe(u8, path);
+            std.mem.replaceScalar(u8, slashes, '\\', '/');
+            std.mem.replaceScalar(u8, path, '/', '\\');
+            try written.append(a, .{ slashes, each[1] });
+        }
+        try written.append(a, .{ path, each[1] });
+    };
+    for (written.items) |each| {
+        const path, const holds = each;
+        errdefer std.debug.print("glint {s}\n", .{path});
+        for ([_][2][]const u8{ .{ "text", ":2:" }, .{ "json", "\",\"span\"" }, .{ "sarif", "\"},\"region\"" } }) |form| {
+            const run = try runArguments(a, &.{ "glint", "--format", form[0], path });
+            errdefer std.debug.print("{s}\n{s}\n", .{ run.output, run.problems });
+            try std.testing.expectEqual(1, try run.status);
+            try std.testing.expectEqualStrings("", run.problems);
+            try std.testing.expectEqual(1, std.mem.count(u8, run.output, try a.print("/{s}{s}", .{ holds, form[1] })));
+            const other = if (std.mem.endsWith(u8, holds, "b.zig")) "d.zig" else "b.zig";
+            try std.testing.expectEqual(null, std.mem.find(u8, run.output, other));
+        }
+    }
+}
+
 test "package files: what only the build maps is left out and named, in text, JSON and SARIF, and fails nothing" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

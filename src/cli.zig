@@ -381,8 +381,11 @@ fn manifestIn(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?[]const u8 {
     };
 }
 
+/// Whether `path` is `root` or below it, both canonical: absolute, with the host's separator alone. A
+/// root of the file system ends in one (`/`, `D:\`).
 fn within(root: []const u8, path: []const u8) bool {
-    return std.mem.eql(u8, root, path) or (root.len == 1 and std.Io.Dir.path.isSep(root[0]) and std.Io.Dir.path.isAbsolute(path)) or (std.mem.startsWith(u8, path, root) and path.len > root.len and std.Io.Dir.path.isSep(path[root.len]));
+    if (!std.mem.startsWith(u8, path, root)) return false;
+    return path.len == root.len or (root.len != 0 and std.Io.Dir.path.isSep(root[root.len - 1])) or std.Io.Dir.path.isSep(path[root.len]);
 }
 
 /// What a caller asks of the run before its line is read: a record of how the run went, at
@@ -698,9 +701,13 @@ fn checked(a: std.mem.Allocator, io: std.Io, result: *Parsed, home: Home, path: 
     const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
     const before = result.files.items.len;
     for (found.files) |file| {
-        const absolute = try std.Io.Dir.path.join(a, &.{ from, file });
+        // Found by its path from the package, `/` between the parts: canonical, as `path` is, before the
+        // two are compared, and named with `/` on every system.
+        const absolute = try std.Io.Dir.path.resolveAlloc(a, &.{ from, file });
         const list = if (within(canonical, absolute)) &result.files else &result.beside;
-        try list.append(a, try std.Io.Dir.path.relativeAlloc(a, cwd, null, cwd, absolute));
+        const name = try std.Io.Dir.path.relativeAlloc(a, cwd, null, cwd, absolute);
+        if (std.Io.Dir.path.sep == '\\') std.mem.replaceScalar(u8, name, '\\', '/');
+        try list.append(a, name);
     }
     if (result.files.items.len == before) return refusedPath(problems, path, "holds no Zig file {s}", .{if (home.package) "the package's lint checks: it checks what the package ships, build.zig, examples, ci, conformance, bench and what `paths` in glint.json adds, and leaves a build of its own to that build's lint" else "outside a build of its own"});
     result.whole = result.whole or std.mem.eql(u8, canonical, home.directory);
@@ -1477,6 +1484,14 @@ fn testOptions(a: std.mem.Allocator, arguments: Arguments) !Parsed {
     var buffer: [256]u8 = undefined;
     var problems: std.Io.Writer = .fixed(&buffer);
     return options(a, std.testing.io, arguments, null, &problems);
+}
+
+test "a path is within a directory by whole parts, and within a root of the file system" {
+    const sep = std.Io.Dir.path.sep_str;
+    const top = if (std.Io.Dir.path.sep == '\\') "D:\\" else "/";
+    const part = top ++ "src" ++ sep ++ "part";
+    for ([_][]const u8{ top, top ++ "src", part }) |root| for ([_][]const u8{ part, part ++ sep ++ "b.zig" }) |path| try std.testing.expect(within(root, path));
+    for ([_][]const u8{ top, top ++ "src", part ++ "s", part ++ "s" ++ sep ++ "d.zig" }) |path| try std.testing.expect(!within(part, path));
 }
 
 test "CLI invalid selections and unknown formats fail" {

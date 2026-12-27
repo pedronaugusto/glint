@@ -384,12 +384,38 @@ fn jsonDiagnostic(writer: *std.Io.Writer, project: *const Project, d: Diagnostic
     try stream.endObject();
 }
 
-fn writeUri(stream: *std.json.Stringify, label: []const u8) std.Io.Writer.Error!void {
+/// `label`, a file's name on a system whose paths have `separator` between their parts, as a URI: `/`
+/// between them, and a path from a drive (`D:\a.zig`) a `file:` one, as `D:` would be read as its scheme.
+fn writeUri(stream: *std.json.Stringify, label: []const u8, separator: u8) std.Io.Writer.Error!void {
     try stream.beginWriteRaw();
     try stream.writer.writeByte('"');
-    try (std.Uri.Component{ .raw = label }).formatPath(stream.writer);
+    if (separator == '\\') {
+        if (std.Io.Dir.path.isAbsoluteWindows(label) and label.len > 1 and label[1] == ':') try stream.writer.writeAll("file:///");
+        var parts = std.mem.splitScalar(u8, label, '\\');
+        while (parts.next()) |part| {
+            try (std.Uri.Component{ .raw = part }).formatPath(stream.writer);
+            if (parts.peek() != null) try stream.writer.writeByte('/');
+        }
+    } else try (std.Uri.Component{ .raw = label }).formatPath(stream.writer);
     try stream.writer.writeByte('"');
     stream.endWriteRaw();
+}
+
+test "a file's name is a URI with / between its parts, whatever its system has there" {
+    for ([_]struct { u8, []const u8, []const u8 }{
+        .{ '/', "src/a b.zig", "\"src/a%20b.zig\"" },
+        .{ '/', "src/a\\b.zig", "\"src/a%5Cb.zig\"" },
+        .{ '\\', "src\\part\\b.zig", "\"src/part/b.zig\"" },
+        .{ '\\', "src/part\\b.zig", "\"src/part/b.zig\"" },
+        .{ '\\', "D:\\pkg\\a.zig", "\"file:///D:/pkg/a.zig\"" },
+        .{ '\\', "D:/pkg/a.zig", "\"file:///D:/pkg/a.zig\"" },
+    }) |case| {
+        var buffer: [64]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        var stream: std.json.Stringify = .{ .writer = &writer, .options = .{} };
+        try writeUri(&stream, case[1], case[0]);
+        try std.testing.expectEqualStrings(case[2], writer.buffered());
+    }
 }
 
 fn physicalLocation(stream: *std.json.Stringify, project: *const Project, span: Span) std.Io.Writer.Error!void {
@@ -397,7 +423,7 @@ fn physicalLocation(stream: *std.json.Stringify, project: *const Project, span: 
     try stream.objectField("artifactLocation");
     try stream.beginObject();
     try stream.objectField("uri");
-    try writeUri(stream, project.at(span.file).input.name);
+    try writeUri(stream, project.at(span.file).input.name, std.Io.Dir.path.sep);
     try stream.endObject();
     try stream.objectField("region");
     // Byte offsets stay precise for non-ASCII and invalid UTF-8 source. A byte

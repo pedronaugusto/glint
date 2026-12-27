@@ -6,6 +6,7 @@ const std = @import("std");
 const Report = @import("Report.zig");
 const Project = @import("Project.zig");
 const Places = @import("Places.zig");
+const packagePath = @import("Rule.zig").packagePath;
 const Allocator = std.mem.Allocator;
 
 /// The findings of one rule on one line of code of a file, however often the file has that line.
@@ -28,7 +29,8 @@ const Document = struct { findings: []const Entry };
 /// What is wrong with a file of known findings.
 pub const Problem = struct { line: u64 = 0, column: u64 = 0, why: []const u8 = "" };
 
-/// The entries `bytes` holds, on `a`. `problem` says why there are none.
+/// The entries `bytes` holds, on `a`, each file by the one name it has in the package, however a person
+/// wrote it (`./src/a.zig`, `src\a.zig`). `problem` says why there are none.
 pub fn parse(a: Allocator, bytes: []const u8, problem: *Problem) error{ OutOfMemory, InvalidKnown }![]const Entry {
     var scanner: std.json.Scanner = .initCompleteInput(a, bytes);
     var at: std.json.Diagnostics = .{};
@@ -43,13 +45,15 @@ pub fn parse(a: Allocator, bytes: []const u8, problem: *Problem) error{ OutOfMem
         } };
         return error.InvalidKnown;
     };
+    const entries = try a.dupe(Entry, document.findings);
     var seen: std.StringHashMapUnmanaged(void) = .empty;
-    for (document.findings) |entry| {
+    for (entries) |*entry| {
+        entry.file = try packagePath(a, entry.file);
         if (entry.rule.len == 0 or entry.file.len == 0 or entry.count == 0) problem.why = try a.print("the entry of `{s}` in `{s}` needs a rule, a file and a count over 0", .{ entry.rule, entry.file });
         if ((try seen.getOrPut(a, try entry.key(a))).found_existing) problem.why = try a.print("`{s}` in `{s}` has two entries of one line: give one, with their count", .{ entry.rule, entry.file });
         if (problem.why.len != 0) return error.InvalidKnown;
     }
-    return document.findings;
+    return entries;
 }
 
 /// The file `parse` reads: an entry a line, in order, so that a change to it reads as one.
@@ -157,8 +161,13 @@ test "known findings: the file is read back as it was written, and what it canno
     try std.testing.expectEqual(1, less[0].count);
     const none = try without(a, less, &.{ .{ .rule = "Z026", .file = "src/a.zig", .code = entries[0].code, .count = 1, .there = 0 }, .{ .rule = "P007", .file = "src/b.zig", .code = entries[1].code, .count = 1, .there = 0 } });
     try std.testing.expectEqual(0, none.len);
+    // One name for a file, however its entry was written: two of one line are then two of one entry.
+    const spelled = try parse(a, "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"./src/part/../a.zig\", \"code\": \"x\"}, {\"rule\": \"Z026\", \"file\": \"src\\\\b.zig\", \"code\": \"x\"}]}", &problem);
+    for ([_][]const u8{ "src/a.zig", "src/b.zig" }, spelled) |name, entry| try std.testing.expectEqualStrings(name, entry.file);
     for ([_][]const u8{
         "[]",
+        "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"src/a.zig\", \"code\": \"x\"}, {\"rule\": \"Z026\", \"file\": \"./src/a.zig\", \"code\": \"x\"}]}",
+        "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"./\", \"code\": \"x\"}]}",
         "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"a.zig\"}]}",
         "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"a.zig\", \"code\": \"x\", \"line\": 3}]}",
         "{\"findings\": [{\"rule\": \"Z026\", \"file\": \"a.zig\", \"code\": \"x\", \"count\": 0}]}",

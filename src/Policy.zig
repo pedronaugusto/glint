@@ -653,13 +653,8 @@ fn nestedOnTheWay(path: []const u8, root: []const u8, rest: []const u8, builds: 
     return false;
 }
 
-/// A path as the document or the manifest writes it, as the lint names it: `./`, `..` and a closing
-/// `/` gone, `/` between its parts, `""` for the package's directory.
-fn resolvedPath(a: Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
-    if (path.len == 0) return "";
-    const clean = try std.Io.Dir.path.resolveAllocPosix(a, &.{try rules.slashed(a, path)});
-    return if (std.mem.eql(u8, clean, ".")) "" else clean;
-}
+/// A path as the document or the manifest writes it, as the lint names it.
+const resolvedPath = rules.packagePath;
 fn allResolved(a: Allocator, paths: []const []const u8) error{OutOfMemory}![]const []const u8 {
     const out = try a.alloc([]const u8, paths.len);
     for (paths, out) |path, *clean| clean.* = try resolvedPath(a, path);

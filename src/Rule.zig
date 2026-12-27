@@ -17,6 +17,14 @@ pub fn samePath(x: []const u8, y: []const u8) bool {
     for (x, y) |p, q| if (p != q and !(isSeparator(p) and isSeparator(q))) return false;
     return true;
 }
+/// `path` as a package's own files name it, from its directory: `./`, `..` and a closing `/` gone, `/`
+/// between its parts, `""` for the directory. A path a person wrote is read by this before it is
+/// compared with one that was found. `a` is an arena: it holds more than the answer.
+pub fn packagePath(a: std.mem.Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
+    if (path.len == 0) return "";
+    const clean = try std.Io.Dir.path.resolveAllocPosix(a, &.{try slashed(a, path)});
+    return if (std.mem.eql(u8, clean, ".")) "" else clean;
+}
 fn isSeparator(byte: u8) bool {
     return byte == '/' or byte == '\\';
 }
