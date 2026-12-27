@@ -4,7 +4,6 @@
     {"id": "A004", "level": "gate"},
     {"id": "D001", "level": "gate"},
     {"id": "P003", "level": "gate"},
-    {"id": "P014", "level": "gate"},
     {"id": "Z001", "level": "gate"},
     {"id": "Z005", "level": "gate"},
     {"id": "Z006", "level": "gate"},

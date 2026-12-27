@@ -41,7 +41,7 @@ test "a package with no glint.json has the standard profile: correctness gates, 
     defer policy.deinit();
     try policy.resolve(&declared, &compiled, .{});
     const config = policy.config();
-    for ([_]Rule{ .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006, ban, own }) |rule| try testing.expectEqual(.gate, config.level(rule));
+    for ([_]Rule{ .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006, .P014, ban, own }) |rule| try testing.expectEqual(.gate, config.level(rule));
     for ([_]Rule{ .P003, .P007, .P008, .P009, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032, hygiene }) |rule| try testing.expectEqual(.report, config.level(rule));
     for ([_]Rule{ .Z024, .Z035, .P010, .P013, opt_in }) |rule| try testing.expectEqual(.off, config.level(rule));
     try testing.expect(config.strict_suppressions and config.metrics);
@@ -169,7 +169,7 @@ test "a file is held to what its path says: lengths in the sources, bans in what
     const bench = try policy.forFile(a, "bench/main.zig");
     for ([_]Rule{ .P003, .P007, .P008, .P009, ban, hygiene }) |rule| try testing.expectEqual(.off, bench.level(rule));
     try testing.expectEqual(.gate, bench.level(own));
-    try testing.expectEqual(.gate, bench.level(.Z026));
+    for ([_]Rule{ .Z026, .P014 }) |rule| try testing.expectEqual(.gate, bench.level(rule));
     // A vendored file's text is its upstream's; its correctness and its bans are not left out.
     const copy = try policy.forFile(a, "src/tls.zig");
     for ([_]Rule{ .P003, .D001, .Z013, .Z016, .Z001 }) |rule| try testing.expectEqual(.off, copy.level(rule));

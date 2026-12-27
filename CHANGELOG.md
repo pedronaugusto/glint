@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Breaking
+
+- P014, standard output or error written through a positional writer, is at gate in the profiles `standard` and `strict`, where it was off until a package named it. `File.writer` writes from byte 0, so with the output in a file (`>> file`, or one file for several programs) it writes over what is there. A lint that passed fails at each such place its compiled roots hold; the answer is `writerStreaming`.
+
 ## [0.14.0] - 2026-12-27
 
 ### Breaking
