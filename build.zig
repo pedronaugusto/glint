@@ -199,7 +199,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     helper_check.dependOn(&project_smoke.step);
     // `addCompiledRoots`, over a test root and a plain one, both of the target glint reads.
     const plain = b.createModule(.{ .root_source_file = p.path("examples/plain.zig"), .target = linux, .optimize = .debug });
-    helper_check.dependOn(addCompiledRoots(b, &.{ .{ .name = "plain-tests", .module = plain }, .{ .name = "plain", .module = plain, .tests = false } }));
+    // The roots it added, not the step they join: preflight's own are in it too, which compile
+    // only in a build configured for a target glint reads.
+    for (addCompiledRoots(b, &.{ .{ .name = "plain-tests", .module = plain }, .{ .name = "plain", .module = plain, .tests = false } }).dependencies.items) |added| helper_check.dependOn(added);
     // The same root for the other systems a package has code for, as ELF: glint reads the three
     // systems' objects in one run.
     const systems = b.addRunArtifact(executable);
