@@ -110,6 +110,12 @@ pub fn testInput(places: *const Places, name: []const u8) ?usize {
     return null;
 }
 
+/// The path from the configuration's directory of the input at `name`, on `a`; null where it is outside.
+pub fn pathOf(places: *const Places, a: std.mem.Allocator, name: []const u8) error{OutOfMemory}!?[]const u8 {
+    var buffer: [path_buffer]u8 = undefined;
+    return try a.dupe(u8, places.fromRoot(&buffer, name) orelse return null);
+}
+
 const path_buffer = 5 * std.Io.Dir.max_path_bytes;
 
 /// `name`'s path from `paths_from`, a relative name resolved against `names_from` first,

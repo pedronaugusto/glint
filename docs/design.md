@@ -222,6 +222,7 @@ and a manifest Zig would refuse each end the run, named.
 | `vendored` | `[]` | `{path, upstream, verification, sha256}`: a file kept as its upstream wrote it |
 | `strict_suppressions`, `metrics` | true in `standard` and `strict` | whether a suppression that suppresses nothing makes a run incomplete; whether each file's functions and assertions are counted |
 | `seams`, `test_inputs` | `[]` | below |
+| `known` | none | the file of known findings, below |
 | `disallowed` | `[]` | `{source, declaration, reason, replacement, scope, owners}`: a declaration P006 keeps out. `source` is a module as programs import it, or a file; with none, `declaration` is an extern's symbol. `scope` `production` leaves out test code (`all` by default); `owners` are the packages that may use it |
 
 **Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005 and P006, and reports P003, P007, P008, P009,
@@ -267,6 +268,26 @@ needs a non-empty reason. A malformed comment is reported where it is written, a
 counted. There is no other form: any other comment is a comment. A suppression naming a rule glint does not
 have is malformed. `--fix` drops from a suppression each rule that ran and met no site under it, and removes one
 naming none left. No fix writes a suppression a site did not already have.
+
+**Known findings.** A package that takes glint up with findings in it may list them in a file its glint.json names
+(`"known": "glint-known.json"`), which `--write-known` makes once, of what fails a run or a release:
+
+```json
+{
+  "findings": [
+    {"rule": "Z026", "file": "src/cache.zig", "code": "cache.store(key, value) catch {};", "count": 2}
+  ]
+}
+```
+
+An entry is a rule, a file, the finding's line of code without its indentation, and how many there are, so it
+stands where lines above it come and go. What it holds fails nothing, at a release neither, and the report's last
+line counts it by rule. The file only shrinks. More of a line than its entry counts is a new finding, and as
+nothing tells which, all of them stand and the report names each place. An entry of which fewer are left makes the
+run incomplete until the file says so, which `--fix` writes. That is said only where it is certain: the rule ran
+on the file, no module was left out, and no site on that line of code was left undecided or not reached. A rule
+asked for by `--only` gives every finding it has. A finding that is right to keep is a suppression or a seam, whose
+reason is written; an entry here is one not yet looked at.
 
 ## Model and run
 

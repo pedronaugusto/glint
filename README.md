@@ -36,6 +36,7 @@ glint .                                     # the package here: the files its li
 glint src/net                               # those of them below a directory
 glint src/main.zig src/other.zig            # files, held to the glint.json of their package
 glint --reviewed src/main.zig               # every rule not off by default, reported
+glint . --write-known                       # list what fails now as known (docs/design.md), once
 glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
 glint --config other.json --files-from list.txt
 glint --format line src/main.zig            # text, line (one a finding, for editors and logs), json or sarif

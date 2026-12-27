@@ -914,6 +914,100 @@ test "package files: std with no library to read it from ends a run on a directo
     try std.testing.expect(std.mem.startsWith(u8, run.problems, "glint: Zig's library is not found"));
 }
 
+/// `strict`, with a file of known findings.
+const knowing = "{\"profile\": \"strict\", \"known\": \"known.json\"}";
+
+fn expectRun(run: PackageRun, status: u8, output_has: []const u8, problems_have: []const u8) !void {
+    defer run.deinit(std.testing.allocator);
+    errdefer std.debug.print("output:\n{s}\nproblems:\n{s}\n", .{ run.output, run.problems });
+    try std.testing.expectEqual(status, try run.status);
+    try std.testing.expect(std.mem.find(u8, run.output, output_has) != null);
+    try std.testing.expect(std.mem.find(u8, run.problems, problems_have) != null);
+}
+
+test "known findings: --write-known makes the file once, what it holds fails nothing, and a line of it moves with its code" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, knowing);
+    // The configuration names the file, and there is none yet.
+    const absent = try runIn(a, &tmp, ".", &.{});
+    defer absent.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, absent.status);
+    try std.testing.expect(std.mem.find(u8, absent.problems, "`--write-known` makes it") != null);
+    try expectRun(try runIn(a, &tmp, ".", &.{"--write-known"}), 0, "P007: ", "these fail nothing from the next run on: P007 1\n");
+    const made = try tmp.dir.readFileAlloc(io, "known.json", a, .limited(4096));
+    defer a.free(made);
+    try std.testing.expectEqualStrings(
+        \\{
+        \\  "findings": [
+        \\    {"rule": "P007", "file": "src/part/b.zig", "code": "asm volatile (\"nop\");"}
+        \\  ]
+        \\}
+        \\
+    , made);
+    const again = try runIn(a, &tmp, ".", &.{"--write-known"});
+    defer again.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, again.status);
+    const held = "known: findings held, which fail nothing: P007 1\n";
+    const passed = try runIn(a, &tmp, ".", &.{});
+    defer passed.deinit(a);
+    try std.testing.expectEqual(0, try passed.status);
+    try std.testing.expect(std.mem.endsWith(u8, passed.output, held));
+    try std.testing.expectEqual(null, std.mem.find(u8, passed.output, "b.zig:"));
+    try expectRun(try runIn(a, &tmp, ".", &.{ "--format", "json" }), 0, "\"known\":{\"held\":[{\"name\":\"P007\",\"sites\":1}],\"over\":[],\"gone\":[]}", "");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/part/b.zig", .data = "/// Lines above.\npub const x = 1;\npub fn f() void {\n        asm volatile (\"nop\");\n}\n" });
+    try expectRun(try runIn(a, &tmp, ".", &.{}), 0, held, "");
+    // A rule asked for by name gives its every finding, and a file that holds none of them says nothing.
+    try expectRun(try runIn(a, &tmp, ".", &.{ "--only", "P007" }), 1, "b.zig:4", "");
+    const other = try runIn(a, &tmp, "src/a.zig", &.{});
+    defer other.deinit(a);
+    try std.testing.expectEqual(0, try other.status);
+    try std.testing.expectEqual(null, std.mem.find(u8, other.output, "known:"));
+}
+
+test "known findings: one more on the same line of code fails with every place named, and one that is gone fails until --fix takes it out" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, knowing);
+    try tmp.dir.writeFile(io, .{ .sub_path = "known.json", .data = "{\"findings\": [{\"rule\": \"P007\", \"file\": \"src/part/b.zig\", \"code\": \"asm volatile (\\\"nop\\\");\"}]}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/part/b.zig", .data = unchecked ++ "pub fn g() void {\n    asm volatile (\"nop\");\n}\n" });
+    const more = try runIn(a, &tmp, ".", &.{});
+    defer more.deinit(a);
+    try std.testing.expectEqual(1, try more.status);
+    for ([_][]const u8{ "b.zig:2:", "b.zig:5:", "known: src/part/b.zig: P007: 1 known of `asm volatile (\"nop\");`, and 2 are here, at lines 2, 5: which is new cannot be told, so none is held\n" }) |part| try std.testing.expect(std.mem.find(u8, more.output, part) != null);
+    // Fewer than the entry counts.
+    try tmp.dir.writeFile(io, .{ .sub_path = "known.json", .data = "{\"findings\": [{\"rule\": \"P007\", \"file\": \"src/part/b.zig\", \"code\": \"asm volatile (\\\"nop\\\");\", \"count\": 3}]}" });
+    try expectRun(try runIn(a, &tmp, ".", &.{}), 2, "3 known of `asm volatile (\"nop\");`, and 2 are here: take the rest out", "");
+    try expectRun(try runIn(a, &tmp, ".", &.{"--fix"}), 2, "known: ", "1 entries that hold no longer are out of it\n");
+    try expectRun(try runIn(a, &tmp, ".", &.{}), 0, "known: findings held, which fail nothing: P007 2\n", "");
+    // The whole file gone: a run on another of the package's files knows it too.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/a.zig", .data = "pub const x = 1;\n" });
+    try tmp.dir.deleteFile(io, "src/part/b.zig");
+    try expectRun(try runIn(a, &tmp, "src/a.zig", &.{}), 2, "2 known of", "");
+    try expectRun(try runIn(a, &tmp, ".", &.{"--fix"}), 2, "", "it holds none now, so remove it and `known`\n");
+    try expectRun(try runIn(a, &tmp, ".", &.{}), 0, "", "");
+}
+
+test "known findings: an entry of a site the run leaves undecided is not called gone" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, "{\"profile\": \"strict\", \"known\": \"known.json\", \"rules\": [{\"id\": \"Z039\", \"level\": \"gate\"}]}");
+    // Whether `n` is unsigned is the compiler's to say, and nothing is compiled.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/part/b.zig", .data = "const Count = usize;\npub fn f(n: Count) bool {\n    return n < 0;\n}\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "known.json", .data = "{\"findings\": [{\"rule\": \"Z039\", \"file\": \"src/part/b.zig\", \"code\": \"return n < 0;\"}]}" });
+    const run = try runIn(a, &tmp, ".", &.{});
+    defer run.deinit(a);
+    try std.testing.expectEqual(0, try run.status);
+    try std.testing.expect(std.mem.find(u8, run.output, "not reached: ") != null);
+    try std.testing.expectEqual(null, std.mem.find(u8, run.output, "known:"));
+}
+
 test "a finding only reported is printed as that and exits 0; one at gate exits 1" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

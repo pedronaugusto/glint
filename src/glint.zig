@@ -15,6 +15,9 @@ pub const Config = @import("Rule.zig").Config;
 /// A package's lint, from its `glint.json` and its `build.zig.zon`: what is linted, how each rule
 /// weighs and what each file is held to. The command line, a gate and an editor read one.
 pub const Policy = @import("Policy.zig");
+/// A package's known findings, which fail nothing and only leave: the file of them, for a gate that reads
+/// it and gives its entries to the run (`Runner.Options.known`).
+pub const Known = @import("Known.zig");
 /// The files of a package's lint, found on disk: the command line given a directory and a gate take
 /// them from here, so that both check the same.
 pub const PackageFiles = @import("PackageFiles.zig");
@@ -66,6 +69,7 @@ test {
     _ = @import("RuleTexts.zig");
     _ = @import("Excerpt.zig");
     _ = PackageFiles;
+    _ = Known;
     _ = @import("ZigLibrary.zig");
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");

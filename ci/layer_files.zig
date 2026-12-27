@@ -8,7 +8,7 @@ pub const layers = [_]Layer{
     .{ .name = "bindings and comments", .patterns = &.{ "src/Model.zig", "src/Suppression.zig" } },
     .{ .name = "project", .patterns = &.{ "src/Project.zig", "src/binding.zig", "src/syntax.zig" } },
     .{ .name = "compiled", .patterns = &.{ "src/compiled/roots.zig", "src/Compiled.zig", "src/compiled/zig-0.17/**" } },
-    .{ .name = "facts and diagnostics", .patterns = &.{ "src/Typed.zig", "src/compiled/Answers.zig", "src/compiled/Lines.zig", "src/PackageRules.zig", "src/RuleReach.zig", "src/Excerpt.zig", "src/Report.zig", "src/Fix.zig" } },
+    .{ .name = "facts and diagnostics", .patterns = &.{ "src/Typed.zig", "src/compiled/Answers.zig", "src/compiled/Lines.zig", "src/PackageRules.zig", "src/RuleReach.zig", "src/Excerpt.zig", "src/Report.zig", "src/Known.zig", "src/Fix.zig" } },
     .{ .name = "rule API", .patterns = &.{"src/RuleContext.zig"} },
     .{ .name = "built-in rules", .patterns = &.{
         "src/Builtins.zig",

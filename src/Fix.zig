@@ -29,12 +29,12 @@ pub fn copy(a: std.mem.Allocator, fix: []const Report.Edit) std.mem.Allocator.Er
 /// they rewrite goes with them. An edit outside its file's bytes is no edit glint makes: `InvalidEdit`.
 pub fn apply(a: std.mem.Allocator, project: *const Project, report: *const Report) error{ OutOfMemory, InvalidEdit }![]const Changed {
     var by_file: std.array_hash_map.Auto(Project.FileId, std.ArrayList([]const Report.Edit)) = .empty;
-    for (report.diagnostics) |d| {
+    for ([_][]const Report.Diagnostic{ report.diagnostics, report.known.findings }) |findings| for (findings) |d| {
         if (d.fix.len == 0) continue;
         const entry = try by_file.getOrPut(a, d.span.file);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(a, d.fix);
-    }
+    };
     // A suppression a rule that ran met no site under (`Report.stale`): that rule dropped from
     // it, its reason kept, and the comment gone where it names no rule left.
     var stale: std.array_hash_map.Auto(struct { Project.FileId, u32, u32 }, std.ArrayList([]const u8)) = .empty;

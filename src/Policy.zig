@@ -150,6 +150,7 @@ const Document = struct {
     metrics: ?bool = null,
     seams: []const Config.Seam = &.{},
     test_inputs: []const Config.TestInput = &.{},
+    known: ?[]const u8 = null,
 };
 
 /// Files that are tests by their name, at any depth.
@@ -176,6 +177,7 @@ const State = struct {
     /// What `.paths` ships, each as Zig resolves it: the bans' scope, which no setting narrows.
     shipped: []const []const u8 = &.{},
     roots: []const Root = &.{},
+    known: ?[]const u8 = null,
 };
 
 /// The policy of `document`, `glint.json`'s bytes (null: the package has none, which is every
@@ -372,6 +374,11 @@ fn readOptions(told: *Told, state: *State, a: Allocator, given: Document) error{
         for (apart[0..i]) |earlier| if (std.mem.eql(u8, earlier.path, entry.path) and std.mem.eql(u8, earlier.function, entry.function)) try told.refuse(.document, "function_exceptions: `{s}` in `{s}` is listed twice", .{ entry.function, entry.path });
     }
     state.exceptions = apart;
+    if (given.known) |path| {
+        const resolved = try resolvedPath(a, path);
+        if (resolved.len == 0 or std.Io.Dir.path.isAbsolutePosix(resolved) or std.mem.startsWith(u8, resolved, "..")) try told.refuse(.document, "known: `{s}` is no file of the package", .{path});
+        state.known = resolved;
+    }
     // Each entry by itself, so the one that is wrong is the one named.
     const before = told.refusals;
     for (given.seams, 0..) |seam, i| (Config{ .seams = &.{seam} }).validate() catch
@@ -554,6 +561,11 @@ pub fn vendored(policy: *const Policy) []const Vendored {
 /// which a caller that reads the package's directory can say.
 pub fn exceptions(policy: *const Policy) []const Exception {
     return policy.state.exceptions;
+}
+
+/// The file of the package's known findings (`Known.parse`), from its directory; null where it has none.
+pub fn known(policy: *const Policy) ?[]const u8 {
+    return policy.state.known;
 }
 
 /// The directories function length is checked in.

@@ -20,6 +20,7 @@ const Places = @import("Places.zig");
 const RuleReach = @import("RuleReach.zig");
 const Replaced = @import("Replaced.zig");
 const Layouts = @import("Layouts.zig");
+const Known = @import("Known.zig");
 const GovernedState = @import("GovernedState.zig");
 
 /// The report's memory, and what the run keeps from one system to the next.
@@ -81,6 +82,10 @@ outside: Sites = .empty,
 /// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), with the
 /// systems whose roots hold it not: one that any system's hold is not such a site.
 not_reached: Sites = .empty,
+/// Each site a hygiene rule could not decide, kept where the run has known findings to judge.
+undecided: Sites = .empty,
+/// The package's known findings (`Options.known`).
+known: []const Known.Entry = &.{},
 /// The modules the run was not given (`Project.Input.unseen`), by name; with any, it is not the
 /// package's whole lint, and calls no suppression and no seam stale.
 unseen: []const []const u8 = &.{},
@@ -125,6 +130,9 @@ pub const Options = struct {
     /// its own roots alone, and a finding says which it holds on (`Report.Diagnostic.systems`). The
     /// order they are given in changes nothing.
     compiled: []const *const Compiled = &.{},
+    /// The findings the package knows of: those an entry holds are none of the report's, and an entry that
+    /// holds no longer is said (`Report.Known`).
+    known: []const Known.Entry = &.{},
 };
 pub const FileConfig = struct { file: Project.FileId, config: rules.Config };
 
@@ -176,7 +184,7 @@ pub fn begin(runner: *Runner, gpa: std.mem.Allocator, project: *const Project, o
         if (@backingInt(setting.file) >= project.count()) return error.InvalidHandle;
         for (options.files[0..i]) |earlier| if (setting.file == earlier.file) return error.InvalidSelection;
     }
-    runner.* = .{ .arena = .init(gpa), .a = undefined, .gpa = gpa, .project = project, .config = config, .base = config, .project_rules = options.project_rules, .io = options.io, .packages = undefined, .reach = .init(gpa, project), .files = options.files };
+    runner.* = .{ .arena = .init(gpa), .a = undefined, .gpa = gpa, .project = project, .config = config, .base = config, .project_rules = options.project_rules, .io = options.io, .known = options.known, .packages = undefined, .reach = .init(gpa, project), .files = options.files };
     const a = runner.arena.allocator();
     runner.a = a;
     runner.packages = .{ .project = project, .gpa = a, .compiled = &.{} };
@@ -328,6 +336,8 @@ pub fn finish(runner: *Runner) RunError!Report {
     }.less);
     // Everything the report holds is made before the arena is handed to it: what is allocated
     // after the copy would be lost with the arena's earlier state.
+    const known = try runner.holdKnown();
+    if (known.gone.len != 0) runner.complete = false;
     const seams = try runner.seamCounts(try withDefaults(a, runner.base, runner.definitions), runner.base_places);
     const test_inputs = try testInputCounts(a, runner.project, runner.base, runner.base_places);
     const outside = try runner.byName(&runner.outside, .any);
@@ -336,7 +346,81 @@ pub fn finish(runner: *Runner) RunError!Report {
     runner.closePlaces();
     const arena = runner.arena;
     runner.arena = .init(runner.gpa);
-    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached, .not_seen = .{ .modules = runner.unseen, .rules = runner.undeclared.keys() } };
+    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached, .not_seen = .{ .modules = runner.unseen, .rules = runner.undeclared.keys() }, .known = known };
+}
+
+/// The sites met of one entry of the known findings, by where each starts, and how many the rule left
+/// undecided on the same line of code.
+const Met = struct { starts: std.ArrayList(u32) = .empty, open: u32 = 0, holds: bool = false };
+
+/// Takes the findings the known ones hold out of the report's, and says which entries hold no longer. An
+/// entry is not judged where the run cannot say: its rule did not run on the file, the file was not read
+/// or not checked, a module is unseen, or the rule left as many sites of that line undecided.
+fn holdKnown(runner: *Runner) error{OutOfMemory}!Report.Known {
+    if (runner.known.len == 0) return .{};
+    const a = runner.a;
+    var met: std.StringHashMapUnmanaged(Met) = .empty;
+    for (runner.known) |entry| try met.put(a, try entry.key(a), .{});
+    var files: std.StringHashMapUnmanaged(Project.FileId) = .empty;
+    for (runner.project.sources) |*source| if (try runner.base_places.pathOf(a, source.input.place())) |path| try files.put(a, path, source.id);
+    for (runner.diagnostics.items) |found| {
+        const at = met.getPtr(try runner.knownKey(found.rule, found.span.file, found.span.start) orelse continue) orelse continue;
+        if (std.mem.findScalar(u32, at.starts.items, found.span.start) == null) try at.starts.append(a, found.span.start);
+    }
+    for ([_]*const Sites{ &runner.outside, &runner.not_reached, &runner.undecided }) |sites| {
+        var each = sites.iterator();
+        while (each.next()) |site| {
+            if (sites == &runner.not_reached and site.value_ptr.count() != runner.systems.items.len) continue;
+            const file, const rule, const start = site.key_ptr.*;
+            if (met.getPtr(try runner.knownKey(rule, file, start) orelse continue)) |at| at.open += 1;
+        }
+    }
+    var unread: std.ArrayList(usize) = .empty;
+    var over: std.ArrayList(Report.Known.Over) = .empty;
+    var gone: std.ArrayList(Report.Known.Gone) = .empty;
+    var held: std.array_hash_map.String(usize) = .empty;
+    for (runner.known, 0..) |entry, index| {
+        const at = met.getPtr(try entry.key(a)).?; // unreachable: put above
+        const file = files.get(entry.file) orelse {
+            try unread.append(a, index);
+            continue;
+        };
+        const reading = for (runner.reading) |*reading| {
+            if (reading.source.id == file) break reading;
+        } else continue;
+        const found: u32 = @intCast(at.starts.items.len);
+        const rule, const path, const code = .{ try a.dupe(u8, entry.rule), try a.dupe(u8, entry.file), try a.dupe(u8, entry.code) };
+        if (found > entry.count) {
+            const lines = try a.alloc(u32, found);
+            for (at.starts.items, lines) |start, *line| line.* = reading.source.file.line(start) + 1;
+            try over.append(a, .{ .rule = rule, .file = path, .code = code, .count = entry.count, .lines = lines });
+            continue;
+        }
+        at.holds = true;
+        if (found != 0) (try held.getOrPutValue(a, rule, 0)).value_ptr.* += found;
+        if (found + at.open >= entry.count or runner.unseen.len != 0 or !wasRead(reading.source)) continue;
+        // A rule nothing in the run declares finds nothing; one that did not run may.
+        if (rules.parseConfigured(entry.rule, runner.definitions)) |id| if (!reading.config.has(id)) continue;
+        try gone.append(a, .{ .rule = rule, .file = path, .code = code, .count = entry.count, .there = found + at.open });
+    }
+    var kept: std.ArrayList(Report.Diagnostic) = .empty;
+    var findings: std.ArrayList(Report.Diagnostic) = .empty;
+    for (runner.diagnostics.items) |found| {
+        const at: ?*const Met = if (try runner.knownKey(found.rule, found.span.file, found.span.start)) |key| met.getPtr(key) else null;
+        try (if (at != null and at.?.holds) &findings else &kept).append(a, found); // unreachable: tested
+    }
+    runner.diagnostics = kept;
+    const counts = try a.alloc(Report.RuleSites, held.count());
+    for (held.keys(), held.values(), counts) |name, sites, *count| count.* = .{ .name = name, .sites = sites };
+    std.mem.sort(Report.RuleSites, counts, {}, siteNameLess);
+    return .{ .held = counts, .findings = findings.items, .over = over.items, .gone = gone.items, .unread = unread.items };
+}
+
+/// `Known.Entry.key` of a site of `rule`; null for one outside the configuration's directory.
+fn knownKey(runner: *Runner, rule: rules.Rule, file: Project.FileId, start: u32) error{OutOfMemory}!?[]const u8 {
+    const path = try runner.base_places.pathOf(runner.a, runner.project.at(file).input.place()) orelse return null;
+    const definition = rules.definition(rule, runner.definitions) orelse return null;
+    return try (Known.Entry{ .rule = definition.name, .file = path, .code = try Known.codeOf(runner.a, runner.project, file, start) }).key(runner.a);
 }
 
 /// The rules packages declare, each run over `context`'s file by the engine of what it reads.
@@ -634,6 +718,7 @@ fn sinkNotReached(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Err
 /// a finding nor counted, but a suppression covering it met a site of its rule.
 fn sinkUndecided(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
+    if (runner.known.len != 0) try runner.countSite(&runner.undecided, rule, start);
     runner.countSuppressed(rule, start);
 }
 /// A site the run does not decide (counted, or a hygiene site left silent) that a suppression
@@ -663,12 +748,11 @@ fn byName(runner: *const Runner, sites: *const Sites, on: enum { any, every }) e
         const named = rules.definition(rule, runner.definitions) orelse unreachable; // safe: a rule that ran is defined.
         count.* = .{ .name = named.name, .sites = sites_held };
     }
-    std.mem.sort(Report.RuleSites, counts, {}, struct {
-        fn less(_: void, a: Report.RuleSites, b: Report.RuleSites) bool {
-            return std.mem.lessThan(u8, a.name, b.name);
-        }
-    }.less);
+    std.mem.sort(Report.RuleSites, counts, {}, siteNameLess);
     return counts;
+}
+fn siteNameLess(_: void, a: Report.RuleSites, b: Report.RuleSites) bool {
+    return std.mem.lessThan(u8, a.name, b.name);
 }
 fn sinkRefuse(sink: *Context.Sink, why: []const u8) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);

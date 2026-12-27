@@ -16,6 +16,8 @@ const RuleTexts = @import("RuleTexts.zig");
 const Runner = @import("Runner.zig");
 const PackageRules = @import("PackageRules.zig");
 const Fix = @import("Fix.zig");
+const airlock = @import("airlock");
+const Known = @import("Known.zig");
 const Suppression = @import("Suppression.zig");
 const Result = @import("Result.zig");
 const aegis = @import("aegis");
@@ -58,6 +60,11 @@ const Parsed = struct {
     beside: std.ArrayList([]const u8) = .empty,
     /// Whether `config` was read from the package, not named by the command line.
     found: bool = false,
+    /// The package's file of known findings, as read; null where it has none, or the run was asked for a
+    /// rule by name, whose every finding it is then to give.
+    known: ?KnownFile = null,
+    /// Where `--write-known` makes that file.
+    write_known: ?[]const u8 = null,
     /// Whether the build script exports a module whose root is not read from it (`PackageFiles.exports`).
     exports_unread: bool = false,
     levels: [3]struct { []const []const u8, Rule.Config.Level } = .{ .{ &.{}, .report }, .{ &.{}, .gate }, .{ &.{}, .off } },
@@ -414,6 +421,7 @@ pub const Arguments = struct {
     strict_suppressions: bool = false,
     metrics: bool = false,
     fix: bool = false,
+    write_known: bool = false,
     zig_lib_path: ?[]const u8 = null,
     module: []const []const u8 = &.{},
     build_module: []const []const u8 = &.{},
@@ -447,6 +455,7 @@ pub const Arguments = struct {
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
             .metrics = .{ .negatable = false, .help = "Count each file's functions and assertion calls into the report" },
             .fix = .{ .negatable = false, .help = "Write each finding's fix to its file, and drop from each suppression the rules that met no site under it; the report is the run before them" },
+            .write_known = .{ .negatable = false, .help = "Make the file glint.json names as `known` of what fails the run now, once: from then on those findings fail nothing, and one that is gone must leave the file, which --fix does" },
             .zig_lib_path = .{ .value_name = "DIR", .hint = .directory, .section = "Inputs", .help = "Zig's library, for std's imports; without it, ZIG_LIB_DIR, or the library beside the zig on the path" },
             .module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A module the files import by name, and its root file, repeated; a name given several roots (modules that bind it apart) reaches each" },
             .build_module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A dependency's build script a build script imports by name (`@import(\"aegis\")` in build.zig), repeated: without one, a build script's import of a name only --module gives reaches nothing" },
@@ -462,9 +471,99 @@ pub const Arguments = struct {
         },
         // A run of some rules sees only what they cover: it never names an older escape.
         // A document says its own profile.
-        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed }, &.{ .completions, .man, .rules, .explain }, &.{ .rules, .format }, &.{ .explain, .format }, &.{ .rules, .fix }, &.{ .explain, .fix } },
+        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed }, &.{ .completions, .man, .rules, .explain }, &.{ .rules, .format }, &.{ .explain, .format }, &.{ .rules, .fix }, &.{ .explain, .fix }, &.{ .write_known, .fix }, &.{ .write_known, .only }, &.{ .write_known, .reviewed }, &.{ .write_known, .rules }, &.{ .write_known, .explain } },
     };
 };
+
+/// A file of known findings, and the bytes a change of it is made from.
+const KnownFile = struct { path: []const u8, bytes: []const u8, entries: []const Known.Entry };
+
+/// Reads the package's known findings, or, with `--write-known`, sees that there is no file of them yet.
+fn knownOf(a: std.mem.Allocator, io: std.Io, result: *Parsed, arguments: Arguments, problems: *std.Io.Writer) !void {
+    const document = arguments.config orelse Policy.document_path;
+    const name = result.policy.known() orelse {
+        if (!arguments.write_known) return;
+        try problems.print("glint: {s} names no file of known findings to write: give it one (`\"known\": \"glint-known.json\"`)\n", .{document});
+        try problems.flush();
+        return error.InvalidConfiguration;
+    };
+    const path = try std.Io.Dir.path.join(a, &.{ result.directory, name });
+    const bytes = aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(document_bytes)) catch |err| switch (err) {
+        error.FileNotFound => {
+            if (arguments.write_known) {
+                result.write_known = path;
+                return;
+            }
+            try problems.print("glint: {s}: known: `{s}` is not there: `--write-known` makes it, of what fails the run now\n", .{ document, name });
+            try problems.flush();
+            return error.InvalidConfiguration;
+        },
+        else => return unopened(problems, path, err, document_bytes),
+    };
+    if (arguments.write_known) {
+        try problems.print("glint: {s} is there: `--write-known` makes it once, and it only shrinks; a finding is added to it by hand\n", .{name});
+        try problems.flush();
+        return error.InvalidConfiguration;
+    }
+    if (arguments.only.len != 0) return;
+    var problem: Known.Problem = .{};
+    const entries = Known.parse(a, bytes, &problem) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidKnown => {
+            try problems.print("glint: {s}: ", .{name});
+            if (problem.line != 0) try problems.print("{d}:{d}: ", .{ problem.line, problem.column });
+            try problems.print("{s}\n", .{problem.why});
+            try problems.flush();
+            return error.InvalidConfiguration;
+        },
+    };
+    result.known = .{ .path = path, .bytes = bytes, .entries = entries };
+}
+
+/// Makes the file of known findings of what `report` found that fails a run, at a release too, and says
+/// how many of each rule it holds. A vendored copy's findings fail nothing. False where the run is
+/// incomplete, which leaves some out.
+fn writeKnown(a: std.mem.Allocator, io: std.Io, path: []const u8, project: *const Project, places: *const Places, report: *const Report, policy: *const Policy, vendored: []const ?Policy.Vendored, problems: *std.Io.Writer) !bool {
+    if (!report.complete) {
+        try problems.writeAll("glint: no known findings are written: the run is incomplete, and would leave some out\n");
+        try problems.flush();
+        return false;
+    }
+    var failing: std.ArrayList(Report.Diagnostic) = .empty;
+    for (report.diagnostics) |found| if (vendored[@backingInt(found.span.file)] == null and policy.fails(found.rule, found.level, true)) try failing.append(a, found);
+    const entries = try Known.of(a, project, places, failing.items);
+    if (entries.len == 0) {
+        try problems.writeAll("glint: no known findings are written: there is none, so take `known` out of the configuration\n");
+        try problems.flush();
+        return true;
+    }
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    try Known.write(&bytes.writer, entries);
+    _ = airlock.writeFile(io, std.Io.Dir.cwd(), path, bytes.written(), .{}) catch |err| return unopened(problems, path, err, document_bytes);
+    var counts: std.array_hash_map.String(usize) = .empty;
+    for (entries) |entry| (try counts.getOrPutValue(a, entry.rule, 0)).value_ptr.* += entry.count;
+    try problems.print("glint: {s}: written, and these fail nothing from the next run on:", .{path});
+    for (counts.keys(), counts.values(), 0..) |rule, count, i| try problems.print("{s} {s} {d}", .{ if (i == 0) "" else ",", rule, count });
+    try problems.writeByte('\n');
+    try problems.flush();
+    return true;
+}
+
+/// Takes out of the file of known findings what the run says is gone. False, and the file left, where it
+/// changed since the run read it.
+fn shrinkKnown(a: std.mem.Allocator, io: std.Io, file: KnownFile, gone: []const Report.Known.Gone, problems: *std.Io.Writer) !bool {
+    if (gone.len == 0) return true;
+    const left = try Known.without(a, file.entries, gone);
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    try Known.write(&bytes.writer, left);
+    const made = Fix.write(a, io, file.path, file.bytes, bytes.written()) catch |err| return unopened(problems, file.path, err, document_bytes);
+    if (made)
+        try problems.print("glint: {s}: {d} entries that hold no longer are out of it{s}\n", .{ file.path, gone.len, if (left.len == 0) "; it holds none now, so remove it and `known`" else "" })
+    else
+        try problems.print("glint: {s}: changed since this run read it, and left as it is; run glint again\n", .{file.path});
+    try problems.flush();
+    return made;
+}
 
 /// The package the arguments name files of, and its configuration.
 const Home = struct {
@@ -567,6 +666,7 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, environ: ?*co
     else
         try result.files.append(a, path);
     if (result.partial and result.exported.items.len == 0) try exportsOf(a, io, &result);
+    if (!arguments.rules and arguments.explain == null) try knownOf(a, io, &result, arguments, problems);
     for (arguments.files_from) |from| {
         const read = aegis.own.readFile(io, std.Io.Dir.cwd(), from, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, from, err, document_bytes);
         // A list is a file, which may be what a repository holds: its paths are parsed into
@@ -977,6 +1077,34 @@ fn judgeSystem(gpa: std.mem.Allocator, io: std.Io, runner: *Runner, project: *co
     try runner.judge(tag, compiled);
 }
 
+/// Reads into `loader` all the run was given: the files, the others of their package, the modules, what they
+/// import and the compiled roots' own.
+fn loadAll(loader: *Loader, configured: *const Parsed, record: *Result.Record) !void {
+    const a = loader.a;
+    const io = loader.io;
+    const problems = loader.problems;
+    for (configured.packages.items) |package| try loader.packages.append(a, .{ .name = package.name, .path = try canonicalOf(a, io, package.path, problems) });
+    for (configured.roots.items) |root| try loader.roots.append(a, try canonicalOf(a, io, root, problems));
+    for (configured.files.items) |path| {
+        const position = loader.load(path, true) catch |err| return unopened(problems, path, err, file_bytes);
+        const canonical = loader.canonical_paths.items[position];
+        try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
+    }
+    for (configured.beside.items) |path| _ = loader.load(path, false) catch |err| return unopened(problems, path, err, file_bytes);
+    if (configured.zig_lib_path) |lib| try loader.roots.append(a, try canonicalOf(a, io, lib, problems));
+    for ([_][]const Module{ configured.modules.items, configured.build_modules.items }) |modules| for (modules) |module| {
+        const canonical = try canonicalOf(a, io, module.path, problems);
+        try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
+    };
+    record.outcome = .traversal_failure;
+    try loader.imports();
+    try loader.compile();
+    for (configured.exported.items) |root| {
+        const canonical = try canonicalOf(a, io, root, problems);
+        if (loader.paths.get(canonical)) |position| loader.inputs.items[position].exported = true;
+    }
+}
+
 fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, args: []const []const u8, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record, setup: Options) !u8 {
     const project_rules = setup.project_rules;
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -1033,26 +1161,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     const places = try placesOf(a, configured.config, problems);
     record.outcome = .input_failure;
     var loader: Loader = .{ .a = a, .io = io, .options = &configured, .places = &places, .problems = problems };
-    for (configured.packages.items) |package| try loader.packages.append(a, .{ .name = package.name, .path = try canonicalOf(a, io, package.path, problems) });
-    for (configured.roots.items) |root| try loader.roots.append(a, try canonicalOf(a, io, root, problems));
-    for (configured.files.items) |path| {
-        const position = loader.load(path, true) catch |err| return unopened(problems, path, err, file_bytes);
-        const canonical = loader.canonical_paths.items[position];
-        try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
-    }
-    for (configured.beside.items) |path| _ = loader.load(path, false) catch |err| return unopened(problems, path, err, file_bytes);
-    if (configured.zig_lib_path) |lib| try loader.roots.append(a, try canonicalOf(a, io, lib, problems));
-    for ([_][]const Module{ configured.modules.items, configured.build_modules.items }) |modules| for (modules) |module| {
-        const canonical = try canonicalOf(a, io, module.path, problems);
-        try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
-    };
-    record.outcome = .traversal_failure;
-    try loader.imports();
-    try loader.compile();
-    for (configured.exported.items) |root| {
-        const canonical = try canonicalOf(a, io, root, problems);
-        if (loader.paths.get(canonical)) |position| loader.inputs.items[position].exported = true;
-    }
+    try loadAll(&loader, &configured, record);
     record.outcome = .tool_failure;
     var over: ?usize = null;
     const reading: Project.Options = .{ .io = io, .store = setup.store, .refused = &over };
@@ -1089,11 +1198,16 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     const systems = try systemsGiven(a, arguments.compiled, problems);
     const package_root: []const u8 = if (arguments.compiled.len > 0) try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a) else "";
     var runner: Runner = undefined;
-    try runner.begin(gpa, &project, .{ .config = config, .files = files, .project_rules = project_rules, .io = io });
+    try runner.begin(gpa, &project, .{ .config = config, .files = files, .project_rules = project_rules, .io = io, .known = if (configured.known) |file| file.entries else &.{} });
     defer runner.deinit();
     for (systems) |tag| try judgeSystem(gpa, io, &runner, &project, tag, arguments.compiled, package_root, problems);
     var report = try runner.finish();
     defer report.deinit();
+    if (configured.known) |file| {
+        var directory = try std.Io.Dir.cwd().openDir(io, configured.directory, .{});
+        defer directory.close(io);
+        try Known.settle(&report, io, directory, file.entries, configured.whole);
+    }
     if (unseen) report.not_seen.rules = try merged(a, report.not_seen.rules, try configured.policy.undeclared(a, definitions));
     // The package's own configuration, over some of its files: a seam or a test input that met none of them
     // is not said, as it may hold others.
@@ -1101,12 +1215,35 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         report.seams = try met(a, Report.SeamCount, report.seams);
         report.test_inputs = try met(a, Report.TestInputCount, report.test_inputs);
     }
+    const judged: Judged = .{ .project = &project, .report = &report, .inputs = loader.inputs.items, .places = &places, .vendored = vendored, .configured = &configured, .typed = arguments.compiled.len != 0, .exports_unread = configured.exports_unread and config.has(.Z012) };
+    return conclude(a, result_a, io, judged, setup, writer, problems, record);
+}
+
+/// A run whose rules have judged, as its end reads it.
+const Judged = struct {
+    project: *const Project,
+    report: *const Report,
+    inputs: []const Project.Input,
+    places: *const Places,
+    /// What each file is a copy of, by its place among the inputs.
+    vendored: []const ?Policy.Vendored,
+    configured: *const Parsed,
+    /// Whether the run read compiled roots.
+    typed: bool,
+    /// Whether the package's build exports a module that Z012 would hold and the run could not read.
+    exports_unread: bool,
+};
+
+/// Writes the report, then the fixes and the known findings asked for, and answers the exit code.
+fn conclude(a: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, run: Judged, setup: Options, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record) !u8 {
+    const report = run.report;
+    const configured = run.configured;
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
     if (configured.format == .text)
-        try report.writeText(&rendered.writer, &project, .{ .colour = setup.colour })
+        try report.writeText(&rendered.writer, run.project, .{ .colour = setup.colour })
     else
-        try report.write(&rendered.writer, &project, configured.format);
+        try report.write(&rendered.writer, run.project, configured.format);
     const bytes = rendered.written();
     try writer.writeAll(bytes);
     try writer.flush();
@@ -1114,16 +1251,20 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     record.output_bytes = bytes.len;
     record.output_sha256 = try result_a.dupe(u8, &std.fmt.bytesToHex(&digest, .lower));
-    if (configured.partial) try notSeen(problems, &report, arguments.compiled.len != 0, configured.exports_unread and config.has(.Z012));
-    try carried(problems, &report, vendored);
-    const moved = if (configured.fix) try fixFiles(a, io, &project, &report, vendored, setup.fixed, problems) else 0;
-    for (loader.inputs.items) |input| if (input.selected) {
+    if (configured.partial) try notSeen(problems, report, run.typed, run.exports_unread);
+    try carried(problems, report, run.vendored);
+    var moved = if (configured.fix) try fixFiles(a, io, run.project, report, run.vendored, setup.fixed, problems) else 0;
+    if (configured.fix) if (configured.known) |file| {
+        if (!try shrinkKnown(a, io, file, report.known.gone, problems)) moved += 1;
+    };
+    const written = if (configured.write_known) |path| try writeKnown(a, io, path, run.project, run.places, report, &configured.policy, run.vendored, problems) else false;
+    for (run.inputs) |input| if (input.selected) {
         record.sources += 1;
     };
     record.findings = report.diagnostics.len;
     record.suppressed = report.suppressed;
     record.completed = report.complete and moved == 0;
-    const failed = for (report.diagnostics) |found| {
+    const failed = !written and for (report.diagnostics) |found| {
         if (configured.policy.fails(found.rule, found.level, false)) break true;
     } else false;
     record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (failed) .findings else .clean;

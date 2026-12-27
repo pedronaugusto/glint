@@ -40,6 +40,27 @@ outside: []const RuleSites = &.{},
 not_reached: []const RuleSites = &.{},
 /// What the package's whole lint reads and this run was not given.
 not_seen: NotSeen = .{},
+/// What the package's known findings came to (`Runner.Options.known`).
+known: Known = .{},
+
+/// The findings a package's file of them holds, which are none of `diagnostics` and fail nothing, and the
+/// entries that hold no longer.
+pub const Known = struct {
+    /// The sites held, by rule.
+    held: []const RuleSites = &.{},
+    /// Their findings.
+    findings: []const Diagnostic = &.{},
+    /// Each entry of which the file has more than it counts. Which is the new one cannot be told, so it
+    /// holds none of them, and all are in `diagnostics`.
+    over: []const Over = &.{},
+    /// Each of which it certainly has fewer: the run is incomplete until it leaves the file.
+    gone: []const Gone = &.{},
+    /// The entries, by index, whose file is no input of the run: `Known.settle` judges them.
+    unread: []const usize = &.{},
+
+    pub const Over = struct { rule: []const u8, file: []const u8, code: []const u8, count: u32, lines: []const u32 };
+    pub const Gone = struct { rule: []const u8, file: []const u8, code: []const u8, count: u32, there: u32 };
+};
 
 /// What a run that maps no build leaves out: each module the files import that only the build maps
 /// (`Project.Input.unseen`), by the name they import it as, and each rule named in a suppression or the
@@ -173,6 +194,7 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.not_reached, .{}, writer);
             try writer.writeAll(",\"not_seen\":");
             try std.json.Stringify.value(self.not_seen, .{}, writer);
+            try self.jsonKnown(writer);
             if (self.metrics) |metrics| {
                 try writer.writeAll(",\"metrics\":");
                 try jsonMetrics(writer, project, metrics);
@@ -204,6 +226,7 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.not_reached, .{}, writer);
             try writer.writeAll(",\"notSeen\":");
             try std.json.Stringify.value(self.not_seen, .{}, writer);
+            try self.jsonKnown(writer);
             if (self.metrics) |metrics| {
                 try writer.writeAll(",\"metrics\":");
                 try jsonMetrics(writer, project, metrics);
@@ -263,6 +286,26 @@ pub fn writeText(self: *const Report, writer: *std.Io.Writer, project: *const Pr
         try writer.writeByte('\n');
     }
     if (self.metrics) |metrics| try textMetrics(writer, metrics);
+    try self.textKnown(writer);
+}
+
+/// The known findings: the entries that hold no longer, then how many each rule has, the report's last line.
+fn textKnown(self: *const Report, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    for (self.known.over) |entry| {
+        try writer.print("known: {s}: {s}: {d} known of `{s}`, and {d} are here, at lines ", .{ entry.file, entry.rule, entry.count, entry.code, entry.lines.len });
+        for (entry.lines, 0..) |line, i| try writer.print("{s}{d}", .{ if (i == 0) "" else ", ", line });
+        try writer.writeAll(": which is new cannot be told, so none is held\n");
+    }
+    for (self.known.gone) |entry| try writer.print("known: {s}: {s}: {d} known of `{s}`, and {d} are here: take the rest out of the known findings (`--fix` does)\n", .{ entry.file, entry.rule, entry.count, entry.code, entry.there });
+    if (self.known.held.len == 0) return;
+    try writer.writeAll("known: findings held, which fail nothing: ");
+    for (self.known.held, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
+    try writer.writeByte('\n');
+}
+
+fn jsonKnown(self: *const Report, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.writeAll(",\"known\":");
+    try std.json.Stringify.value(.{ .held = self.known.held, .over = self.known.over, .gone = self.known.gone }, .{}, writer);
 }
 
 /// The line of source `span` is on, its place marked, where `style` shows one. A span of no byte at a
