@@ -21,7 +21,9 @@ pub const Type = union(enum) {
     optional: *const Type,
     error_union: *const Type,
     /// An error set, by the name the compilation gives it: `anyerror`, or `error{A,B}` with its
-    /// errors in Zig's own order, one name for one set whatever declaration names it.
+    /// errors in Zig's own order, one name for one set whatever declaration names it. An inferred
+    /// set the compilation left as `anyerror` has its function's name for it (`@typeInfo(...)`):
+    /// which errors it holds is not known.
     error_set: []const u8,
     container: struct { file: Project.FileId, scope: Model.Scope.Id },
     /// A type function's instance (`Checked(u32)`): the container its function returns, which
@@ -780,7 +782,13 @@ fn typeOf(gpa: std.mem.Allocator, project: *const Project, c: *const Compiled, t
     const e = c.dwarf.entries.slice();
     const name = e.items(.name)[ty];
     switch (e.items(.kind)[ty]) {
-        .typedef, .@"const", .@"volatile" => return typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1),
+        .typedef, .@"const", .@"volatile" => {
+            const answered = try typeOf(gpa, project, c, c.entry(e.items(.type)[ty]) orelse return null, depth + 1);
+            // A function's inferred set is a name for the errors it was settled to, `anyerror` too
+            // where it was not yet: that one keeps its own name, as nothing says what it holds.
+            if (answered) |t| if (t == .error_set and std.mem.eql(u8, t.error_set, "anyerror") and std.mem.startsWith(u8, name, "@typeInfo(")) return .{ .error_set = name };
+            return answered;
+        },
         // A value of `type` is a type, and nothing here says which: `(&std.atomic).*` is std.atomic.
         .base => return if (Model.primitive(name) and !std.mem.eql(u8, name, "type")) .{ .primitive = name } else null,
         .pointer => {
@@ -1359,6 +1367,29 @@ test "a container written in a choice is the one branch its fields, their primit
             const reach = try reachIn(a, &project, &c, file.id, s.id, function.name, 0);
             try std.testing.expectEqual(if (s.id == taken.scope) Reach.held else .not_reached, reach);
         }
+    }
+}
+
+test "an inferred error set the compilation left as anyerror keeps its function's name; a settled or a written one has the set's" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const inferred = "@typeInfo(@typeInfo(@TypeOf(s.f)).@\"fn\".return_type.?).error_union.error_set";
+    const bytes = try Compiled.Dwarf.unnamedForTests(gpa, &.{
+        .{ .name = "anyerror", .kind = .enumeration, .importers = &.{}, .typedefs = &.{ inferred, "s.Any" } },
+        .{ .name = "error{A,B}", .kind = .enumeration, .fields = &.{ .{ "A", .u32 }, .{ "B", .u32 } }, .importers = &.{}, .typedefs = &.{ "@typeInfo(s.g)", "s.Set" } },
+    });
+    defer gpa.free(bytes);
+    var c = try Compiled.init(gpa, try Compiled.Dwarf.readBytesForTests(gpa, bytes), "/pkg");
+    defer c.deinit();
+    var project = try Project.init(gpa, &.{.{ .name = "src/s.zig", .bytes = "" }}, &.{}, .{});
+    defer project.deinit();
+    for ([_][2][]const u8{ .{ inferred, inferred }, .{ "s.Any", "anyerror" }, .{ "anyerror", "anyerror" }, .{ "@typeInfo(s.g)", "error{A,B}" }, .{ "s.Set", "error{A,B}" } }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const entry = for (c.dwarf.entries.items(.name), 0..) |name, i| {
+            if (std.mem.eql(u8, name, case[0])) break @as(u32, @intCast(i)); // safe: a test's few entries
+        } else return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings(case[1], (try typeOf(arena.allocator(), &project, &c, entry, 0)).?.error_set);
     }
 }
 

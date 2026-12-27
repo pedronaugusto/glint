@@ -1386,6 +1386,7 @@ fn sampleAbbrev(gpa: std.mem.Allocator) !Builder {
         .{ Tag.enumeration_type, true, &.{ .{ Attribute.name, Form.string }, .{ Attribute.decl_file, Form.udata } } },
         .{ Tag.enumerator, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.const_value, Form.udata } } },
         .{ Tag.imported_declaration, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.ZIG_parent, Form.ref4 }, .{ Attribute.import, Form.ref4 } } },
+        .{ Tag.typedef, false, &.{ .{ Attribute.name, Form.string }, .{ Attribute.type, Form.ref4 } } },
     };
     for (abbrevs, 1..) |a, code| {
         try abbrev.u(code);
@@ -2118,6 +2119,8 @@ pub const Unnamed = struct {
     function: ?struct { name: []const u8, line: u32 } = null,
     /// The declarations of `s` that import it.
     importers: []const []const u8,
+    /// Other names the compilation gives it.
+    typedefs: []const []const u8 = &.{},
 };
 
 /// An ELF file holding a unit of the file struct `s` (`/pkg/src/s.zig`) and `containers`.
@@ -2173,6 +2176,11 @@ pub fn unnamedForTests(gpa: std.mem.Allocator, containers: []const Unnamed) ![]u
             try info.u(25);
             try info.str(name);
             try info.int(u32, file_at);
+            try info.int(u32, container_at);
+        }
+        for (container.typedefs) |name| {
+            try info.u(26);
+            try info.str(name);
             try info.int(u32, container_at);
         }
     }

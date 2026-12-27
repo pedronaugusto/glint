@@ -13,7 +13,6 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - The text report is coloured on a terminal, unless `NO_COLOR` is set. A linter of your own asks for it with `cli.colours` and `cli.Options.colour`, and a program that writes a report itself with `Report.writeText`.
-
 - `--explain ID` says what a rule claims, what it reads and what it leaves, with its level in the run and under each profile. The text is the rule's row of docs/design.md, not a second copy. `--rules` lists every rule with its level, its kind and one line. Both take the run's options, check nothing and exit 0; with files, they know the rules packages declare too.
 - `glint .` checks a package: the files its lint checks, by its `glint.json` and `build.zig.zon`, with no other option. `glint src/net` checks those below a directory. What only the build could give, the modules it maps, the rules those declare and the types, is said on standard error after the report, and in JSON (`not_seen`) and SARIF (`notSeen`); a package that lost nothing by it has nothing said. The modules the package exports are read from its `build.zig` where that writes `b.addModule("x", .{ .root_source_file = b.path("src/x.zig") })`.
 - Four rules, off until a package asks for them, whose every finding has its fix: `x catch |e| return e` for `try x` (Z062), `return try f()` for `return f()` (Z063), a bool compared with `true` or `false` (Z064), and `@as` of the type its place already has (Z065). Each reports only where the program is certainly the same after the fix.
@@ -25,6 +24,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Changed
 
 - The naming rules (Z001, Z005, Z006, Z009, Z014, Z031, Z032) and Z024 each say what they find in `bug_class` (JSON) and `bugClass` (SARIF), where all eight said one line.
+
+### Fixed
+
+- A function's inferred error set that the compilation left as `anyerror`, before it had settled it, is no longer read as an `anyerror` the source wrote: the type reader gives it by its function's name (`error_set`), as which errors it holds is not known. No rule reported by it.
 
 ## [0.13.0] - 2026-12-27
 
