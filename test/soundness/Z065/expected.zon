@@ -1,0 +1,5 @@
+.{
+    // The rule reads one form, and the types its declarations write. Other rows carry no case of it.
+    .no_hole = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .unwrap, .aggregate, .memory, .branch },
+    .no_twin = .{ .assignment, .destructure, .capture, .field, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .unwrap, .aggregate, .memory, .branch },
+}
