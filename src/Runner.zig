@@ -81,6 +81,11 @@ outside: Sites = .empty,
 /// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), with the
 /// systems whose roots hold it not: one that any system's hold is not such a site.
 not_reached: Sites = .empty,
+/// The modules the run was not given (`Project.Input.unseen`), by name; with any, it is not the
+/// package's whole lint, and calls no suppression and no seam stale.
+unseen: []const []const u8 = &.{},
+/// The rules suppressions name that nothing in the run declares, where a module is unseen.
+undeclared: Suppression.Names = .empty,
 
 /// A file the run reads: its settings, and what its suppressions met on the systems judged so far.
 /// The run's own: `begin` makes them.
@@ -190,6 +195,9 @@ pub fn begin(runner: *Runner, gpa: std.mem.Allocator, project: *const Project, o
     }
     try validateRules(config, definitions);
     runner.definitions = definitions;
+    var unseen: std.ArrayList([]const u8) = .empty;
+    for (project.sources) |*source| if (source.input.unseen) try unseen.append(a, try a.dupe(u8, source.input.stem));
+    runner.unseen = unseen.items;
     var reading: std.ArrayList(Reading) = .empty;
     // A ZON file is data, not code: no rule runs on it and it raises no run error;
     // what it holds is read through the value an import of it resolves to.
@@ -224,7 +232,7 @@ fn opened(runner: *Runner, source: *const Project.Source) RunError!Reading {
     try runner.config.validate();
     try validateRules(runner.config, runner.definitions);
     var malformed: std.ArrayList(Suppression.Malformed) = .empty;
-    const reading: Reading = .{ .source = source, .config = runner.config, .places = try placesOf(a, runner.gpa, &runner.made_places, runner.config), .suppressions = try Suppression.parseConfigured(a, file, runner.definitions, &malformed) };
+    const reading: Reading = .{ .source = source, .config = runner.config, .places = try placesOf(a, runner.gpa, &runner.made_places, runner.config), .suppressions = try Suppression.parseConfigured(a, file, runner.definitions, &malformed, if (runner.unseen.len != 0) &runner.undeclared else null) };
     for (malformed.items) |entry| {
         runner.complete = false;
         const begins = entry.comment.start;
@@ -302,7 +310,7 @@ pub fn finish(runner: *Runner) RunError!Report {
         if (!wasRead(reading.source)) continue;
         runner.file = reading.source.id;
         runner.config = reading.config;
-        try runner.judgeSuppressions(reading);
+        if (runner.unseen.len == 0) try runner.judgeSuppressions(reading);
     }
     if (runner.base.strict_suppressions and runner.stale.items.len != 0) runner.complete = false;
     try runner.nameSystems();
@@ -328,7 +336,7 @@ pub fn finish(runner: *Runner) RunError!Report {
     runner.closePlaces();
     const arena = runner.arena;
     runner.arena = .init(runner.gpa);
-    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached };
+    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached, .not_seen = .{ .modules = runner.unseen, .rules = runner.undeclared.keys() } };
 }
 
 /// The rules packages declare, each run over `context`'s file by the engine of what it reads.
@@ -409,7 +417,7 @@ fn seamCounts(runner: *const Runner, config: rules.Config, places: *const Places
     for (config.seams, counts, 0..) |seam, *count, i| {
         const per_rule = try runner.a.alloc(Report.RuleSites, seam.rules.len);
         var total: usize = 0;
-        var all_ran = true;
+        var all_ran = runner.unseen.len == 0;
         for (seam.rules, per_rule) |name, *sites| {
             const id = rules.parseConfigured(name, runner.definitions);
             const held = if (id) |rule| runner.seam_sites.get(.{ i, rule }) orelse 0 else 0;

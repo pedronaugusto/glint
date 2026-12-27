@@ -38,6 +38,13 @@ outside: []const RuleSites = &.{},
 /// no root's build reaches, so the compiler established nothing there. Never a finding and never
 /// a pass, counted apart from `outside`.
 not_reached: []const RuleSites = &.{},
+/// What the package's whole lint reads and this run was not given.
+not_seen: NotSeen = .{},
+
+/// What a run that maps no build leaves out: each module the files import that only the build maps
+/// (`Project.Input.unseen`), by the name they import it as, and each rule named in a suppression or the
+/// configuration that nothing in the run declares, as one of those modules may.
+pub const NotSeen = struct { modules: []const []const u8 = &.{}, rules: []const []const u8 = &.{} };
 
 /// A seam, where it is and why, the sites it held per rule, and whether it is stale: its rules
 /// all ran and it held none.
@@ -164,6 +171,8 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.outside, .{}, writer);
             try writer.writeAll(",\"not_reached\":");
             try std.json.Stringify.value(self.not_reached, .{}, writer);
+            try writer.writeAll(",\"not_seen\":");
+            try std.json.Stringify.value(self.not_seen, .{}, writer);
             if (self.metrics) |metrics| {
                 try writer.writeAll(",\"metrics\":");
                 try jsonMetrics(writer, project, metrics);
@@ -193,6 +202,8 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.outside, .{}, writer);
             try writer.writeAll(",\"notReached\":");
             try std.json.Stringify.value(self.not_reached, .{}, writer);
+            try writer.writeAll(",\"notSeen\":");
+            try std.json.Stringify.value(self.not_seen, .{}, writer);
             if (self.metrics) |metrics| {
                 try writer.writeAll(",\"metrics\":");
                 try jsonMetrics(writer, project, metrics);

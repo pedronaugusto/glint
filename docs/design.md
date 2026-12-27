@@ -191,7 +191,8 @@ run error.
 ## Configuration, seams and suppression
 
 A package's lint is its `glint.json` and its `build.zig.zon`, read by one type, `Policy`, for the command line, a
-gate and an editor. Neither is required: with no `glint.json` every key has its default, and with no manifest every
+gate and an editor. The command line finds them: those of the package the first path given is in, the nearest
+directory up from it that holds either; `--config` names another `glint.json`, and `--reviewed` reads none. Neither is required: with no `glint.json` every key has its default, and with no manifest every
 file is held to what a package ships, which the run says once. A key glint does not have, a value it cannot take
 and a manifest Zig would refuse each end the run, named.
 
@@ -227,6 +228,13 @@ and a manifest Zig would refuse each end the run, named.
 D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at
 gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
 In each but `none`, a rule a package declares on runs too: a ban at gate (`reviewed`: reported), hygiene reported.
+
+**A directory.** `glint .` checks the files a gate checks, and `glint src/net` those of them below it, with the
+rest of the package read beside them, so a file has the findings it has in the whole. glint runs no build: a module
+only the build maps is left out, a rule that module may declare is let stand where the package names it, and no
+suppression and no seam is called stale. What was left out so is said after the report, on standard error, and is
+`not_seen` in JSON and `notSeen` in SARIF. The exit code is that of what was read. A package's lint is its build's
+lint step, which maps the modules and compiles the roots.
 
 **What ships.** P007, P008, P009 and every rule a package declares hold what `.paths` ships, not the tools and
 benchmarks beside it. A rule named on the command line holds in every file given.
@@ -287,6 +295,7 @@ a failure is reported by name.
 | `computed_import` | outside | An `@import` whose name is computed as it compiles. |
 | `absent` | outside | Code this build does not compile: an import of a module the build does not have; a parameter no function of a reflected choice has; an element past the end of a tuple literal; a switch prong's capture naming no kind the subject may be; `field_types` of a type with no field; a part of a choice Zig refuses the access on. |
 | `external` | outside | Bytes a build step makes (translate-c's output, a Run step's file), and a call through a pointer `@extern` gives: foreign code glint never holds. The `extern` declaration itself is P007's, governed by its seams. |
+| `unseen` | outside | A module only the package's build maps, in a run on a directory: the run leaves it out and names it (`Project.Input.unseen`, `Report.not_seen`). |
 | `not_reached` | outside | A site whose enclosing declaration no compiled root (`--compiled`) holds: a function no root's build reaches, one only another target's build compiles, or any where no root is given. The compiler established nothing of it. |
 | `untyped` | outside | A type the compiler fixes and its DWARF does not give: an expression's own, a value's fixed as it compiles, a result location's. |
 | `erased_callee` | outside | A call through a function value whose targets the program has only as it runs: one a field, a parameter or a `var` holds (or a capture of one), or a call's result whose functions are not read. A `const` naming functions, a call each of whose returns names functions, and a call on a receiver a `const` holds whose initializer is a literal of named functions (`StaticStringMap.initComptime(.{ .{ "x", f }, ... }).get(k)`) are the choice of those functions, each read as a callee. |
@@ -385,6 +394,7 @@ under the run is left as it is, and the run ends as an input failure (exit 2).
 | Parsing, scopes, import and call resolution, test context; code rules (bans, hygiene, a package's declared rules); assertion and function metrics | glint |
 | Dependency, layer, ownership and cycle graphs, other languages | gantry, which reads Zig itself |
 | Which files a package ships and keeps, rule levels, seams | `glint.json` and `build.zig.zon`, read by glint's `Policy` |
+| Which files on disk those are, for a gate and for `glint DIR` | glint's `PackageFiles` |
 | Running the tools, the hardened jobs, the gate | preflight |
 
 glint uses aegis, sweep (path patterns), ensign (its command line) and airlock (writing a fixed file). It has no

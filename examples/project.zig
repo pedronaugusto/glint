@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
     var problems_buffer: [1024]u8 = undefined;
     var problems = std.Io.File.stderr().writerStreaming(init.io, &problems_buffer);
     const colour = try cli.colours(init.io, .stdout(), init.environ_map);
-    const status = cli.execute(init.gpa, init.io, args, &output.interface, &problems.interface, .{ .project_rules = &rules, .colour = colour }) catch |err| switch (err) {
+    const status = cli.execute(init.gpa, init.io, args, &output.interface, &problems.interface, .{ .project_rules = &rules, .colour = colour, .environ = init.environ_map }) catch |err| switch (err) {
         // A write that failed has its cause on its file's writer: a cancel in either ends main as one.
         error.WriteFailed => {
             if (output.err) |cause| if (cause == error.Canceled) return error.Canceled;

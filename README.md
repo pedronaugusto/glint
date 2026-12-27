@@ -32,20 +32,26 @@ or a command line naming a rule glint does not have is refused by name.
 ## Usage
 
 ```sh
-glint src/main.zig src/other.zig            # the profile `standard`
+glint .                                     # the package here: the files its lint checks
+glint src/net                               # those of them below a directory
+glint src/main.zig src/other.zig            # files, held to the glint.json of their package
 glint --reviewed src/main.zig               # every rule not off by default, reported
 glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
-glint --config glint.json --files-from list.txt
+glint --config other.json --files-from list.txt
 glint --format line src/main.zig            # text, line (one a finding, for editors and logs), json or sarif
 glint --compiled zig-out/compiled-roots/0-tests.o src/main.zig   # types from a compiled root
-glint --rules --config glint.json           # every rule, at the level this configuration gives it
+glint --rules                               # every rule, at the level this package gives it
 glint --explain Z026                        # what a rule claims, reads and leaves
 ```
 
-Inputs are explicit files, or a newline-separated `--files-from` list. Relative imports are followed within
+A path is a package's directory, a directory in it or a file, and `--files-from` names a newline-separated list of
+files. The rules are those of the package's `glint.json` and `build.zig.zon`, or the profile `standard` with no
+`glint.json`. A run on a directory needs no option, and runs no build: it leaves out each module only the build
+maps and names it, with the rules such a module may declare, so it is a quick look at a package and not its
+lint. Wire the lint into the build for that. Relative imports are followed within
 the input directories. `--module NAME=FILE` maps a named module, `--package NAME=DIR` names the package a
-directory holds, and `--zig-lib-path DIR` finds std. An import no mapping names is a run error that says how to
-map it. `glint --help` lists every option, and `glint --man` writes them as a manual page:
+directory holds, and `--zig-lib-path DIR` finds std, which is otherwise the library of the `zig` on the path. An
+import no mapping names is, in a run on files, a run error that says how to map it. `glint --help` lists every option, and `glint --man` writes them as a manual page:
 
 ```sh
 glint --man > glint.1 && man ./glint.1      # or into a man path: ~/.local/share/man/man1/glint.1

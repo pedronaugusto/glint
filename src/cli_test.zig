@@ -80,6 +80,9 @@ fn expectOutcome(tmp: *std.testing.TmpDir, outcome: []const u8) !void {
     try std.testing.expectEqualStrings(outcome, json.value.object.get("outcome").?.string);
 }
 
+/// What is said of files that are in no package, or in one without a manifest.
+const no_manifest = "glint: build.zig.zon: none here: every file linted is held to what a package ships\n";
+
 test "completion missing input and bad arguments never certify clean" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -103,10 +106,12 @@ test "completion missing input and bad arguments never certify clean" {
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "input.zig", .data = "pub const x = 1;\n" });
     const input = try resultPath(a, &tmp, "input.zig");
     defer a.free(input);
-    for ([_][2][]const u8{ .{ "--module", module }, .{ "--files-from", missing }, .{ "--config", missing } }) |given| {
+    const alone = try std.mem.concat(a, u8, &.{ no_manifest, named });
+    defer a.free(alone);
+    for ([_][3][]const u8{ .{ "--module", module, alone }, .{ "--files-from", missing, alone }, .{ "--config", missing, named } }) |given| {
         problems.clearRetainingCapacity();
         try std.testing.expectError(error.FileNotFound, cli.execute(a, std.testing.io, &.{ "glint", given[0], given[1], input }, &output.writer, &problems.writer, .{}));
-        try std.testing.expectEqualStrings(named, problems.written());
+        try std.testing.expectEqualStrings(given[2], problems.written());
     }
     try std.testing.expectError(error.InvalidArguments, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "bad-args", "--invalid" }, &output.writer, &quiet.writer, .{}));
     try expectOutcome(&tmp, "argument_failure");
@@ -165,7 +170,7 @@ test "a module named like a file that no --module maps is named where it is impo
     defer problems.deinit();
     try std.testing.expectError(error.FileNotFound, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "unmapped", input }, &output.writer, &problems.writer, .{}));
     try expectOutcome(&tmp, "traversal_failure");
-    const said = try a.print("{s}:2:20: `@import(\"gantry.zig\")` names no module this run maps and no file: map the module (`--module gantry.zig=FILE`), or give the file\n", .{input});
+    const said = try a.print(no_manifest ++ "{s}:2:20: `@import(\"gantry.zig\")` names no module this run maps and no file: map the module (`--module gantry.zig=FILE`), or give the file\n", .{input});
     defer a.free(said);
     try std.testing.expectEqualStrings(said, problems.written());
 }
@@ -249,7 +254,7 @@ test "completion lexical resource budget refuses a completed run" {
     try std.testing.expectError(error.SourceTooComplex, cli.execute(a, std.testing.io, &.{ "glint", "--result", result, "--run-id", "budget", input }, &output.writer, &problems.writer, .{}));
     try expectOutcome(&tmp, "analysis_incomplete");
     // The file is named, with what to do.
-    const said = try a.print("{s}: brackets nested over 256 deep, or a statement of over 1024 tokens, which glint does not read: split it\n", .{input});
+    const said = try a.print(no_manifest ++ "{s}: brackets nested over 256 deep, or a statement of over 1024 tokens, which glint does not read: split it\n", .{input});
     defer a.free(said);
     try std.testing.expectEqualStrings(said, problems.written());
 }
@@ -343,9 +348,23 @@ test "--man writes the manual page and --completions a shell's script, each nami
 }
 
 /// A run over `args`, after the program's name: its status, and what it wrote on each writer.
+/// A run of `args` in a package that configures nothing: glint's own is where the tests run.
 fn runLine(a: std.mem.Allocator, args: []const []const u8) !PackageRun {
-    const line = try std.mem.concat(a, []const u8, &.{ &.{"glint"}, args });
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{}" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = src_manifest });
+    const config = try resultPath(a, &tmp, "glint.json");
+    defer a.free(config);
+    const line = try std.mem.concat(a, []const u8, &.{ &.{ "glint", "--config", config }, args });
     defer a.free(line);
+    return runArguments(a, line);
+}
+
+/// A package's `build.zig.zon` that ships `src`.
+const src_manifest = ".{ .name = .p, .version = \"0.0.0\", .fingerprint = 0x1, .paths = .{\"src\"} }\n";
+
+fn runArguments(a: std.mem.Allocator, line: []const []const u8) !PackageRun {
     var output: std.Io.Writer.Allocating = .init(a);
     defer output.deinit();
     var problems: std.Io.Writer.Allocating = .init(a);
@@ -529,7 +548,7 @@ test "a rule id two packages declare is refused, named with the files that decla
     problems.clearRetainingCapacity();
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "two/build.zig.zon", .data = ".{ .name = .other, .version = \"0.1.0\", .fingerprint = 0x3b3b3b3b3b3b3b3b, .paths = .{\"\"} }\n" });
     try std.testing.expectError(error.InvalidSelection, cli.execute(a, std.testing.io, line, &output.writer, &problems.writer, .{}));
-    try std.testing.expect(std.mem.startsWith(u8, problems.written(), "glint: `X001` is declared by two packages, in "));
+    try std.testing.expect(std.mem.startsWith(u8, problems.written(), no_manifest ++ "glint: `X001` is declared by two packages, in "));
     for ([_][]const u8{ one, two }) |path| try std.testing.expect(std.mem.find(u8, problems.written(), path) != null);
 }
 
@@ -747,7 +766,7 @@ test "a ban holds what the manifest ships; with no manifest it holds every file,
     try std.testing.expectEqual(@as(u8, 1), try alone.status);
     try std.testing.expect(std.mem.find(u8, alone.output, "a.zig:2") != null);
     try std.testing.expect(std.mem.find(u8, alone.output, "b.zig:2") != null);
-    try std.testing.expectEqualStrings("glint: build.zig.zon: none here: every file linted is held to what a package ships\n", alone.problems);
+    try std.testing.expectEqualStrings(no_manifest, alone.problems);
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"src\"} }\n" });
     const shipped = try runPackage(a, &tmp, &.{}, files);
     defer shipped.deinit(a);
@@ -764,6 +783,135 @@ test "a ban holds what the manifest ships; with no manifest it holds every file,
     defer broken.deinit(a);
     try std.testing.expectError(error.InvalidConfiguration, broken.status);
     try std.testing.expect(std.mem.startsWith(u8, broken.problems, "glint: build.zig.zon: "));
+}
+
+/// A run of `options` on `path` of the package in `tmp`, with no `--config`.
+fn runIn(a: std.mem.Allocator, tmp: *std.testing.TmpDir, path: []const u8, given: []const []const u8) !PackageRun {
+    const at = try resultPath(a, tmp, path);
+    defer a.free(at);
+    const line = try std.mem.concat(a, []const u8, &.{ &.{"glint"}, given, &.{at} });
+    defer a.free(line);
+    return runArguments(a, line);
+}
+
+/// A package whose `src/b.zig` holds an unchecked operation and whose `src/a.zig` imports it.
+fn writePackage(tmp: *std.testing.TmpDir, document: []const u8) !void {
+    for ([_][]const u8{ "src/part", "loose" }) |directory| try tmp.dir.createDirPath(std.testing.io, directory);
+    for ([_][2][]const u8{
+        .{ "glint.json", document },
+        .{ "build.zig.zon", src_manifest },
+        .{ "src/a.zig", "pub const b = @import(\"part/b.zig\");\n" },
+        .{ "src/part/b.zig", unchecked },
+        .{ "loose/c.zig", unchecked },
+    }) |file| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = file[0], .data = file[1] });
+}
+
+test "package files: a package's directory is checked by its own glint.json, with nothing said where nothing was missed" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, strict);
+    const whole = try runIn(a, &tmp, ".", &.{});
+    defer whole.deinit(a);
+    try std.testing.expectEqual(1, try whole.status);
+    try std.testing.expect(std.mem.find(u8, whole.output, "b.zig:2") != null);
+    // `loose` is not of the package's lint.
+    try std.testing.expectEqual(null, std.mem.find(u8, whole.output, "c.zig"));
+    try std.testing.expectEqualStrings("", whole.problems);
+    // `--config` still names another, and `--reviewed` reads none: the ban is then reported alone.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "other.json", .data = "{\"profile\": \"none\"}" });
+    const other = try resultPath(a, &tmp, "other.json");
+    defer a.free(other);
+    for ([_][]const []const u8{ &.{ "--config", other }, &.{"--reviewed"} }) |given| {
+        const passed = try runIn(a, &tmp, ".", given);
+        defer passed.deinit(a);
+        try std.testing.expectEqual(0, try passed.status);
+    }
+    // A clean package leaves both outputs without a word on what was not seen.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/part/b.zig", .data = "pub const x = 1;\n" });
+    const clean = try runIn(a, &tmp, ".", &.{});
+    defer clean.deinit(a);
+    try std.testing.expectEqual(0, try clean.status);
+    try std.testing.expectEqualStrings("", clean.problems);
+}
+
+test "package files: a file and a directory in a package are held to its glint.json, and its other files' seams are not called stale" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, "{\"profile\": \"strict\", \"rules\": [{\"id\": \"X009\", \"level\": \"gate\"}], \"seams\": [{\"file\": \"src/a.zig\", \"rules\": [\"P007\"], \"reason\": \"r\"}]}");
+    // P007 is at gate by the package's profile, and reported by `standard`. A file alone reads not every
+    // package the lint reads, so the rule it does not know is let stand.
+    const file = try runIn(a, &tmp, "src/part/b.zig", &.{});
+    defer file.deinit(a);
+    try std.testing.expectEqual(1, try file.status);
+    try std.testing.expectEqual(null, std.mem.find(u8, file.output, "stale"));
+    // A directory reads all of them: no package declares it.
+    const refused = try runIn(a, &tmp, "src", &.{});
+    defer refused.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, refused.status);
+    try std.testing.expect(std.mem.find(u8, refused.problems, "X009") != null);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{\"profile\": \"strict\", \"seams\": [{\"file\": \"src/a.zig\", \"rules\": [\"P007\"], \"reason\": \"r\"}]}" });
+    const part = try runIn(a, &tmp, "src/part", &.{});
+    defer part.deinit(a);
+    try std.testing.expectEqual(1, try part.status);
+    try std.testing.expectEqual(null, std.mem.find(u8, part.output, "stale"));
+    try std.testing.expectEqualStrings("", part.problems);
+    const whole = try runIn(a, &tmp, ".", &.{});
+    defer whole.deinit(a);
+    try std.testing.expect(std.mem.find(u8, whole.output, "(stale: it holds no site)") != null);
+    // What the lint does not check is refused by name, not passed.
+    const loose = try runIn(a, &tmp, "loose", &.{});
+    defer loose.deinit(a);
+    try std.testing.expectError(error.InvalidArguments, loose.status);
+    try std.testing.expect(std.mem.find(u8, loose.problems, "holds no Zig file the package's lint checks") != null);
+}
+
+test "package files: what only the build maps is left out and named, in text, JSON and SARIF, and fails nothing" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, "{\"profile\": \"strict\", \"rules\": [{\"id\": \"X001\", \"level\": \"gate\"}], \"disallowed\": [{\"source\": \"door\", \"declaration\": \"open\", \"reason\": \"r\", \"replacement\": \"shut\"}], \"seams\": [{\"file\": \"src/a.zig\", \"rules\": [\"P007\"], \"reason\": \"r\"}]}");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/part/b.zig", .data = "const door = @import(\"door\");\npub fn f() void {\n    door.open(); " ++ ignore ++ "X002 -- the package's rule\n}\n" });
+    const text = try runIn(a, &tmp, ".", &.{});
+    defer text.deinit(a);
+    try std.testing.expectEqual(0, try text.status);
+    try std.testing.expectEqualStrings(
+        \\glint: this is not the package's whole lint, which its build's lint step runs. Not seen here:
+        \\  modules the build maps (--module NAME=FILE gives one): door
+        \\  rules named here that those modules may declare: X001, X002
+        \\
+    , text.problems);
+    // The seam may hold what was not read.
+    try std.testing.expectEqual(null, std.mem.find(u8, text.output, "stale"));
+    const missed = "{\"modules\":[\"door\"],\"rules\":[\"X001\",\"X002\"]}";
+    for ([_][2][]const u8{ .{ "json", "\"not_seen\":" ++ missed }, .{ "sarif", "\"notSeen\":" ++ missed } }) |form| {
+        const run = try runIn(a, &tmp, ".", &.{ "--format", form[0] });
+        defer run.deinit(a);
+        try std.testing.expectEqual(0, try run.status);
+        try std.testing.expect(std.mem.find(u8, run.output, form[1]) != null);
+    }
+    // Given the module, the run is refused what it was let pass: a name nobody declares.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "door.zig", .data = "pub fn open() void {}\n" });
+    const door = try resultPath(a, &tmp, "door.zig");
+    defer a.free(door);
+    const module = try a.print("door={s}", .{door});
+    defer a.free(module);
+    const mapped = try runIn(a, &tmp, ".", &.{ "--module", module });
+    defer mapped.deinit(a);
+    try std.testing.expectError(error.InvalidConfiguration, mapped.status);
+}
+
+test "package files: std with no library to read it from ends a run on a directory, saying what to give" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try writePackage(&tmp, strict);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "src/part/b.zig", .data = "pub const std = @import(\"std\");\n" });
+    const run = try runIn(a, &tmp, ".", &.{});
+    defer run.deinit(a);
+    try std.testing.expectError(error.FileNotFound, run.status);
+    try std.testing.expect(std.mem.startsWith(u8, run.problems, "glint: Zig's library is not found"));
 }
 
 test "a finding only reported is printed as that and exits 0; one at gate exits 1" {

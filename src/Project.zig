@@ -89,7 +89,18 @@ pub const Input = struct {
     /// member read through it is unknown (`binding.Unknown.external`), with no run error; a ban
     /// counts a name that spells one of its targets as outside its language.
     external: bool = false,
+    /// A module the caller cannot map, as only the package's build does: bodiless too, and what is read
+    /// through it is unknown (`binding.Unknown.unseen`), with no run error. The rules it may declare
+    /// are not in the run, and the report names it (`Report.not_seen`), as the run is then not the whole
+    /// lint: no suppression or seam is called stale in it.
+    unseen: bool = false,
 
+    /// Why an input has no bytes, and nothing is read of it.
+    pub const Bodiless = enum { external, unseen };
+    /// `Bodiless`, or null for an input that has its bytes.
+    pub fn bodiless(input: *const Input) ?Bodiless {
+        return if (input.external) .external else if (input.unseen) .unseen else null;
+    }
     /// What the paths a configuration writes are matched against.
     pub fn place(input: *const Input) []const u8 {
         return input.path orelse input.name;

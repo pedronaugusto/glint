@@ -449,7 +449,7 @@ fn builtinValue(self: *Typed, file: Project.FileId, node: Ast.Node.Index, depth:
         if (targets.len > 1) {
             var parts: std.ArrayList(Value) = .empty;
             for (targets) |target| {
-                if (self.project.at(target).input.external) return .{ .unknown = .external };
+                if (self.project.at(target).input.bodiless()) |why| return .{ .unknown = .bodiless(why) };
                 if (self.project.at(target).file.tree.mode != .zig) return .{ .unknown = .untyped };
                 try parts.append(self.gpa, .{ .container = self.rootOf(target) });
             }

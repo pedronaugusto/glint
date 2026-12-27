@@ -7,12 +7,17 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Breaking
 
 - `--format text` shows under each finding its line of source, the place marked. What reads the report a line at a time asks for `--format line`, which is the form `text` had, byte for byte. In the library `Report.Format` has `line`: a `switch` that names every format names one more.
+- Without `--config`, glint reads the `glint.json` and the `build.zig.zon` of the package the first path given is in, where it read the `build.zig.zon` of the directory it ran in and no `glint.json`. A run on files that passed may now fail: a rule the package holds at gate fails it, a `glint.json` or a manifest that cannot be read ends it, and what the package turns off is no longer reported. `--config FILE` still names another, `--reviewed` reads none, and `--only` takes the package's options and none of its levels. A `lint` step made with `addLint` and no `config` is such a run.
+- `binding.Unknown` has `unseen`: a `switch` that names every one names one more.
 
 ### Added
 
 - The text report is coloured on a terminal, unless `NO_COLOR` is set. A linter of your own asks for it with `cli.colours` and `cli.Options.colour`, and a program that writes a report itself with `Report.writeText`.
 
 - `--explain ID` says what a rule claims, what it reads and what it leaves, with its level in the run and under each profile. The text is the rule's row of docs/design.md, not a second copy. `--rules` lists every rule with its level, its kind and one line. Both take the run's options, check nothing and exit 0; with files, they know the rules packages declare too.
+- `glint .` checks a package: the files its lint checks, by its `glint.json` and `build.zig.zon`, with no other option. `glint src/net` checks those below a directory. What only the build could give, the modules it maps, the rules those declare and the types, is said on standard error after the report, and in JSON (`not_seen`) and SARIF (`notSeen`); a package that lost nothing by it has nothing said. The modules the package exports are read from its `build.zig` where that writes `b.addModule("x", .{ .root_source_file = b.path("src/x.zig") })`.
+- `PackageFiles`: the files of a package's lint, found on disk, for a gate that checks the same ones. `Project.Input.unseen` and `Report.not_seen`: a module a caller cannot map, and what a run was not given. `Policy.undeclared`: the rules a configuration names that nothing declares.
+- std is found without `--zig-lib-path`: where `ZIG_LIB_DIR` says, or beside the `zig` on the path. `cli.Options.environ` gives a caller of `cli.execute` the same.
 - `Policy.Profile.level`: where a profile holds a rule. `Policy.Options.packages_read`: `resolve` for a caller that read no package.
 
 ### Changed

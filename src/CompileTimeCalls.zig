@@ -28,7 +28,7 @@ fn onlyWithin(c: *Context, function: binding.Decl, depth: u8) Context.Error!bool
     const standard = try c.standard(function.file);
     var called = false;
     for (c.project.sources) |*source| {
-        if (source.input.kind == .zon or source.input.external) continue;
+        if (source.input.kind == .zon or source.input.bodiless() != null) continue;
         // Nothing of std names the program's functions.
         if (!standard and try c.standard(source.id)) continue;
         for (source.model.references) |reference| {

@@ -384,6 +384,13 @@ pub const Definition = struct {
         pub const Revision = struct { root: u32, reads: Reads };
     };
 };
+/// Whether `name` is of the form glint's own rules have, which no other rule may take.
+pub fn ownForm(name: []const u8) bool {
+    if (name.len < 2 or std.mem.findScalar(u8, "ZPD", name[0]) == null) return false;
+    for (name[1..]) |byte| if (!std.ascii.isDigit(byte)) return false;
+    return true;
+}
+
 /// Metadata is shared by suppression, reporting and project rule registration.
 pub fn definition(id: Rule, project: []const Definition) ?Definition {
     for (std.meta.tags(Rule)) |builtin| if (builtin == id) return .{ .id = id, .name = @tagName(builtin), .group = builtin.group().?, .purpose = builtin.purpose().?, .version = 3 }; // unreachable: a named rule is glint's own

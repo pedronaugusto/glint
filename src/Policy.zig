@@ -73,8 +73,8 @@ pub const Root = struct { path: []const u8, scope: Scope, named: ?[]const u8 = n
 
 pub const Options = struct {
     diagnostics: ?*Diagnostics = null,
-    /// Whether the run read the packages its files import (`resolve`). Without them a name that no
-    /// rule has may be one a package declares, and is let stand.
+    /// Whether the run read every package the lint's files reach (`resolve`). Where it did not, a name
+    /// that no rule has may be one a package declares: it is let stand, and `undeclared` gives it.
     packages_read: bool = true,
 };
 /// `InvalidConfiguration` comes with at least one refusal in `Options.diagnostics`.
@@ -257,7 +257,7 @@ fn readLevels(told: *Told, state: *State, a: Allocator, given: Document) error{O
         }
         const rule = Rule.parse(setting.id) orelse {
             // A name of glint's own form that glint does not have is no package's either.
-            if (ownForm(setting.id)) try told.refuse(.document, "`{s}` is not a rule glint has", .{setting.id}) else try pending.append(a, setting);
+            if (rules.ownForm(setting.id)) try told.refuse(.document, "`{s}` is not a rule glint has", .{setting.id}) else try pending.append(a, setting);
             continue;
         };
         try lowered(told, setting, levelIn(state.profile, rule), state.profile);
@@ -314,13 +314,6 @@ fn declaredIn(profile: Profile, declared: rules.Definition.Declared) Level {
         .reviewed => .report,
         .core, .standard, .strict => if (declared.kind == .ban) .gate else .report,
     };
-}
-
-/// Whether `name` is of the form glint's own rules have, which no other rule may take.
-fn ownForm(name: []const u8) bool {
-    if (name.len < 2 or std.mem.findScalar(u8, "ZPD", name[0]) == null) return false;
-    for (name[1..]) |byte| if (!std.ascii.isDigit(byte)) return false;
-    return true;
 }
 
 fn readFiles(told: *Told, state: *State, a: Allocator, given: Document) error{OutOfMemory}!void {
@@ -433,6 +426,16 @@ pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []
     if (options.packages_read) for (state.pending) |setting| if (!named(setting.id, declared, compiled)) try told.refuse(.document, "`{s}` is not a rule this run has", .{setting.id});
     if (options.packages_read) for (state.base.seams, 0..) |seam, i| for (seam.rules) |name| if (!named(name, declared, compiled)) try told.refuse(.document, "seams[{d}]: `{s}` is not a rule this run has", .{ i, name });
     if (told.refusals != 0) return error.InvalidConfiguration;
+}
+
+/// Each name of the document's `rules` and seams that no rule of the run has, once it is resolved. On
+/// `a`; the names are the policy's.
+pub fn undeclared(policy: *const Policy, a: Allocator, compiled: []const rules.Definition) error{OutOfMemory}![]const []const u8 {
+    const state = policy.state;
+    var names: std.array_hash_map.String(void) = .empty;
+    for (state.pending) |setting| if (!named(setting.id, state.declared, compiled)) try names.put(a, setting.id, {});
+    for (state.base.seams) |seam| for (seam.rules) |name| if (!named(name, state.declared, compiled)) try names.put(a, name, {});
+    return names.keys();
 }
 
 fn settingOf(settings: []const Setting, name: []const u8) ?Setting {

@@ -4,6 +4,8 @@ const sweep = @import("sweep");
 const Compiled = @import("Compiled.zig");
 const Lines = @import("compiled/Lines.zig");
 const Package = @import("Package.zig");
+const PackageFiles = @import("PackageFiles.zig");
+const ZigLibrary = @import("ZigLibrary.zig");
 const Policy = @import("Policy.zig");
 const Project = @import("Project.zig");
 const Places = @import("Places.zig");
@@ -46,6 +48,18 @@ const Parsed = struct {
     /// The rules asked by name, over the policy's in every file given (`held`): `--only`, then each
     /// level's names.
     only: []const []const u8 = &.{},
+    /// Whether a directory was given: every file the package's lint checks is read, and a module only its
+    /// build maps is left out and named, not refused.
+    partial: bool = false,
+    /// Whether the package's own directory was: every file its lint checks is checked.
+    whole: bool = false,
+    /// The files of the package's lint a directory in it leaves out: read, as what the checked ones are
+    /// used for is in them, and not checked.
+    beside: std.ArrayList([]const u8) = .empty,
+    /// Whether `config` was read from the package, not named by the command line.
+    found: bool = false,
+    /// Whether the build script exports a module whose root is not read from it (`PackageFiles.exports`).
+    exports_unread: bool = false,
     levels: [3]struct { []const []const u8, Rule.Config.Level } = .{ .{ &.{}, .report }, .{ &.{}, .gate }, .{ &.{}, .off } },
 
     /// `canonical`'s path from the package's directory, `/` between its parts; null for a file
@@ -118,6 +132,17 @@ const Loader = struct {
         if (self.paths.get(key)) |position| return position;
         const position = self.inputs.items.len;
         try self.inputs.append(self.a, .{ .name = key, .stem = name, .bytes = "", .selected = false, .external = true });
+        try self.canonical_paths.append(self.a, key);
+        try self.paths.put(self.a, key, position);
+        return position;
+    }
+
+    /// The bodiless input of a module only the package's build maps, by its name: one for the run.
+    fn unseenInput(self: *Loader, name: []const u8) !usize {
+        const key = try self.a.print("<module {s}>", .{name});
+        if (self.paths.get(key)) |position| return position;
+        const position = self.inputs.items.len;
+        try self.inputs.append(self.a, .{ .name = key, .stem = try self.a.dupe(u8, name), .bytes = "", .selected = false, .unseen = true });
         try self.canonical_paths.append(self.a, key);
         try self.paths.put(self.a, key, position);
         return position;
@@ -209,9 +234,25 @@ const Loader = struct {
                 const target_path = (aegis.input.Untrusted(Spelling).init(.{ .from = cursor, .text = spelling }).parse(self, Loader.importPath) catch |err| switch (err) {
                     error.ImportOutsideRoots => return self.unread(from, token.loc.start, spelling, err),
                     else => return err,
-                }) orelse continue;
+                }) orelse {
+                    // A module no `--module` names. `builtin` and `root` are Zig's own.
+                    if (!self.options.partial or std.mem.eql(u8, spelling, "builtin") or std.mem.eql(u8, spelling, "root")) continue;
+                    // std is no module of the build's: without it no rule reads what it is to.
+                    if (std.mem.eql(u8, spelling, Project.std_module)) {
+                        try self.problems.writeAll("glint: Zig's library is not found, and the files import std: give it (`--zig-lib-path DIR`, the `lib_dir` of `zig env`), or put zig on the path\n");
+                        try self.problems.flush();
+                        return error.FileNotFound;
+                    }
+                    try self.map(from, spelling, try self.unseenInput(spelling), .every);
+                    continue;
+                };
                 const target = self.load(target_path, false) catch |err| switch (err) {
-                    error.FileNotFound, error.NotDir, error.ImportOutsideRoots => return self.unread(from, token.loc.start, spelling, err),
+                    // A module may be named like a file that the build makes.
+                    error.FileNotFound, error.NotDir => if (self.options.partial) {
+                        try self.map(from, spelling, try self.unseenInput(spelling), .every);
+                        continue;
+                    } else return self.unread(from, token.loc.start, spelling, err),
+                    error.ImportOutsideRoots => return self.unread(from, token.loc.start, spelling, err),
                     else => return unopened(self.problems, target_path, err, file_bytes),
                 };
                 try self.map(from, spelling, target, .every);
@@ -241,7 +282,7 @@ const Loader = struct {
         const count = self.inputs.items.len;
         const build = try self.a.alloc(bool, count);
         const program = try self.a.alloc(bool, count);
-        for (build, 0..) |*is, position| is.* = !self.inputs.items[position].external and try self.buildScript(self.canonical_paths.items[position]);
+        for (build, 0..) |*is, position| is.* = self.inputs.items[position].bodiless() == null and try self.buildScript(self.canonical_paths.items[position]);
         try self.reach(build, .build);
         for (program, build) |*is, built| is.* = !built;
         try self.reach(program, .program);
@@ -389,12 +430,12 @@ pub const Arguments = struct {
         .name = "glint",
         .version = release.version,
         .about = "A linter for Zig on Zig's own parser and semantic form",
-        .description = "Explicit files only: no path patterns, no build.zig execution. The rules start from the profile `standard`, or from --config, --reviewed or --only (beside --config, its rules alone under the configuration's options); --report, --gate and --disable then set a rule's level, in every file given. What the package ships, by the build.zig.zon beside the configuration or in this directory, is held to the bans too; with none, every file is. The rules a package the files import declares in its lint_rules join the run, each at its own default. A caller that wants the run's record names it first: --result FILE --run-id ID. Suppress one site with " ++ Suppression.opening ++ "Z013 -- written reason. Exit: 0 complete, with no finding at gate; 1 a finding at gate; 2 input, tool or incomplete analysis.",
+        .description = "Give a package's directory (`glint .`) to check the files its lint step checks, a directory in it for those below it, or files; no path patterns, no build.zig execution. A run on a directory says what only the build could give it: the modules it maps, the rules those declare, the types without --compiled. The rules are those of the package the first of them is in, by its glint.json and build.zig.zon, or the profile `standard` where it has no glint.json; --config names another, --reviewed reads none, and --only checks its rules alone under the configuration's options; --report, --gate and --disable then set a rule's level, in every file given. What the package ships, by the build.zig.zon beside the configuration or in this directory, is held to the bans too; with none, every file is. The rules a package the files import declares in its lint_rules join the run, each at its own default. A caller that wants the run's record names it first: --result FILE --run-id ID. Suppress one site with " ++ Suppression.opening ++ "Z013 -- written reason. Exit: 0 complete, with no finding at gate; 1 a finding at gate; 2 input, tool or incomplete analysis.",
         .options = .{
-            .files = .{ .positional = true, .value_name = "FILE", .hint = .file, .help = "A file to check" },
+            .files = .{ .positional = true, .value_name = "PATH", .hint = .file, .help = "A package's directory, a directory in it, or a file, to check" },
             .only = .{ .value_name = "ID", .section = "Rules", .help = "Check only this rule, repeated, and gate on it" },
-            .reviewed = .{ .negatable = false, .section = "Rules", .help = "Every rule not off by default, at report level" },
-            .config = .{ .value_name = "FILE", .hint = .file, .section = "Rules", .help = "The package's glint.json: its profile, rule levels and code options; beside --only, its options alone" },
+            .reviewed = .{ .negatable = false, .section = "Rules", .help = "Every rule not off by default, at report level, whatever the package's glint.json says" },
+            .config = .{ .value_name = "FILE", .hint = .file, .section = "Rules", .help = "The glint.json to read, in place of the package's own: its profile, rule levels and code options; beside --only, its options alone" },
             .report = .{ .value_name = "ID", .section = "Rules", .help = "Report this rule, repeated: a finding is printed and fails nothing" },
             .gate = .{ .value_name = "ID", .section = "Rules", .help = "Gate on this rule, repeated: a finding fails the run" },
             .disable = .{ .value_name = "ID", .section = "Rules", .help = "Leave this rule out, repeated" },
@@ -406,7 +447,7 @@ pub const Arguments = struct {
             .strict_suppressions = .{ .negatable = false, .help = "A suppression that suppresses nothing makes the run incomplete" },
             .metrics = .{ .negatable = false, .help = "Count each file's functions and assertion calls into the report" },
             .fix = .{ .negatable = false, .help = "Write each finding's fix to its file, and drop from each suppression the rules that met no site under it; the report is the run before them" },
-            .zig_lib_path = .{ .value_name = "DIR", .hint = .directory, .section = "Inputs", .help = "Zig's library, for std's imports" },
+            .zig_lib_path = .{ .value_name = "DIR", .hint = .directory, .section = "Inputs", .help = "Zig's library, for std's imports; without it, ZIG_LIB_DIR, or the library beside the zig on the path" },
             .module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A module the files import by name, and its root file, repeated; a name given several roots (modules that bind it apart) reaches each" },
             .build_module = .{ .value_name = "NAME=FILE", .section = "Inputs", .help = "A dependency's build script a build script imports by name (`@import(\"aegis\")` in build.zig), repeated: without one, a build script's import of a name only --module gives reaches nothing" },
             .exported = .{ .value_name = "FILE", .hint = .file, .section = "Inputs", .help = "The root of a module the package exports, repeated: Z012 reads the public surface these reach, and none without one" },
@@ -425,22 +466,63 @@ pub const Arguments = struct {
     };
 };
 
+/// The package the arguments name files of, and its configuration.
+const Home = struct {
+    /// The package's directory, canonical; the one glint runs in where they are in no package.
+    directory: []const u8,
+    /// Whether that is a package's.
+    package: bool,
+    /// Its `glint.json`, or what stands for one; null for every default.
+    document: ?[]const u8,
+    /// Whether the document is the package's own, which no argument named.
+    found: bool = false,
+};
+
+/// Where the configuration is: `--config`'s file, else the package the first path given is in, by its
+/// `glint.json` and `build.zig.zon`; with no path, the package glint runs in.
+fn homeOf(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *std.Io.Writer) !Home {
+    const working = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
+    if (arguments.config) |path| {
+        const document = aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, path, err, document_bytes);
+        return .{ .directory = std.Io.Dir.path.dirname(try std.Io.Dir.cwd().realPathFileAlloc(io, path, a)) orelse ".", .package = true, .document = document };
+    }
+    // `--only` starts from no rule and no code option but a configuration's.
+    const bare: ?[]const u8 = if (arguments.only.len != 0) "{\"profile\": \"none\"}" else if (arguments.reviewed) "{\"profile\": \"reviewed\"}" else null;
+    const start = if (arguments.files.len == 0) working else at: {
+        const first = arguments.files[0];
+        // One that cannot be opened is named where the run reads it.
+        const canonical = std.Io.Dir.cwd().realPathFileAlloc(io, first, a) catch |err| switch (err) {
+            error.Canceled, error.OutOfMemory => |e| return e,
+            else => break :at working,
+        };
+        break :at if (try isDirectory(io, canonical)) canonical else std.Io.Dir.path.dirname(canonical) orelse canonical;
+    };
+    const directory = try PackageFiles.packageAt(a, io, start) orelse return .{ .directory = working, .package = false, .document = bare };
+    if (arguments.reviewed) return .{ .directory = directory, .package = true, .document = bare };
+    const path = try std.Io.Dir.path.join(a, &.{ directory, Policy.document_path });
+    const document = aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(document_bytes)) catch |err| switch (err) {
+        error.FileNotFound => return .{ .directory = directory, .package = true, .document = bare },
+        else => return unopened(problems, path, err, document_bytes),
+    };
+    return .{ .directory = directory, .package = true, .document = document, .found = true };
+}
+
+/// Whether `path` is a directory. One that cannot be told is taken for a file, and named where it is read.
+fn isDirectory(io: std.Io, path: []const u8) error{Canceled}!bool {
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => return false,
+    };
+    return stat.kind == .directory;
+}
+
 /// What the arguments ask: the policy, the rules named (checked once the packages' rules are read),
 /// the code options and the inputs.
-fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *std.Io.Writer) !Parsed {
-    const document: ?[]const u8 = if (arguments.config) |path|
-        aegis.own.readFile(io, std.Io.Dir.cwd(), path, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, path, err, document_bytes)
-    else if (arguments.only.len != 0)
-        "{\"profile\": \"none\"}"
-    else if (arguments.reviewed)
-        "{\"profile\": \"reviewed\"}"
-    else
-        null;
-    const directory = if (arguments.config) |path|
-        std.Io.Dir.path.dirname(try std.Io.Dir.cwd().realPathFileAlloc(io, path, a)) orelse "."
-    else
-        try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
-    const manifest = try manifestIn(a, io, directory);
+fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, environ: ?*const std.process.Environ.Map, problems: *std.Io.Writer) !Parsed {
+    const home = try homeOf(a, io, arguments, problems);
+    const directory = home.directory;
+    const document = home.document;
+    const manifest = if (home.package) try manifestIn(a, io, directory) else null;
     var diagnostics: Policy.Diagnostics = .init(a);
     // Both are the checked repository's content: input, which `Policy.read` parses. `--only` takes
     // no level from the policy, so what is said of its levels is not said.
@@ -448,7 +530,9 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
         try tell(problems, &diagnostics, arguments.config);
         return err;
     };
-    if (arguments.only.len == 0) try tell(problems, &diagnostics, arguments.config);
+    // `--rules` and `--explain` outside a package check no file, so nothing is held to what one ships.
+    const answers = !home.package and arguments.files.len + arguments.files_from.len == 0 and (arguments.rules or arguments.explain != null);
+    if (arguments.only.len == 0 and !answers) try tell(problems, &diagnostics, arguments.config);
     for (policy.exceptions()) |entry| std.Io.Dir.cwd().access(io, try std.Io.Dir.path.join(a, &.{ directory, entry.path }), .{}) catch |err| switch (err) {
         error.FileNotFound => {
             try problems.print("glint: {s}: function_exceptions: `{s}` is no file, so `{s}` has no length of its own: name the file it is in, or remove the entry\n", .{ arguments.config orelse Policy.document_path, entry.path, entry.function });
@@ -457,7 +541,10 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
         },
         else => return unopened(problems, entry.path, err, file_bytes),
     };
-    var result: Parsed = .{ .policy = policy, .directory = directory, .config = policy.config(), .format = arguments.format, .zig_lib_path = arguments.zig_lib_path };
+    var result: Parsed = .{ .policy = policy, .directory = directory, .config = policy.config(), .format = arguments.format, .zig_lib_path = arguments.zig_lib_path, .found = home.found };
+    if (result.zig_lib_path == null) if (environ) |map| {
+        result.zig_lib_path = try ZigLibrary.find(a, io, map);
+    };
     // A seam's and a test input's paths are from the package's directory, a relative input's name
     // from the working one.
     result.config.paths_from = directory;
@@ -475,7 +562,11 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
     try result.exported.appendSlice(a, arguments.exported);
     try result.externals.appendSlice(a, arguments.external);
     for (arguments.package) |mapping| try result.packages.append(a, named(mapping) orelse return error.InvalidPackage);
-    try result.files.appendSlice(a, arguments.files);
+    for (arguments.files) |path| if (try isDirectory(io, path))
+        try checked(a, io, &result, home, path, try canonicalOf(a, io, path, problems), problems)
+    else
+        try result.files.append(a, path);
+    if (result.partial and result.exported.items.len == 0) try exportsOf(a, io, &result);
     for (arguments.files_from) |from| {
         const read = aegis.own.readFile(io, std.Io.Dir.cwd(), from, a, .fromRaw(document_bytes)) catch |err| return unopened(problems, from, err, document_bytes);
         // A list is a file, which may be what a repository holds: its paths are parsed into
@@ -483,6 +574,68 @@ fn options(a: std.mem.Allocator, io: std.Io, arguments: Arguments, problems: *st
         try result.files.appendSlice(a, try aegis.input.Untrusted([]const u8).init(read).parse(a, fileList));
     }
     return result;
+}
+
+/// Adds the files of the directory `path`, `canonical` where it is: those of the package's lint below it,
+/// the others of that lint beside them (`Parsed.beside`), or every Zig file where it is in no package. One with none, or of another package than the run's, is
+/// refused.
+fn checked(a: std.mem.Allocator, io: std.Io, result: *Parsed, home: Home, path: []const u8, canonical: []const u8, problems: *std.Io.Writer) !void {
+    result.partial = true;
+    if (home.package) {
+        const own = try PackageFiles.packageAt(a, io, canonical);
+        if (own == null or !std.mem.eql(u8, own.?, home.directory)) return refusedPath(problems, path, "is not of the package this run reads ({s}): run glint once for each", .{home.directory});
+    }
+    const from = if (home.package) home.directory else canonical;
+    var opened = try std.Io.Dir.cwd().openDir(io, from, .{});
+    defer opened.close(io);
+    const found = if (home.package) try PackageFiles.select(a, io, opened, &result.policy) else try PackageFiles.loose(a, io, opened);
+    for (found.absent) |entry| try problems.print("glint: {s}: paths: {s}: not found\n", .{ Policy.document_path, entry });
+    for (found.other) |entry| try problems.print("glint: {s}: paths: {s}: not a Zig file or a directory\n", .{ Policy.document_path, entry });
+    if (found.absent.len + found.other.len != 0) {
+        try problems.flush();
+        return error.InvalidConfiguration;
+    }
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", a);
+    const before = result.files.items.len;
+    for (found.files) |file| {
+        const absolute = try std.Io.Dir.path.join(a, &.{ from, file });
+        const list = if (within(canonical, absolute)) &result.files else &result.beside;
+        try list.append(a, try std.Io.Dir.path.relativeAlloc(a, cwd, null, cwd, absolute));
+    }
+    if (result.files.items.len == before) return refusedPath(problems, path, "holds no Zig file {s}", .{if (home.package) "the package's lint checks: it checks what the package ships, build.zig, examples, ci, conformance, bench and what `paths` in glint.json adds, and leaves a build of its own to that build's lint" else "outside a build of its own"});
+    result.whole = result.whole or std.mem.eql(u8, canonical, home.directory);
+    // An import may name any file of the package, whichever were asked.
+    try result.roots.append(a, from);
+}
+
+fn refusedPath(problems: *std.Io.Writer, path: []const u8, comptime why: []const u8, args: anytype) (std.Io.Writer.Error || error{InvalidArguments}) {
+    try problems.print("glint: {s} " ++ why ++ "\n", .{path} ++ args);
+    try problems.flush();
+    return error.InvalidArguments;
+}
+
+/// The modules the package's build script exports, where the command line states none.
+fn exportsOf(a: std.mem.Allocator, io: std.Io, result: *Parsed) !void {
+    const path = try std.Io.Dir.path.join(a, &.{ result.directory, "build.zig" });
+    const source = aegis.own.readFileSentinel(io, std.Io.Dir.cwd(), path, a, .fromRaw(file_bytes), 0) catch |err| switch (err) {
+        error.FileNotFound => return,
+        // The run reads the script again as one of its files, and says there what is wrong with it.
+        error.StreamTooLong => return,
+        else => return err,
+    };
+    const exported = try PackageFiles.exports(a, source);
+    result.exports_unread = exported.unread;
+    for (exported.roots) |root| {
+        const absolute = try std.Io.Dir.path.join(a, &.{ result.directory, root });
+        std.Io.Dir.cwd().access(io, absolute, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                result.exports_unread = true;
+                continue;
+            },
+            else => return err,
+        };
+        try result.exported.append(a, absolute);
+    }
 }
 
 /// The first rule the command line names that glint and `definitions` do not have. Where
@@ -610,6 +763,9 @@ pub const Options = struct {
     /// Whether the text report has a terminal's colours: what `colours` says of the file the report
     /// goes to.
     colour: bool = false,
+    /// The environment Zig's library is looked for in where the command line names none
+    /// (`ZigLibrary`). Null: it is not looked for.
+    environ: ?*const std.process.Environ.Map = null,
 };
 
 /// Whether a report written to `file` has colours: it is a terminal that takes them, and `NO_COLOR` is
@@ -852,7 +1008,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         try documentation(arguments, writer);
         return told(writer, record);
     }
-    var configured = try options(a, io, arguments, problems);
+    var configured = try options(a, io, arguments, setup.environ, problems);
     try refuseUnknown(&configured, definitions, true, problems);
     if (arguments.explain) |name| if (unknown(name, definitions, true)) {
         try unknownNamed(problems, name, true);
@@ -860,7 +1016,11 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     };
     const asked = arguments.rules or arguments.explain != null;
     if (configured.files.items.len == 0) {
-        if (!asked) return error.MissingSource;
+        if (!asked) {
+            try problems.writeAll("glint: nothing to check: give a package's directory (`glint .`), a directory in it, or files\n");
+            try problems.flush();
+            return error.MissingSource;
+        }
         // No file, so no package's rules: those the linter has, and what the document says of them.
         try refuseUnknown(&configured, definitions, false, problems);
         var noted: Policy.Diagnostics = .init(a);
@@ -880,6 +1040,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         const canonical = loader.canonical_paths.items[position];
         try loader.roots.append(a, std.Io.Dir.path.dirname(canonical) orelse canonical);
     }
+    for (configured.beside.items) |path| _ = loader.load(path, false) catch |err| return unopened(problems, path, err, file_bytes);
     if (configured.zig_lib_path) |lib| try loader.roots.append(a, try canonicalOf(a, io, lib, problems));
     for ([_][]const Module{ configured.modules.items, configured.build_modules.items }) |modules| for (modules) |module| {
         const canonical = try canonicalOf(a, io, module.path, problems);
@@ -909,7 +1070,13 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     record.outcome = .argument_failure;
     try refuseUnknown(&configured, all, false, problems);
     var said: Policy.Diagnostics = .init(a);
-    configured.policy.resolve(declared, definitions, .{ .diagnostics = &said }) catch |err| {
+    const unseen = for (loader.inputs.items) |input| {
+        if (input.unseen) break true;
+    } else false;
+    // A name no rule of the run has is a mistake only where the run reads all the lint reads: else a
+    // package may declare it that these files do not import, or that was left out.
+    const all_read = !unseen and (configured.partial or !configured.found);
+    configured.policy.resolve(declared, definitions, .{ .diagnostics = &said, .packages_read = all_read }) catch |err| {
         try tell(problems, &said, arguments.config);
         return err;
     };
@@ -927,6 +1094,13 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     for (systems) |tag| try judgeSystem(gpa, io, &runner, &project, tag, arguments.compiled, package_root, problems);
     var report = try runner.finish();
     defer report.deinit();
+    if (unseen) report.not_seen.rules = try merged(a, report.not_seen.rules, try configured.policy.undeclared(a, definitions));
+    // The package's own configuration, over some of its files: a seam or a test input that met none of them
+    // is not said, as it may hold others.
+    if (configured.found and !configured.whole) {
+        report.seams = try met(a, Report.SeamCount, report.seams);
+        report.test_inputs = try met(a, Report.TestInputCount, report.test_inputs);
+    }
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
     if (configured.format == .text)
@@ -940,6 +1114,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     record.output_bytes = bytes.len;
     record.output_sha256 = try result_a.dupe(u8, &std.fmt.bytesToHex(&digest, .lower));
+    if (configured.partial) try notSeen(problems, &report, arguments.compiled.len != 0, configured.exports_unread and config.has(.Z012));
     try carried(problems, &report, vendored);
     const moved = if (configured.fix) try fixFiles(a, io, &project, &report, vendored, setup.fixed, problems) else 0;
     for (loader.inputs.items) |input| if (input.selected) {
@@ -973,6 +1148,54 @@ fn answerRules(arguments: Arguments, config: Rule.Config, others: []const Rule.D
     try problems.print("glint: {d} rules at gate, {d} only reported, {d} off{s}\n", .{ counts.get(.gate), counts.get(.report), counts.get(.off), if (packages_read) "" else "; the rules a package declares are listed with a file that imports it" });
     try problems.flush();
     return status;
+}
+
+/// The entries of `counts` that held anything.
+fn met(a: std.mem.Allocator, comptime Count: type, counts: []const Count) error{OutOfMemory}![]const Count {
+    var kept: std.ArrayList(Count) = .empty;
+    for (counts) |count| {
+        const held_any = if (Count == Report.TestInputCount) count.files != 0 else for (count.rules) |rule| {
+            if (rule.sites != 0) break true;
+        } else false;
+        if (held_any) try kept.append(a, count);
+    }
+    return kept.items;
+}
+
+/// `first` and what of `second` is not in it, in order.
+fn merged(a: std.mem.Allocator, first: []const []const u8, second: []const []const u8) error{OutOfMemory}![]const []const u8 {
+    var names: std.array_hash_map.String(void) = .empty;
+    for ([_][]const []const u8{ first, second }) |list| for (list) |name| try names.put(a, name, {});
+    std.mem.sort([]const u8, names.keys(), {}, struct {
+        fn less(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.less);
+    return names.keys();
+}
+
+/// Says what the package's lint step sees and a run on a directory did not, so that nobody takes the one
+/// for the other: the modules only the build maps, the rules those may declare, and the types of the
+/// sites a rule left for want of a compiled root. Nothing where nothing was missed.
+fn notSeen(problems: *std.Io.Writer, report: *const Report, typed: bool, exports: bool) std.Io.Writer.Error!void {
+    const missed = report.not_seen;
+    var sites: usize = 0;
+    if (!typed) for (report.not_reached) |rule| {
+        sites += rule.sites;
+    };
+    if (missed.modules.len == 0 and missed.rules.len == 0 and sites == 0 and !exports) return;
+    try problems.writeAll("glint: this is not the package's whole lint, which its build's lint step runs. Not seen here:\n");
+    if (missed.modules.len != 0) try listNames(problems, "modules the build maps (--module NAME=FILE gives one)", missed.modules);
+    if (missed.rules.len != 0) try listNames(problems, "rules named here that those modules may declare", missed.rules);
+    if (exports) try problems.writeAll("  modules the package exports whose root build.zig does not write as b.path(\"...\") (--exported FILE gives one), for Z012\n");
+    if (sites != 0) try problems.print("  types: {d} sites a rule reads by type, left as not reached (--compiled gives a root)\n", .{sites});
+    try problems.flush();
+}
+
+fn listNames(problems: *std.Io.Writer, what: []const u8, listed: []const []const u8) std.Io.Writer.Error!void {
+    try problems.print("  {s}:", .{what});
+    for (listed, 0..) |name, i| try problems.print("{s} {s}", .{ if (i == 0) "" else ",", name });
+    try problems.writeByte('\n');
 }
 
 /// The setting each file given is held to, its own. A vendored one that is its upstream's copy
@@ -1112,7 +1335,7 @@ fn refused(err: ensign.Error, diagnostic: ensign.Diagnostic, problems: *std.Io.W
 fn testOptions(a: std.mem.Allocator, arguments: Arguments) !Parsed {
     var buffer: [256]u8 = undefined;
     var problems: std.Io.Writer = .fixed(&buffer);
-    return options(a, std.testing.io, arguments, &problems);
+    return options(a, std.testing.io, arguments, null, &problems);
 }
 
 test "CLI invalid selections and unknown formats fail" {
@@ -1152,27 +1375,32 @@ test "the rules the command line names hold in every file, over what the policy 
         .{ .id = @fromBackingInt(2001), .name = "X002", .group = .family_policy, .purpose = "q", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
     const x001, const x002 = .{ declared[0].id, declared[1].id };
-    // glint's own package: `src` ships, `bench` does not.
-    var plain = try testOptions(a, .{});
+    // A package that configures nothing: `src` ships, `bench` does not.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{}" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .fingerprint = 0x1, .paths = .{\"src\"} }\n" });
+    const config = try tmp.dir.realPathFileAlloc(std.testing.io, "glint.json", a);
+    var plain = try testOptions(a, .{ .config = config });
     try plain.policy.resolve(&declared, &.{}, .{});
-    const shipped = try held(a, &plain, &declared, "src/glint.zig");
+    const shipped = try held(a, &plain, &declared, "src/a.zig");
     try std.testing.expectEqual(.gate, shipped.level(x001));
     try std.testing.expectEqual(.report, shipped.level(.P007));
     try std.testing.expectEqual(.off, shipped.level(x002));
-    try std.testing.expectEqual(.off, (try held(a, &plain, &declared, "bench/aegis.zig")).level(x001));
+    try std.testing.expectEqual(.off, (try held(a, &plain, &declared, "bench/b.zig")).level(x001));
     // A file outside the package is held to what ships.
     try std.testing.expectEqual(.gate, (try held(a, &plain, &declared, null)).level(x001));
-    var asked = try testOptions(a, .{ .gate = &.{"P007"}, .report = &.{"X002"}, .disable = &.{"Z003"}, .max_function_lines = 9 });
+    var asked = try testOptions(a, .{ .config = config, .gate = &.{"P007"}, .report = &.{"X002"}, .disable = &.{"Z003"}, .max_function_lines = 9 });
     try asked.policy.resolve(&declared, &.{}, .{});
-    const bench = try held(a, &asked, &declared, "bench/aegis.zig");
+    const bench = try held(a, &asked, &declared, "bench/b.zig");
     try std.testing.expectEqual(.gate, bench.level(.P007));
     try std.testing.expectEqual(.report, bench.level(x002));
     try std.testing.expectEqual(.off, bench.level(.Z003));
     try std.testing.expectEqual(@as(u32, 9), bench.max_function_lines);
     // `--only` gates on what it names, and nothing else runs.
-    var only = try testOptions(a, .{ .only = &.{ "X002", "P003" } });
+    var only = try testOptions(a, .{ .config = config, .only = &.{ "X002", "P003" } });
     try only.policy.resolve(&declared, &.{}, .{});
-    const alone = try held(a, &only, &declared, "bench/aegis.zig");
+    const alone = try held(a, &only, &declared, "bench/b.zig");
     try std.testing.expectEqual(@as(usize, 2), alone.selections.len);
     try std.testing.expect(alone.level(x002) == .gate and alone.level(.P003) == .gate and !alone.package_defaults);
     // A vendored copy keeps what is found, and gates nothing.

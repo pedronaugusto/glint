@@ -47,7 +47,7 @@ fn suppressions(bytes: []const u8) anyerror!bool {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var malformed: std.ArrayList(Suppression.Malformed) = .empty;
-    _ = try Suppression.parseConfigured(arena.allocator(), project.sources[0].file, &.{}, &malformed);
+    _ = try Suppression.parseConfigured(arena.allocator(), project.sources[0].file, &.{}, &malformed, null);
     return malformed.items.len == 0;
 }
 

@@ -20,7 +20,8 @@ pub const Namespace = struct { file: Project.FileId, scope: Model.Scope.Id };
 /// depends on what a caller binds. `zig_own`: Zig's own per-build file (`builtin`, or the `root`
 /// std reads). `erased_callee`: a call through a function value a field, a parameter or a `var`
 /// holds. `external`: a module whose bytes exist only after a build step runs
-/// (Project.Input.external), and every member read through it. `not_reached`: code no compiled
+/// (Project.Input.external), and every member read through it. `unseen`: a module only the package's
+/// build maps, which this run was not given (Project.Input.unseen). `not_reached`: code no compiled
 /// root holds, so the compiler established nothing of it.
 pub const Unknown = enum {
     invalid_front_end,
@@ -36,6 +37,7 @@ pub const Unknown = enum {
     zig_own,
     erased_callee,
     external,
+    unseen,
     /// Code no compiled root holds: a function no root's build reaches, or one only another
     /// target's build compiles, so the compiler established nothing of it.
     not_reached,
@@ -44,20 +46,29 @@ pub const Unknown = enum {
     /// result location's type. Glint infers none.
     untyped,
 
+    /// Why what an input with no bytes holds is unknown.
+    pub fn bodiless(why: Project.Input.Bodiless) Unknown {
+        return switch (why) {
+            .external => .external,
+            .unseen => .unseen,
+        };
+    }
+
     /// What an unknown means to a ban (`RuleContext.unknownAt`). `failure`: glint's own, on code
     /// the run holds whole (a file it cannot parse, an import no mapping names, a reference it
     /// does not resolve, a cycle, a budget spent, a construct it does not read): the run is
     /// incomplete, by name. `outside`: outside every ban's language by its definition: a value
     /// only an instantiation or the build decides (`generic`, `comptime_dependent`, `zig_own`), a
     /// name computed as it compiles (`computed_import`), code this build does not compile
-    /// (`absent`), bytes a build step makes (`external`), a function value a field, a parameter
+    /// (`absent`), bytes a build step makes (`external`), a module a run without the build leaves out
+    /// and names (`unseen`), a function value a field, a parameter
     /// or a var holds (`erased_callee`), code no compiled root holds (`not_reached`), a type the
     /// compilation gives no site (`untyped`). Counted per
     /// rule, never a verdict.
     pub fn meaning(self: Unknown) enum { failure, outside } {
         return switch (self) {
             .invalid_front_end, .unresolved, .missing_mapping, .cycle, .budget, .unsupported => .failure,
-            .generic, .comptime_dependent, .zig_own, .computed_import, .absent, .external, .erased_callee, .not_reached, .untyped => .outside,
+            .generic, .comptime_dependent, .zig_own, .computed_import, .absent, .external, .unseen, .erased_callee, .not_reached, .untyped => .outside,
         };
     }
 };
@@ -600,7 +611,7 @@ fn importHolder(gpa: std.mem.Allocator, project: *const Project, file: Project.F
         error.InvalidLiteral => return .{ .unknown = .computed_import },
     };
     const targets = try project.importedAll(gpa, file, spelling);
-    for (targets) |target| if (project.at(target).input.external) return .{ .unknown = .external };
+    for (targets) |target| if (project.at(target).input.bodiless()) |why| return .{ .unknown = .bodiless(why) };
     if (targets.len == 0) {
         if (project.absent(file, spelling)) return .{ .unknown = .absent };
         if (std.mem.eql(u8, spelling, "builtin") or std.mem.eql(u8, spelling, "root")) return .{ .unknown = .zig_own };
