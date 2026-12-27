@@ -10,6 +10,7 @@ const Places = @import("Places.zig");
 const Rule = @import("Rule.zig");
 const Report = @import("Report.zig");
 const RuleContext = @import("RuleContext.zig");
+const RuleTexts = @import("RuleTexts.zig");
 const Runner = @import("Runner.zig");
 const PackageRules = @import("PackageRules.zig");
 const Fix = @import("Fix.zig");
@@ -364,6 +365,8 @@ pub const Arguments = struct {
     report: []const []const u8 = &.{},
     gate: []const []const u8 = &.{},
     disable: []const []const u8 = &.{},
+    rules: bool = false,
+    explain: ?[]const u8 = null,
     format: Report.Format = .text,
     max_line_length: ?u32 = null,
     max_function_lines: ?u32 = null,
@@ -395,6 +398,8 @@ pub const Arguments = struct {
             .report = .{ .value_name = "ID", .section = "Rules", .help = "Report this rule, repeated: a finding is printed and fails nothing" },
             .gate = .{ .value_name = "ID", .section = "Rules", .help = "Gate on this rule, repeated: a finding fails the run" },
             .disable = .{ .value_name = "ID", .section = "Rules", .help = "Leave this rule out, repeated" },
+            .rules = .{ .negatable = false, .section = "Rules", .help = "List every rule with its level (gate, report or off) under these options, its kind and what it finds, and check nothing; with files, the rules the packages they import declare too" },
+            .explain = .{ .value_name = "ID", .section = "Rules", .help = "Say what this rule claims, what it reads and what it leaves, with its level here and under each profile, and check nothing; a package's rule is read with a file that imports the package" },
             .format = .{ .help = "How the report is written" },
             .max_line_length = .{ .value_name = "N", .help = "The line length Z024's readability report allows, in bytes; 100 by default" },
             .max_function_lines = .{ .value_name = "N", .help = "The lines P003 allows a function; 120 by default" },
@@ -416,7 +421,7 @@ pub const Arguments = struct {
         },
         // A run of some rules sees only what they cover: it never names an older escape.
         // A document says its own profile.
-        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed }, &.{ .completions, .man } },
+        .conflicts = &.{ &.{ .only, .reviewed }, &.{ .config, .reviewed }, &.{ .completions, .man, .rules, .explain }, &.{ .rules, .format }, &.{ .explain, .format }, &.{ .rules, .fix }, &.{ .explain, .fix } },
     };
 };
 
@@ -509,11 +514,16 @@ fn tell(problems: *std.Io.Writer, diagnostics: *const Policy.Diagnostics, config
 /// Refuses a run that names a rule it does not have (`unknownRule`), saying which.
 fn refuseUnknown(result: *const Parsed, definitions: []const Rule.Definition, own_form: bool, problems: *std.Io.Writer) !void {
     const name = unknownRule(result, definitions, own_form) orelse return;
-    try problems.writeAll("glint: ");
-    try problems.print("`{s}` is not a rule glint has", .{name});
-    try problems.writeByte('\n');
-    try problems.flush();
+    try unknownNamed(problems, name, own_form or result.files.items.len != 0);
     return error.UnknownRule;
+}
+
+/// Says that no rule is named `name`; where the run read no file (`packages_read` false) and the name
+/// may be a package's, how to have those.
+fn unknownNamed(problems: *std.Io.Writer, name: []const u8, packages_read: bool) std.Io.Writer.Error!void {
+    const may = !packages_read and !unknown(name, &.{}, true);
+    try problems.print("glint: `{s}` is not a rule glint has{s}\n", .{ name, if (may) " of its own: one a package declares is read with a file that imports the package" else "" });
+    try problems.flush();
 }
 
 /// What the configuration's seams and test inputs name. A pattern sweep refuses is named, with what
@@ -833,7 +843,22 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     }
     var configured = try options(a, io, arguments, problems);
     try refuseUnknown(&configured, definitions, true, problems);
-    if (configured.files.items.len == 0) return error.MissingSource;
+    if (arguments.explain) |name| if (unknown(name, definitions, true)) {
+        try unknownNamed(problems, name, true);
+        return error.UnknownRule;
+    };
+    const asked = arguments.rules or arguments.explain != null;
+    if (configured.files.items.len == 0) {
+        if (!asked) return error.MissingSource;
+        // No file, so no package's rules: those the linter has, and what the document says of them.
+        try refuseUnknown(&configured, definitions, false, problems);
+        var noted: Policy.Diagnostics = .init(a);
+        configured.policy.resolve(&.{}, definitions, .{ .diagnostics = &noted, .packages_read = false }) catch |err| {
+            try tell(problems, &noted, arguments.config);
+            return err;
+        };
+        return answerRules(arguments, try held(a, &configured, definitions, null), definitions, false, writer, problems, record);
+    }
     const places = try placesOf(a, configured.config, problems);
     record.outcome = .input_failure;
     var loader: Loader = .{ .a = a, .io = io, .options = &configured, .places = &places, .problems = problems };
@@ -879,6 +904,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     };
     if (configured.only.len == 0) try tell(problems, &said, arguments.config);
     const config = try held(a, &configured, all, null);
+    if (asked) return answerRules(arguments, config, all, true, writer, problems, record);
     const vendored = try a.alloc(?Policy.Vendored, loader.inputs.items.len);
     const files = try fileConfigs(a, &configured, all, &loader, &project, vendored);
     record.outcome = .tool_failure;
@@ -913,6 +939,26 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
     } else false;
     record.outcome = if (!report.complete) .analysis_incomplete else if (moved != 0) .input_failure else if (failed) .findings else .clean;
     return if (!record.completed) 2 else if (failed) 1 else 0;
+}
+
+/// Answers `--rules` or `--explain`: `others` are the rules the run has beside glint's own, a
+/// package's among them where `packages_read`. The levels are those of what the package ships.
+fn answerRules(arguments: Arguments, config: Rule.Config, others: []const Rule.Definition, packages_read: bool, writer: *std.Io.Writer, problems: *std.Io.Writer, record: *Result.Record) !u8 {
+    if (arguments.explain) |name| {
+        const id = Rule.parseConfigured(name, others) orelse {
+            try unknownNamed(problems, name, packages_read);
+            return error.UnknownRule;
+        };
+        record.outcome = .output_failure;
+        try RuleTexts.explain(writer, config, Rule.definition(id, others).?, width); // unreachable: parseConfigured gave an id of theirs
+        return told(writer, record);
+    }
+    record.outcome = .output_failure;
+    const counts = try RuleTexts.list(writer, config, others);
+    const status = try told(writer, record);
+    try problems.print("glint: {d} rules at gate, {d} only reported, {d} off{s}\n", .{ counts.get(.gate), counts.get(.report), counts.get(.off), if (packages_read) "" else "; the rules a package declares are listed with a file that imports it" });
+    try problems.flush();
+    return status;
 }
 
 /// The setting each file given is held to, its own. A vendored one that is its upstream's copy

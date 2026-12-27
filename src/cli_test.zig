@@ -342,6 +342,119 @@ test "--man writes the manual page and --completions a shell's script, each nami
     }
 }
 
+/// A run over `args`, after the program's name: its status, and what it wrote on each writer.
+fn runLine(a: std.mem.Allocator, args: []const []const u8) !PackageRun {
+    const line = try std.mem.concat(a, []const u8, &.{ &.{"glint"}, args });
+    defer a.free(line);
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    var problems: std.Io.Writer.Allocating = .init(a);
+    defer problems.deinit();
+    const status = cli.execute(a, std.testing.io, line, &output.writer, &problems.writer, .{});
+    const said = try output.toOwnedSlice();
+    errdefer a.free(said);
+    return .{ .status = status, .output = said, .problems = try problems.toOwnedSlice() };
+}
+
+/// The line of `text` that starts with `start`.
+fn lineOf(text: []const u8, start: []const u8) ![]const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| if (std.mem.startsWith(u8, line, start)) return line;
+    std.debug.print("no line starts {s} in:\n{s}\n", .{ start, text });
+    return error.TestUnexpectedResult;
+}
+
+test "glint's rules: --rules lists each once at the level the options give it, and checks nothing" {
+    const a = std.testing.allocator;
+    const plain = try runLine(a, &.{"--rules"});
+    defer plain.deinit(a);
+    try std.testing.expectEqual(0, try plain.status);
+    try std.testing.expectEqual(std.meta.tags(glint.Rule).len, std.mem.countScalar(u8, plain.output, '\n'));
+    try std.testing.expectEqualStrings("Z026  gate    ban      discarded error needs a site-written reason", try lineOf(plain.output, "Z026"));
+    try std.testing.expectEqualStrings("P007  report  ban      operation Zig leaves unchecked, outside a seam", try lineOf(plain.output, "P007"));
+    try std.testing.expectEqualStrings("Z043  off     hygiene  loop that leaves on its first pass", try lineOf(plain.output, "Z043"));
+    try std.testing.expect(std.mem.endsWith(u8, plain.problems, "; the rules a package declares are listed with a file that imports it\n"));
+    // The options beside it are the run's: a level set, a rule alone.
+    const set = try runLine(a, &.{ "--rules", "--gate", "Z043", "--disable", "Z026" });
+    defer set.deinit(a);
+    try std.testing.expect(std.mem.startsWith(u8, try lineOf(set.output, "Z043"), "Z043  gate "));
+    try std.testing.expect(std.mem.startsWith(u8, try lineOf(set.output, "Z026"), "Z026  off "));
+    const alone = try runLine(a, &.{ "--rules", "--only", "D001" });
+    defer alone.deinit(a);
+    try std.testing.expect(std.mem.startsWith(u8, alone.problems, "glint: 1 rules at gate, 0 only reported, "));
+}
+
+test "glint's rules: a package's is listed and explained with a file that imports the package, and named as one without" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "door.zig", .data = "pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X001, .name = \"doors\", .kind = .ban, .reads = .replaces, .default = true, .purpose = \"a door left open\" }} };\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.zig", .data = "pub const door = @import(\"door\");\n" });
+    // A name the configuration sets is a package's as long as none was read.
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = "{\"rules\": [{\"id\": \"X001\", \"level\": \"report\"}], \"seams\": [{\"file\": \"a.zig\", \"rules\": [\"X001\"], \"reason\": \"r\"}]}" });
+    const door = try resultPath(a, &tmp, "door.zig");
+    defer a.free(door);
+    const directory = std.Io.Dir.path.dirname(door).?; // unreachable: a file's path has a directory
+    const module = try a.print("door={s}", .{door});
+    defer a.free(module);
+    const package = try a.print("doors={s}", .{directory});
+    defer a.free(package);
+    const mapped = [_][]const u8{ "--module", module, "--package", package };
+    const listed = try runPackage(a, &tmp, &(mapped ++ .{"--rules"}), &.{"a.zig"});
+    defer listed.deinit(a);
+    try std.testing.expectEqual(0, try listed.status);
+    try std.testing.expectEqualStrings("X001  report  ban      a door left open (doors)", try lineOf(listed.output, "X001"));
+    const explained = try runPackage(a, &tmp, &(mapped ++ .{ "--explain", "X001" }), &.{"a.zig"});
+    defer explained.deinit(a);
+    try std.testing.expectEqual(0, try explained.status);
+    try std.testing.expectEqualStrings(
+        \\X001: a door left open
+        \\
+        \\Kind      ban: every site is a finding, outside a seam and without a written reason
+        \\Package   doors, whose lint_rules declare it
+        \\Level     report: a finding is printed and fails nothing
+        \\Profiles  core gate, standard gate, strict gate, reviewed report
+        \\
+    , explained.output);
+    // With no file the list is glint's own rules, and the package's is said to need one.
+    const without = try runPackage(a, &tmp, &.{"--rules"}, &.{});
+    defer without.deinit(a);
+    try std.testing.expectEqual(0, try without.status);
+    try std.testing.expectEqual(std.meta.tags(glint.Rule).len, std.mem.countScalar(u8, without.output, '\n'));
+    const unread = try runPackage(a, &tmp, &.{ "--explain", "X001" }, &.{});
+    defer unread.deinit(a);
+    try std.testing.expectError(error.UnknownRule, unread.status);
+    try std.testing.expect(std.mem.find(u8, unread.problems, "glint: `X001` is not a rule glint has of its own: one a package declares is read with a file that imports the package\n") != null);
+}
+
+test "glint's rules: --explain says a rule's row of docs/design.md, and a rule glint does not have is refused" {
+    const a = std.testing.allocator;
+    const explained = try runLine(a, &.{ "--explain", "Z043" });
+    defer explained.deinit(a);
+    try std.testing.expectEqual(0, try explained.status);
+    try std.testing.expect(std.mem.startsWith(u8, explained.output,
+        \\Z043: loop that leaves on its first pass
+        \\
+        \\Kind      hygiene: a finding only where glint is certain, and nothing said where it is not
+        \\Level     off: not checked
+        \\Profiles  core off, standard off, strict off, reviewed report
+        \\
+        \\A loop whose body ends, at its own level, in a `break` or a `return`,
+    ));
+    for ([_][]const []const u8{ &.{ "--explain", "Z999" }, &.{ "--rules", "--gate", "Z999" } }) |args| {
+        const refused = try runLine(a, args);
+        defer refused.deinit(a);
+        try std.testing.expectError(error.UnknownRule, refused.status);
+        try std.testing.expectEqualStrings("glint: `Z999` is not a rule glint has\n", refused.problems);
+    }
+    // They answer in text and change no file.
+    for ([_][]const u8{ "--fix", "--format=json", "--man" }) |other| {
+        const refused = try runLine(a, &.{ "--rules", other });
+        defer refused.deinit(a);
+        try std.testing.expectError(error.InvalidArguments, refused.status);
+    }
+}
+
 test "--man beside --completions is refused, and so is a shell no script is for" {
     for ([_][]const []const u8{ &.{ "glint", "--man", "--completions", "zsh" }, &.{ "glint", "--completions", "tcsh" } }) |line| {
         var output: std.Io.Writer.Allocating = .init(std.testing.allocator);

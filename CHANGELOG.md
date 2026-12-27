@@ -4,6 +4,15 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `--explain ID` says what a rule claims, what it reads and what it leaves, with its level in the run and under each profile. The text is the rule's row of docs/design.md, not a second copy. `--rules` lists every rule with its level, its kind and one line. Both take the run's options, check nothing and exit 0; with files, they know the rules packages declare too.
+- `Policy.Profile.level`: where a profile holds a rule. `Policy.Options.packages_read`: `resolve` for a caller that read no package.
+
+### Changed
+
+- The naming rules (Z001, Z005, Z006, Z009, Z014, Z031, Z032) and Z024 each say what they find in `bug_class` (JSON) and `bugClass` (SARIF), where all eight said one line.
+
 ## [0.13.0] - 2026-12-27
 
 ### Breaking

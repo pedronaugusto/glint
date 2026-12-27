@@ -37,6 +37,12 @@ pub const Profile = enum {
     strict,
     /// Every reviewed rule but the opt-in ones reported, and what packages declare on by default.
     reviewed,
+
+    /// Where the profile holds a rule of glint's own or one a package declares; a rule compiled
+    /// into the linter is the project's, whose level no profile says.
+    pub fn level(profile: Profile, definition: rules.Definition) Level {
+        return if (definition.declared) |declared| declaredIn(profile, declared) else levelIn(profile, definition.id);
+    }
 };
 /// What a file is: a test by its name, what tests use (`test_support`), or neither.
 pub const Kind = enum { production, test_file, support };
@@ -65,7 +71,12 @@ pub const Vendored = struct {
 /// refuse one that is not there.
 pub const Root = struct { path: []const u8, scope: Scope, named: ?[]const u8 = null };
 
-pub const Options = struct { diagnostics: ?*Diagnostics = null };
+pub const Options = struct {
+    diagnostics: ?*Diagnostics = null,
+    /// Whether the run read the packages its files import (`resolve`). Without them a name that no
+    /// rule has may be one a package declares, and is let stand.
+    packages_read: bool = true,
+};
 /// `InvalidConfiguration` comes with at least one refusal in `Options.diagnostics`.
 pub const Error = error{ InvalidConfiguration, OutOfMemory };
 
@@ -419,8 +430,8 @@ pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []
         try setLevel(a, &selections, definition.id, if (asked) |setting| setting.level else if (definition.report_only) .report else .gate);
     }
     state.base.selections = selections.items;
-    for (state.pending) |setting| if (!named(setting.id, declared, compiled)) try told.refuse(.document, "`{s}` is not a rule this run has", .{setting.id});
-    for (state.base.seams, 0..) |seam, i| for (seam.rules) |name| if (!named(name, declared, compiled)) try told.refuse(.document, "seams[{d}]: `{s}` is not a rule this run has", .{ i, name });
+    if (options.packages_read) for (state.pending) |setting| if (!named(setting.id, declared, compiled)) try told.refuse(.document, "`{s}` is not a rule this run has", .{setting.id});
+    if (options.packages_read) for (state.base.seams, 0..) |seam, i| for (seam.rules) |name| if (!named(name, declared, compiled)) try told.refuse(.document, "seams[{d}]: `{s}` is not a rule this run has", .{ i, name });
     if (told.refusals != 0) return error.InvalidConfiguration;
 }
 

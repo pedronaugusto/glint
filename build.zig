@@ -86,8 +86,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     for ([_][]const u8{ "src/tests.zig", "src/test_danger.zig", "src/test_pack.zig" }, 0..) |root, index| {
         const heavy = index > 0;
         const tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = p.path(root), .target = target, .optimize = if (heavy) unit_optimize else optimize, .imports = if (heavy) &heavy_imports else &light_imports }), .filters = if (filter) |f| &.{f} else &.{} });
-        // The light root holds the design table's rules to the rule set (src/tests.zig).
-        if (!heavy) tests.root_module.addAnonymousImport("design.md", .{ .root_source_file = p.path("docs/design.md") });
         test_step.dependOn(&b.addRunArtifact(tests).step);
         check.dependOn(&tests.step);
     }
@@ -270,8 +268,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     });
 }
 
-/// glint's version, as its manifest names it, and the day it was released, for what glint says of
-/// itself (SARIF's `tool.driver.version`, the manual page's footer): made once, in `b`, the build of the package whose module imports it.
+/// glint's version, as its manifest names it, the day it was released, and what docs/design.md says
+/// of each rule, for what glint says of itself (SARIF's `tool.driver.version`, the manual page's
+/// footer, `--explain`): made once, in `b`, the build of the package whose module imports it.
 /// The options carry the package's hash too, so two glint packages of one version in one
 /// compilation (a consumer's two pins, each its own commit) make options files of different
 /// contents: identical ones would be one cached file in two modules, which Zig refuses.
@@ -279,8 +278,18 @@ fn release(b: *std.Build) *std.Build.Module {
     const options = b.addOptions();
     options.addOption([]const u8, "version", zon.version);
     options.addOption([]const u8, "date", released(zon.version));
+    options.addOption([]const u8, "rules", ruleTable());
     options.addOption([]const u8, "package", b.pkg_hash);
     return options.createModule();
+}
+
+/// The rows of docs/design.md's table of glint's own rules, a line each (src/RuleTexts.zig reads them).
+fn ruleTable() []const u8 {
+    const heading = "\n| ID | Kind | Claim and construct list |\n|---|---|---|\n";
+    const design = @embedFile("docs/design.md");
+    const at = std.mem.find(u8, design, heading) orelse @panic("docs/design.md has no table of glint's own rules");
+    const rows = design[at + heading.len ..];
+    return rows[0 .. std.mem.find(u8, rows, "\n\n") orelse rows.len];
 }
 
 /// The day `version` was released, as its CHANGELOG heading gives it (`## [0.10.1] - 2026-12-21`);

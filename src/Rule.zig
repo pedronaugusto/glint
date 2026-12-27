@@ -145,7 +145,14 @@ pub const Rule = enum(u16) {
             .P012 => "debugging left in the code",
             .P013 => "function over the configured parameter or nesting limit",
             .P014 => "standard output or error written through a positional writer",
-            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032 => "Zig style naming or readability (no runtime bug claimed)",
+            .Z001 => "function not named in camelCase",
+            .Z005 => "function that returns a type not named in TitleCase",
+            .Z006 => "constant or variable whose name does not fit what it holds",
+            .Z009 => "file that is a struct not named in TitleCase",
+            .Z014 => "error set not named in TitleCase",
+            .Z024 => "line longer than the configured length",
+            .Z031 => "name with a leading underscore",
+            .Z032 => "acronym in capitals inside a name",
             _ => null,
         };
     }

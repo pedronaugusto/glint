@@ -38,6 +38,8 @@ glint --only Z026 --only D001 src/main.zig  # just these rules, at gate
 glint --config glint.json --files-from list.txt
 glint --format json src/main.zig            # text, json or sarif
 glint --compiled zig-out/compiled-roots/0-tests.o src/main.zig   # types from a compiled root
+glint --rules --config glint.json           # every rule, at the level this configuration gives it
+glint --explain Z026                        # what a rule claims, reads and leaves
 ```
 
 Inputs are explicit files, or a newline-separated `--files-from` list. Relative imports are followed within

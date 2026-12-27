@@ -60,6 +60,7 @@ test {
     _ = @import("manifest.zig");
     _ = @import("Policy_test.zig");
     _ = @import("Migrations.zig");
+    _ = @import("RuleTexts.zig");
     _ = @import("Suppression.zig");
     _ = @import("Runner.zig");
     _ = @import("Replaced.zig");
