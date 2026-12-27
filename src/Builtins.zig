@@ -326,10 +326,10 @@ fn emptyHandlers(self: *Context) RunError!void {
         if (self.inTest(token)) continue;
         if (tag == .@"orelse") continue;
         if (traps(tree, handler, 0)) {
-            const message = "catch unreachable: a panic, or undefined behaviour in a ReleaseFast build; return the error, or write the reason at this site";
+            const message = "catch unreachable: a panic, or undefined behaviour in a ReleaseFast build; return the error, or give the reason in a `// glint-ignore: Z026 -- reason` comment above";
             try self.at(.Z026, token, message);
         } else if (emptyHandler(tree, handler)) {
-            try self.at(.Z026, token, "an error handler that does nothing with the error; write the reason at this site");
+            try self.at(.Z026, token, "an error handler that does nothing with the error; handle it, or give the reason in a `// glint-ignore: Z026 -- reason` comment above");
         }
     }
 }
