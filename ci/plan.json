@@ -47,7 +47,7 @@
       "name": "release",
       "dispatch": true,
       "at_once": {
-        "jobs": 13,
+        "jobs": 14,
         "macos": 1
       },
       "jobs": [
@@ -77,9 +77,14 @@
           "work": "a736549d62363896a525d96c21b5af3d3600fbcf0635094cd9ca6cb6d649e692"
         },
         {
-          "name": "Cross compile",
+          "name": "Cross compile shard 1/2",
           "os": "ubuntu-latest",
-          "work": "82f3b25b44db9c9d9ac11254721ccda2bd060e788914604579a2f502eba74e1a"
+          "work": "f9b9517431ea6db00b0e210c298fa900306ae61f350ac7b4da956d2fc27f8771"
+        },
+        {
+          "name": "Cross compile shard 2/2",
+          "os": "ubuntu-latest",
+          "work": "8a160d4a12b6be928f35957a6ed40d78651ac6a5bfc804fa5802b4b6367e2dc9"
         },
         {
           "name": "options",
