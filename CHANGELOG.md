@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
 ### Breaking
 
 - `--format text` shows under each finding its line of source, the place marked. What reads the report a line at a time asks for `--format line`, which is the form `text` had, byte for byte. In the library `Report.Format` has `line`: a `switch` that names every format names one more.
