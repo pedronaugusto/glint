@@ -12,10 +12,10 @@
   },
   "measured": {
     "legs_seconds": {
-      "ReleaseFast": 608,
-      "coverage": 348,
+      "ReleaseFast": 647,
+      "coverage": 216,
       "ReleaseSafe": 516,
-      "hardened": 191
+      "hardened": 216
     },
     "options_seconds": {
       "soundness-optimize=debug": 300,
