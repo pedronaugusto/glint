@@ -22,13 +22,9 @@
     {"id": "Z041", "level": "gate"},
     {"id": "Z042", "level": "gate"},
     {"id": "Z043", "level": "gate"},
-    {"id": "Z044", "level": "gate"},
     {"id": "Z047", "level": "gate"},
     {"id": "Z048", "level": "gate"},
-    {"id": "Z049", "level": "gate"},
     {"id": "Z051", "level": "gate"},
-    {"id": "Z052", "level": "gate"},
-    {"id": "Z053", "level": "gate"},
     {"id": "Z057", "level": "gate"}
   ],
   "seams": [

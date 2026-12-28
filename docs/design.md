@@ -229,9 +229,9 @@ and a manifest Zig would refuse each end the run, named.
 | `known` | none | the file of known findings, below |
 | `disallowed` | `[]` | `{source, declaration, reason, replacement, scope, owners}`: a declaration P006 keeps out. `source` is a module as programs import it, or a file; with none, `declaration` is an extern's symbol. `scope` `production` leaves out test code (`all` by default); `owners` are the packages that may use it |
 
-**Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005, P006 and P014, and reports P003, P007, P008, P009,
-D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016, Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at
-gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
+**Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005, P006, P014, Z044, Z049,
+Z052, Z053, Z058 and Z059, and reports P003, P007, P008, P009, D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016,
+Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
 In each but `none`, a rule a package declares on runs too: a ban at gate (`reviewed`: reported), hygiene reported.
 
 **A directory.** `glint .` checks the files a gate checks, and `glint src/net` those of them below it, with the

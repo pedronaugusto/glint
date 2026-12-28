@@ -120,12 +120,12 @@ vocabulary, the configuration, run errors, and what glint does not claim.
 - **Hygiene**: naming, syntax the next Zig refuses (Z003, Z034), line and function length, deprecated calls,
   private types in public signatures, unused imports, dead declarations, an assertion of `a and b`, debug
   prints, identifying integers of one type that may stand for one another (P008), a pointer into the frame
-  returned (P009), a call handed the place a compound assignment updates (Z057), a stat or read on a file
-  opened write-only (Z058), a directory iterated that was opened without `.iterate` (Z059), a descriptor
-  duplicated onto a number the source fixes (Z060), standard output or error written through a positional
-  writer (P014, at gate in `standard` and `strict`), four spellings with a shorter one that says the same
-  (Z062-Z065), and the rules Z035-Z056 (same operands, constant conditions, narrow arithmetic widened, large
-  stack arrays, NaN and inexact float comparisons, and more).
+  returned (P009), a call handed the place a compound assignment updates (Z057), a read of a file opened
+  write-only (Z058), a directory iterated that was opened without `.iterate` (Z059), a descriptor duplicated
+  onto a number the source fixes (Z060), standard output or error written through a positional writer (P014),
+  four spellings with a shorter one that says the same (Z062-Z065), and the rules Z035-Z056 (same operands,
+  constant conditions, narrow arithmetic widened, large stack arrays, NaN and inexact float comparisons, and
+  more). At gate in `standard` and `strict` among them: Z044, Z049, Z052, Z053, Z058, Z059 and P014.
 - **Not in scope**: proving that a program cannot panic, tracking input or overflow, or the lifetime of a
   pointer. Those belong to ReleaseSafe, to aegis's types, and to each package's fuzzing and testing allocator.
   glint itself never runs the checked project's build or its comptime code: the compiled roots it reads are

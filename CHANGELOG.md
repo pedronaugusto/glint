@@ -7,6 +7,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Breaking
 
 - P014, standard output or error written through a positional writer, is at gate in the profiles `standard` and `strict`, where it was off until a package named it. `File.writer` writes from byte 0, so with the output in a file (`>> file`, or one file for several programs) it writes over what is there. A lint that passed fails at each such place its compiled roots hold; the answer is `writerStreaming`.
+- Six more rules are at gate in `standard` and `strict`, where they were off until a package named them: a function that recurses before anything can stop it (Z044), a comparison with NaN (Z049), a constant left `undefined` and then read (Z052), an `errdefer` in a function that cannot return an error (Z053), a file opened write-only and then read (Z058), and a directory opened without `.iterate` and then iterated (Z059). A lint that passed fails at each such place. Each is a mistake on every system it is reported for; a place meant so takes a suppression with its reason.
 
 ### Added
 
