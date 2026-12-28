@@ -21,9 +21,9 @@ pub fn named(dir: std.Io.Dir, io: std.Io, buffer: []u8) !bool {
     };
     return true;
 }
-pub fn statRefused(dir: std.Io.Dir, io: std.Io) !bool {
+pub fn namedOnWindows(dir: std.Io.Dir, io: std.Io, buffer: []u8) !bool {
     const file = try dir.createFile(io, "log", .{});
     defer file.close(io);
-    _ = file.stat(io) catch |err| return if (err == error.AccessDenied) true else err;
-    return false;
+    _ = file.readPositional(io, &.{buffer}, 0) catch |err| return if (err == error.AccessDenied) false else err;
+    return true;
 }

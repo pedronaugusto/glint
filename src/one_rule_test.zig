@@ -266,7 +266,7 @@ test "a site that needs a type, in a run without compiled roots, is counted not 
     try expectNotReached(FixedComparison.check, "pub fn f(s: []const u8) bool { return s.len < 0; }", 1);
     try expectNotReached(FixedComparison.check, "pub fn f(s: []const u8, x: i32) bool { return s.len > 0 or x < 0; }", 0);
     try expectNotReached(PositionalStream.check, prelude ++ "pub fn f(io: std.Io, file: std.Io.File, b: []u8) void { _ = file.writer(io, b); _ = file.writerStreaming(io, b); }", 1);
-    try expectNotReached(WriteOnlyHandle.check, prelude ++ "pub fn f(io: std.Io, dir: std.Io.Dir) !void { const file = try dir.createFile(io, \"x\", .{}); _ = try file.stat(io); }", 1);
+    try expectNotReached(WriteOnlyHandle.check, prelude ++ "pub fn f(io: std.Io, dir: std.Io.Dir) !void { const file = try dir.createFile(io, \"x\", .{}); _ = file.reader(io, &.{}); }", 1);
 }
 
 test "an enum literal spelled like a constant in its scope is no read of it" {

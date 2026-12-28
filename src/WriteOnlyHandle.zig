@@ -1,19 +1,20 @@
-//! Correctness: a file opened write-only, then stat or read through the same handle in the same
-//! function. A read fails on every system, and Windows refuses the stat as well: a handle opened
-//! without read access lacks FILE_READ_ATTRIBUTES there, where POSIX's fstat needs none.
+//! Correctness: a file opened write-only, then read through the same handle in the same function:
+//! the handle has no read access, and the read fails on every system.
 //! The handle is opened write-only where std's `Io.Dir.createFile` or `createFileAbsolute` is
 //! given a literal options struct whose `read` is false (by default or fixed at compile time), or
 //! `Io.Dir.openFile` or `openFileAbsolute` a literal whose `mode` is fixed at compile time as
 //! `.write_only`; each callee, field and tag is read by what it resolves to, std's declaration.
 //! The handle is held in a local the call initializes and nothing else writes (LocalHandle.zig). Through
-//! that local, std's `stat` and reads (`readStreaming`, `readPositional`, `readPositionalAll`,
-//! `reader`, `readerStreaming`) are reported; `length`, `setLength`, `sync`, `setTimestamps`,
-//! `setPermissions` and the writes need no read access and are not. Not read: options that are
+//! that local, std's reads (`readStreaming`, `readPositional`, `readPositionalAll`, `reader`,
+//! `readerStreaming`) are reported; `length`, `setLength`, `sync`, `setTimestamps`,
+//! `setPermissions` and the writes need no read access and are not. Nor is `stat`: Windows alone
+//! refuses it, and whether the call reaches Windows or an `Io` of the program's own that answers
+//! it (a simulated disk) is not in the types. Not read: options that are
 //! no literal (a name, a call's result), a `read` or `mode` not fixed at compile time, a callee,
 //! field or tag that does not resolve to std's (a plain run's, whose receivers no compilation
 //! types), a `var` written again or whose address is taken, and a handle that leaves the local
 //! (handed to a call, stored in a field, returned): what is done with it there is not this
-//! function's to read. Nor is a read the code expects to fail (`expected`): a test that the handle
+//! function's to read. Nor is a read the code expects to fail (`LocalHandle.expected`): a test that the handle
 //! refuses it is right as it stands. Hygiene: what it does not read is silent, so its silence
 //! claims nothing.
 const std = @import("std");
@@ -41,8 +42,8 @@ const create_read = "Io.Dir.CreateFileOptions.read";
 const open_mode = "Io.Dir.OpenFileOptions.mode";
 const write_only = "Io.Dir.OpenFileOptions.Mode.write_only";
 
-/// The handle's methods that need read access: `stat` (Windows alone, first), and the reads.
-const reads = [_][]const u8{ "Io.File.stat", "Io.File.readStreaming", "Io.File.readPositional", "Io.File.readPositionalAll", "Io.File.reader", "Io.File.readerStreaming" };
+/// The handle's methods that need read access on every system.
+const reads = [_][]const u8{ "Io.File.readStreaming", "Io.File.readPositional", "Io.File.readPositionalAll", "Io.File.reader", "Io.File.readerStreaming" };
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
     const tree = &c.project.at(c.file).file.tree;
@@ -73,16 +74,13 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         for (model.references) |reference| {
             if (reference.declaration != local) continue;
             const method = (try readThrough(c, rule, model, reference.node)) orelse continue;
-            if (try expected(c, rule, model, method.call)) continue;
+            if (try LocalHandle.expected(c, rule, method.call, .{ .function = "NotOpenForReading", .statement = &.{"AccessDenied"} })) continue;
             const name = model.declarations[@backingInt(local)].name;
             const how, const fix = switch (kind) {
                 .created => .{ "created without `.read = true`", "create it with `.read = true`" },
                 .opened => .{ "opened `.mode = .write_only`", "open it `.mode = .read_write`" },
             };
-            const message = if (method.stat)
-                try c.allocator.print("`{s}.stat` on a file {s}: Windows refuses it, as the handle lacks read-attributes access (FILE_READ_ATTRIBUTES); {s}, or take its size with `length()`", .{ name, how, fix })
-            else
-                try c.allocator.print("`{s}.{s}` reads a file {s}: the handle has no read access on any system; {s}", .{ name, tree.tokenSlice(method.token), how, fix });
+            const message = try c.allocator.print("`{s}.{s}` reads a file {s}: the handle has no read access on any system; {s}", .{ name, tree.tokenSlice(method.token), how, fix });
             try c.at(rule, method.token, message);
         }
     }
@@ -132,9 +130,8 @@ fn isAny(c: *Context, decls: []const binding.Decl, path: []const u8) Context.Err
 }
 
 /// The method needing read access a reference of the handle calls (`f.stat(io)`), by what the
-/// call resolves to: whether it is `stat`, and the token its name is written at; null for any
-/// other use.
-fn readThrough(c: *Context, rule: Rule, model: *const Model, reference: Ast.Node.Index) Context.Error!?struct { stat: bool, token: Ast.TokenIndex, call: Ast.Node.Index } {
+/// call resolves to: the call, and the token its name is written at; null for any other use.
+fn readThrough(c: *Context, rule: Rule, model: *const Model, reference: Ast.Node.Index) Context.Error!?struct { token: Ast.TokenIndex, call: Ast.Node.Index } {
     const tree = &c.project.at(c.file).file.tree;
     const access = model.parentOf(reference) orelse return null;
     if (tree.nodeTag(access) != .field_access) return null;
@@ -144,73 +141,15 @@ fn readThrough(c: *Context, rule: Rule, model: *const Model, reference: Ast.Node
     var buffer: [1]Ast.Node.Index = undefined;
     const call = tree.fullCall(&buffer, call_node) orelse return null;
     if (call.ast.fn_expr != access) return null;
-    for (reads, 0..) |path, index| {
-        if (try Governed.callsStd(c, rule, call_node, path)) return .{ .stat = index == 0, .token = name_token, .call = call_node };
+    for (reads) |path| {
+        if (try Governed.callsStd(c, rule, call_node, path)) return .{ .token = name_token, .call = call_node };
     }
     return null;
 }
 
-/// Whether the code expects the read at `call` to fail: it, or a use of the reader it makes, is
-/// in an argument of `std.testing.expectError`; its function names `error.NotOpenForReading`, which
-/// a handle without read access alone gives; or its statement names `error.AccessDenied`, which
-/// Windows gives for the same.
-fn expected(c: *Context, rule: Rule, model: *const Model, call: Ast.Node.Index) Context.Error!bool {
-    const tree = &c.project.at(c.file).file.tree;
-    if (try inExpectError(c, rule, model, call)) return true;
-    var statement = call;
-    var function = call;
-    var in_statement = true;
-    while (model.parentOf(function)) |parent| : (function = parent) {
-        switch (tree.nodeTag(parent)) {
-            .block, .block_semicolon, .block_two, .block_two_semicolon => in_statement = false,
-            .fn_decl, .test_decl => {
-                function = parent;
-                break;
-            },
-            else => {},
-        }
-        if (in_statement) statement = parent;
-    }
-    if (namesError(tree, statement, "AccessDenied") or namesError(tree, function, "NotOpenForReading")) return true;
-    for (model.declarations, 0..) |declaration, index| {
-        if (declaration.kind != .variable or declaration.node != statement) continue;
-        const local: Model.Declaration.Id = @fromBackingInt(@intCast(index));
-        for (model.references) |reference| {
-            if (reference.declaration == local and try inExpectError(c, rule, model, reference.node)) return true;
-        }
-    }
-    return false;
-}
-
-/// Whether `node` is within a call of `std.testing.expectError`, in the function it is written in.
-fn inExpectError(c: *Context, rule: Rule, model: *const Model, node: Ast.Node.Index) Context.Error!bool {
-    const tree = &c.project.at(c.file).file.tree;
-    var child = node;
-    while (model.parentOf(child)) |parent| : (child = parent) {
-        switch (tree.nodeTag(parent)) {
-            .fn_decl, .test_decl => return false,
-            else => {},
-        }
-        var buffer: [1]Ast.Node.Index = undefined;
-        if (tree.fullCall(&buffer, parent) == null) continue;
-        if (try Governed.callsStd(c, rule, parent, "testing.expectError")) return true;
-    }
-    return false;
-}
-
-/// Whether `error.<name>` is written within `node`.
-fn namesError(tree: *const Ast, node: Ast.Node.Index, name: []const u8) bool {
-    var token = tree.firstToken(node);
-    const last = tree.lastToken(node);
-    while (token + 2 <= last) : (token += 1) {
-        if (tree.tokenTag(token) == .keyword_error and tree.tokenTag(token + 1) == .period and std.mem.eql(u8, tree.tokenSlice(token + 2), name)) return true;
-    }
-    return false;
-}
-
 const one_rule = @import("one_rule_test.zig");
 
-test "write-only stat: silent in a plain run, where `dir.createFile`'s receiver is typed by no compilation; .read = true, .read_write, length and non-literal options not" {
+test "write-only read: silent in a plain run, where `dir.createFile`'s receiver is typed by no compilation; .read = true, .read_write, length and non-literal options not" {
     const prelude =
         \\const std = @import("std");
         \\
@@ -218,39 +157,38 @@ test "write-only stat: silent in a plain run, where `dir.createFile`'s receiver 
     // A plain run: `dir`'s type is the compilation's, so which `createFile` and `openFile` the
     // calls reach is not known, and hygiene says nothing.
     try one_rule.expectFindings(check, prelude ++
-        \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
+        \\pub fn f(dir: std.Io.Dir, io: std.Io, buffer: []u8) !usize {
         \\    const file = try dir.createFile(io, "out", .{});
         \\    defer file.close(io);
-        \\    return (try file.stat(io)).size;
+        \\    return file.readPositional(io, &.{buffer}, 0);
         \\}
     , 0);
     try one_rule.expectFindings(check, prelude ++
         \\pub fn f(dir: std.Io.Dir, io: std.Io, buffer: []u8) !usize {
         \\    const file = dir.openFile(io, "in", .{ .mode = .write_only }) catch |err| return err;
         \\    defer file.close(io);
-        \\    _ = try file.stat(io);
         \\    return file.readPositional(io, &.{buffer}, 0);
         \\}
     , 0);
     try one_rule.expectFindings(check, prelude ++
-        \\pub fn f(dir: std.Io.Dir, io: std.Io) !u64 {
+        \\pub fn f(dir: std.Io.Dir, io: std.Io, buffer: []u8) !usize {
         \\    const file = try dir.createFile(io, "out", .{ .read = true, .truncate = false });
         \\    defer file.close(io);
         \\    const opened = try dir.openFile(io, "in", .{ .mode = .read_write });
         \\    defer opened.close(io);
-        \\    _ = try opened.stat(io);
-        \\    return (try file.stat(io)).size;
+        \\    _ = try opened.readPositional(io, &.{buffer}, 0);
+        \\    return file.readPositional(io, &.{buffer}, 0);
         \\}
     , 0);
     try one_rule.expectFindings(check, prelude ++
-        \\pub fn f(dir: std.Io.Dir, io: std.Io, options: std.Io.Dir.CreateFileOptions) !u64 {
+        \\pub fn f(dir: std.Io.Dir, io: std.Io, options: std.Io.Dir.CreateFileOptions, buffer: []u8) !u64 {
         \\    const file = try dir.createFile(io, "out", .{});
         \\    defer file.close(io);
         \\    try file.setLength(io, 0);
         \\    try file.sync(io);
         \\    const other = try dir.createFile(io, "other", options);
         \\    defer other.close(io);
-        \\    _ = try other.stat(io);
+        \\    _ = try other.readPositional(io, &.{buffer}, 0);
         \\    return file.length(io);
         \\}
     , 0);

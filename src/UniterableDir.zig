@@ -1,7 +1,8 @@
 //! Correctness: a directory opened without `.iterate = true`, then iterated. std says such a handle
 //! cannot be: on Linux and FreeBSD it is an `O_PATH` descriptor, whose first read fails (EBADF,
-//! std's `error.Unexpected`), and on Windows it lacks FILE_LIST_DIRECTORY; macOS alone reads it,
-//! which hides the fault from a test there.
+//! std's `error.Unexpected`), and on Windows it lacks FILE_LIST_DIRECTORY. macOS and the other
+//! systems read it, which hides the fault from a test there: a use is reported on the systems that
+//! refuse it (`refuses`), so one compiled for macOS alone is not.
 //! The open is std's `Io.Dir.openDir` or `openDirAbsolute` given a literal options struct whose
 //! `iterate` is false (by default or fixed at compile time), or `Io.Dir.createDirPathOpen` one
 //! whose `open_options` is (by default or such a literal); each callee and field is read by what it
@@ -12,7 +13,8 @@
 //! function, which makes one of those calls through that parameter wherever it returns no error
 //! first: in the body's own statements, after no `return`. Not read: options that are no literal, an
 //! `iterate` not fixed at compile time, a callee that does not resolve, a walk the callee makes
-//! under a condition or hands on, and a handle stored in a field or returned. Hygiene: what it does
+//! under a condition or hands on, a handle stored in a field or returned, and a use the code
+//! expects to fail (`LocalHandle.expected`). Hygiene: what it does
 //! not read is silent, so its silence claims nothing.
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -32,10 +34,25 @@ const path_opener = "Io.Dir.createDirPathOpen";
 const iterate = "Io.Dir.OpenOptions.iterate";
 const open_options = "Io.Dir.CreateDirPathOpenOptions.open_options";
 
-/// The directory's methods std's documentation asks `.iterate` for.
-const reads = [_][]const u8{ "Io.Dir.iterate", "Io.Dir.iterateAssumeFirstIteration", "Io.Dir.walk", "Io.Dir.walkSelectively", "Io.Dir.setPermissions", "Io.Dir.setOwner" };
+/// The directory's methods std's documentation asks `.iterate` for: those that read its entries,
+/// and those that change the directory itself.
+const reads = [_][]const u8{ "Io.Dir.iterate", "Io.Dir.iterateAssumeFirstIteration", "Io.Dir.walk", "Io.Dir.walkSelectively" };
+const changes = [_][]const u8{ "Io.Dir.setPermissions", "Io.Dir.setOwner" };
+
+/// Those of `reads` and `changes` that `system` refuses through a handle opened without
+/// `.iterate`: Linux and FreeBSD open it `O_PATH` and refuse all, Windows leaves out the right to
+/// list and refuses the reads; any other opens it as with `.iterate`, and refuses none. Roots that
+/// name no system are Linux's.
+fn refuses(system: ?std.Target.Os.Tag) []const []const u8 {
+    return switch (system orelse .linux) {
+        .linux, .freebsd => &(reads ++ changes),
+        .windows => &reads,
+        else => &.{},
+    };
+}
 
 pub fn check(c: *Context, rule: Rule) Context.Error!void {
+    if (refuses(c.system()).len == 0) return;
     const tree = &c.project.at(c.file).file.tree;
     const model = &c.project.at(c.file).model;
     const calls = try c.callsIn(c.file);
@@ -56,6 +73,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const fix = if (nested) "`.open_options = .{ .iterate = true }`" else "`.iterate = true`";
         for (calls) |used| {
             const at, const how = (try usedBy(c, rule, used, local)) orelse continue;
+            if (try LocalHandle.expected(c, rule, used.node, .{ .statement = &.{ "Unexpected", "AccessDenied" } })) continue;
             try c.at(rule, at, try c.allocator.print("`{s}` was opened without {s}, and {s}: its handle cannot be read as a directory on Linux (O_PATH), FreeBSD or Windows, though macOS allows it", .{ name, fix, how }));
         }
     }
@@ -78,7 +96,7 @@ fn usedBy(c: *Context, rule: Rule, used: Typed.calls.Call, local: Model.Declarat
         .choice => return null,
         // Only a method spelled as one of std's that needs it: another function's is its own.
         .any => {
-            if (index == 0) for (reads) |path| if (try Governed.callsStd(c, rule, used.node, path)) break;
+            if (index == 0) for (refuses(c.system())) |path| if (try Governed.callsStd(c, rule, used.node, path)) break;
             return null;
         },
     };
@@ -117,9 +135,10 @@ fn walks(c: *Context, function: binding.Decl, index: usize) Context.Error!?[]con
     return null;
 }
 
-/// Whether `function` is one of std's methods that need a directory opened with `.iterate`.
+/// Whether `function` is one of std's methods the system judged refuses on a directory opened
+/// without `.iterate`.
 fn needsIterate(c: *Context, function: binding.Decl) Context.Error!bool {
-    for (reads) |path| if (try Governed.isStd(c, function, path) == .yes) return true;
+    for (refuses(c.system())) |path| if (try Governed.isStd(c, function, path) == .yes) return true;
     return false;
 }
 
@@ -199,4 +218,12 @@ fn opensUniterable(c: *Context, rule: Rule, options: Ast.Node.Index, nested: boo
         }
     }
     return true;
+}
+
+test "uniterable directory: Linux and FreeBSD refuse every use, Windows the reads, macOS none, and roots that name no system are Linux's" {
+    try std.testing.expectEqual(6, refuses(.linux).len);
+    try std.testing.expectEqual(6, refuses(.freebsd).len);
+    try std.testing.expectEqual(6, refuses(null).len);
+    try std.testing.expectEqualSlices([]const u8, &reads, refuses(.windows));
+    for ([_]std.Target.Os.Tag{ .macos, .ios, .netbsd, .openbsd }) |system| try std.testing.expectEqual(0, refuses(system).len);
 }

@@ -44,6 +44,13 @@ fn typed(self: *const RuleContext) *Typed {
     return @alignCast(@fieldParentPtr("door", self.held));
 }
 
+/// The system whose types the rules read now, as each is judged apart (`Runner.judge`); null
+/// where the run has no compiled roots, or roots that name none.
+pub fn system(self: *const RuleContext) ?std.Target.Os.Tag {
+    const roots = self.typed().compiled;
+    return if (roots.len == 0) null else roots[0].system;
+}
+
 /// Makes `allocator` the run's own (`Typed.gpa`) and returns the one it was: what a function
 /// that fills a `memo` computes, its callees' memory among it, is kept for the run, as a
 /// rule's own memory for one file is given back when the rule is done with the file. Restored

@@ -41,7 +41,8 @@
 //! Each case is judged as glint reads a package whose build compiled it (`glint --compiled`):
 //! its file, and its `before.zig`, compiled apart with Zig's self-hosted x86_64 backend first,
 //! and their DWARF handed to glint, so a type is what the compiler gave it. A file Zig refuses
-//! for x86_64 fails the run at its path.
+//! for x86_64 fails the run at its path. It is Linux's, or macOS's, and named so to glint, for a
+//! file on its rule's `macos` list: a rule that asks which system it judges is held there too.
 //!
 //! A run judges its shard of the cases (`PREFLIGHT_SHARD`, `i/n`; none, all), split as preflight
 //! splits a test binary's tests, by a hash of each case's name
@@ -50,8 +51,8 @@
 //!
 //! With `--smoke` it judges a few cases spread over the rules end to end on its workers
 //! (`smoke_stride`): the runner's own code (paths, spawning, the pool), which `test` proves on
-//! every host. Every case compiles to an x86_64-linux object whatever the host, so the whole
-//! suite proves the same on any of them: the nightly tier judges it on Linux (`soundness`).
+//! every host. Every case compiles to an x86_64 object of its own system whatever the host, so the
+//! whole suite proves the same on any of them: the nightly tier judges it on Linux (`soundness`).
 //! Rules named run whole either way.
 //!
 //! Usage: soundness SUITE ZIG ZIG_LIB AEGIS_ROOT JOBS [RULES] [--smoke]: ZIG the compiler;
@@ -77,6 +78,7 @@ const Expected = struct {
     outside: []const []const u8 = &.{},
     counted: []const []const u8 = &.{},
     not_reached: []const []const u8 = &.{},
+    macos: []const []const u8 = &.{},
 };
 
 const Role = enum { hole, twin };
@@ -132,6 +134,8 @@ const Job = struct {
     outside: bool,
     /// The verdict whose list, `counted` or `not_reached`, holds the case.
     apart: ?Verdict,
+    /// Whether it is judged by an object compiled for macOS, not Linux.
+    macos: bool,
     policy: ?[]const u8,
     before: ?[]const u8,
     /// A hole's `fixed.zig`: the file `--fix` must make of it.
@@ -181,6 +185,8 @@ pub fn main(init: std.process.Init) !void {
         for ([_]Verdict{ .counted, .not_reached }, [_][]const []const u8{ column.expected.counted, column.expected.not_reached }) |verdict, list| {
             for (list) |path| if (try apart.fetchPut(a, path, verdict)) |_| try w.print("{s}/{s}: twice on {s}/expected.zon's lists of cases set apart\n", .{ rule, path, rule });
         }
+        var macos: std.StringHashMapUnmanaged(void) = .empty;
+        for (column.expected.macos) |path| try macos.put(a, path, {});
         var rule_dir = try suite.openDir(io, rule, .{ .iterate = true });
         defer rule_dir.close(io);
         for (try sortedEntries(a, io, rule_dir, ".", .directory)) |row_name| {
@@ -211,6 +217,7 @@ pub fn main(init: std.process.Init) !void {
                         .listed = open.remove(path),
                         .outside = outside.remove(path) and role == .hole,
                         .apart = if (apart.fetchRemove(path)) |entry| entry.value else null,
+                        .macos = macos.remove(path),
                         .policy = policy,
                         .before = before,
                         .fixed = if (role == .hole) fixed else null,
@@ -224,6 +231,8 @@ pub fn main(init: std.process.Init) !void {
         while (left.next()) |path| try w.print("{s}/{s}: on {s}/expected.zon's open list, and no such case\n", .{ rule, path.*, rule });
         var beyond = outside.keyIterator();
         while (beyond.next()) |path| try w.print("{s}/{s}: on {s}/expected.zon's outside list, and no such hole\n", .{ rule, path.*, rule });
+        var elsewhere = macos.keyIterator();
+        while (elsewhere.next()) |path| try w.print("{s}/{s}: on {s}/expected.zon's macos list, and no such case\n", .{ rule, path.*, rule });
         var unheld = apart.iterator();
         while (unheld.next()) |entry| try w.print("{s}/{s}: on {s}/expected.zon's {t} list, and no such case\n", .{ rule, entry.key_ptr.*, rule, entry.value_ptr.* });
     }
@@ -768,9 +777,10 @@ const Pool = struct {
         const scratch = try scratchDir(a, io, tools, "case");
         defer std.Io.Dir.cwd().deleteTree(io, scratch) catch {}; // The scratch is the case's own; one left behind is litter, not a verdict.
         var objects: std.ArrayList([]const u8) = .empty;
-        try objects.append(a, try compiledCase(a, io, tools, scratch, job.path, job.absolute));
-        try objects.append(a, try compiledTests(a, io, tools, scratch, job.path, job.absolute));
-        if (job.before) |before| try objects.append(a, try compiledCase(a, io, tools, scratch, job.path, before));
+        const target: []const []const u8 = if (job.macos) &.{ "x86_64-macos", "-ofmt=elf" } else &.{"x86_64-linux"};
+        try objects.append(a, try compiledCase(a, io, tools, scratch, target, job.path, job.absolute));
+        try objects.append(a, try compiledTests(a, io, tools, scratch, target, job.path, job.absolute));
+        if (job.before) |before| try objects.append(a, try compiledCase(a, io, tools, scratch, target, job.path, before));
         return judge(gpa, io, store, rule, pool.lib, pool.aegis, job, objects.items);
     }
 };
@@ -804,13 +814,13 @@ fn roleFile(a: std.mem.Allocator, io: std.Io, rule_dir: std.Io.Dir, case_path: [
 /// what glint reads (`--compiled`): the file a module with aegis and its case's stubs and
 /// module, under a root that references its public declarations. The object's path; a file
 /// Zig refuses for x86_64 is `error.CompiledRefused`, written with Zig's first error.
-fn compiledCase(a: std.mem.Allocator, io: std.Io, tools: Tools, scratch: []const u8, case: []const u8, absolute: []const u8) ![]const u8 {
+fn compiledCase(a: std.mem.Allocator, io: std.Io, tools: Tools, scratch: []const u8, target: []const []const u8, case: []const u8, absolute: []const u8) ![]const u8 {
     const stem = std.Io.Dir.path.stem(absolute);
     const object = try std.Io.Dir.path.join(a, &.{ scratch, try std.fmt.allocPrint(a, "{s}.o", .{stem}) });
-    const target = [_][]const u8{ "-target", "x86_64-linux", "-fno-llvm", "-fno-lld", "-lc", try std.fmt.allocPrint(a, "-femit-bin={s}", .{object}) };
+    const arguments = try std.mem.concat(a, []const u8, &.{ &.{"-target"}, target, &.{ "-fno-llvm", "-fno-lld", "-lc", try std.fmt.allocPrint(a, "-femit-bin={s}", .{object}) } });
     const sub = try std.Io.Dir.path.join(a, &.{ scratch, stem });
     try std.Io.Dir.cwd().createDirPath(io, sub);
-    const result = try program(a, io, tools, sub, stem, &target, &.{.{ .name = case, .absolute = absolute }}, .members);
+    const result = try program(a, io, tools, sub, stem, arguments, &.{.{ .name = case, .absolute = absolute }}, .members);
     const failed = switch (result.term) {
         .exited => |code| code != 0,
         else => true,
@@ -828,11 +838,13 @@ fn compiledCase(a: std.mem.Allocator, io: std.Io, tools: Tools, scratch: []const
 /// `test` blocks are compiled as a test root's are where glint lints one (`--compiled`): its
 /// DWARF beside the file's own object's (`compiledCase`). The object's path; a file Zig refuses
 /// so is `error.CompiledRefused`, written with Zig's first error.
-fn compiledTests(a: std.mem.Allocator, io: std.Io, tools: Tools, scratch: []const u8, case: []const u8, absolute: []const u8) ![]const u8 {
+fn compiledTests(a: std.mem.Allocator, io: std.Io, tools: Tools, scratch: []const u8, target: []const []const u8, case: []const u8, absolute: []const u8) ![]const u8 {
     const stem = std.Io.Dir.path.stem(absolute);
     const object = try std.Io.Dir.path.join(a, &.{ scratch, try std.fmt.allocPrint(a, "{s}-tests.o", .{stem}) });
     var arguments: std.ArrayList([]const u8) = .empty;
-    try arguments.appendSlice(a, &.{ tools.zig, "test-obj", "--test-no-exec", "-target", "x86_64-linux", "-fno-llvm", "-fno-lld", "-lc", try std.fmt.allocPrint(a, "-femit-bin={s}", .{object}), "--name", try std.fmt.allocPrint(a, "soundness-{s}-tests", .{stem}), "--zig-lib-dir", tools.lib, "--cache-dir", tools.cache });
+    try arguments.appendSlice(a, &.{ tools.zig, "test-obj", "--test-no-exec", "-fno-llvm", "-fno-lld", "-lc", try std.fmt.allocPrint(a, "-femit-bin={s}", .{object}), "--name", try std.fmt.allocPrint(a, "soundness-{s}-tests", .{stem}), "--zig-lib-dir", tools.lib, "--cache-dir", tools.cache });
+    try arguments.append(a, "-target");
+    try arguments.appendSlice(a, target);
     const stubs = try stubsOf(a, io, std.Io.Dir.path.dirname(absolute) orelse ".");
     for (stubs, 0..) |stub, index| try arguments.appendSlice(a, &.{ "--dep", try std.fmt.allocPrint(a, "{s}=stub{d}", .{ std.Io.Dir.path.stem(stub), index }) });
     try arguments.appendSlice(a, &.{ "--dep", "aegis", try std.fmt.allocPrint(a, "-Mroot={s}", .{absolute}) });
@@ -886,7 +898,7 @@ fn judge(gpa: std.mem.Allocator, io: std.Io, store: *glint.Project.Store, rule: 
     try args.appendSlice(a, &.{ "glint", "--only", rule, "--zig-lib-path", lib, "--module", module });
     if (job.policy) |config| try args.appendSlice(a, &.{ "--config", config });
     if (job.fixed != null) try args.append(a, "--fix");
-    for (compiled_objects) |object| try args.appendSlice(a, &.{ "--compiled", object });
+    for (compiled_objects) |object| try args.appendSlice(a, &.{ "--compiled", if (job.macos) try std.fmt.allocPrint(a, "macos={s}", .{object}) else object });
     if (job.before) |before| try args.append(a, before);
     const own = try moduleFiles(a, io, std.Io.Dir.path.dirname(job.absolute) orelse ".");
     // A module a build step makes: its name glint is told, its bytes never.
