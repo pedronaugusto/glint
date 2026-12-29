@@ -16,8 +16,8 @@ const Level = Config.Level;
 const Rule = rules.Rule;
 const Policy = @This();
 
-/// Private: what the policy owns, at one address: a pattern keeps its allocator.
-// glint-ignore: Z012 -- no caller reads or names it: the functions here are the way in
+/// Private: what the policy owns, at one address: a pattern keeps its allocator. The functions here
+/// are the way in.
 state: *State,
 
 /// Where the document and the manifest are, from the package's directory.
@@ -125,9 +125,9 @@ const Told = struct {
     }
 };
 
-/// A rule named by the document that glint does not have: a package's or the linter's, until
-/// `resolve` reads those.
-const Setting = struct { id: []const u8, level: Level };
+/// Private: a rule named by the document that glint does not have: a package's or the linter's,
+/// until `resolve` reads those.
+pub const Setting = struct { id: []const u8, level: Level };
 /// One function's own length: the file it is in, from the package's directory, and why.
 pub const Exception = struct { path: []const u8, function: []const u8, lines: u32, reason: []const u8 };
 
@@ -160,7 +160,8 @@ const code_directories = [_][]const u8{ "examples", "ci", "conformance", "bench"
 /// glint's own bans, which hold what a package ships, as those packages declare do.
 const shipped_bans = [_]Rule{ .P007, .P008, .P009 };
 
-const State = struct {
+/// Private: what a `Policy` holds, which its functions read and write.
+pub const State = struct {
     arena: std.heap.ArenaAllocator,
     profile: Profile = .standard,
     base: Config = .none(),
