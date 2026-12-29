@@ -1502,7 +1502,7 @@ test "the run's rule table: every package's declared rules once, ordered by id, 
     }, &.{.{ .from = 0, .spelling = "inner.zig", .target = 1 }});
     defer f.deinit();
     // `.ID` stands in the first root for a rule whose id sorts last.
-    const found = table(f.arena.allocator(), &f.project, &f.memo) catch |err| return err;
+    const found = try table(f.arena.allocator(), &f.project, &f.memo);
     try std.testing.expectEqual(@as(usize, 3), found.len);
     try std.testing.expectEqualStrings("A002", found[0].name);
     try std.testing.expectEqualStrings("B001", found[1].name);
