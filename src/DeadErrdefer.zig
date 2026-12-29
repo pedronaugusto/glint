@@ -23,7 +23,7 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         // `fn f() !T`: the `!` is a token before the return type, with no node of its own.
         const result = proto.ast.return_type.unwrap() orelse continue;
         if (tree.tokenTag(tree.firstToken(result) - 1) == .bang) continue;
-        if (!neverError(tree, result)) continue;
+        if (!Written.neverError(tree, result)) continue;
         try c.at(rule, tree.nodeMainToken(node), "an errdefer in a function that cannot return an error: it never runs");
     }
 }
@@ -38,21 +38,6 @@ fn holder(tree: *const Ast, model: *const Model, node: Ast.Node.Index) ?Ast.Node
         if (tree.nodeTag(parent) == .test_decl or tree.fullContainerDecl(&members, parent) != null) return null;
     }
     return null;
-}
-
-/// Whether a written type is one no error union can be.
-fn neverError(tree: *const Ast, node: Ast.Node.Index) bool {
-    const at = Written.ungrouped(tree, node);
-    switch (tree.nodeTag(at)) {
-        .optional_type, .array_type, .array_type_sentinel => return true,
-        .identifier => {
-            if (Written.primitive(tree, at) != null) return true;
-            const name = tree.tokenSlice(tree.nodeMainToken(at));
-            for ([_][]const u8{ "void", "noreturn", "type", "anyopaque" }) |each| if (std.mem.eql(u8, name, each)) return true;
-            return false;
-        },
-        else => return tree.fullPtrType(at) != null,
-    }
 }
 
 const one_rule = @import("one_rule_test.zig");

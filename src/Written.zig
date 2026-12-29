@@ -90,6 +90,21 @@ pub fn primitive(tree: *const Ast, node: Ast.Node.Index) ?Primitive {
     return null;
 }
 
+/// Whether a written type is one no error union can be.
+pub fn neverError(tree: *const Ast, node: Ast.Node.Index) bool {
+    const at = ungrouped(tree, node);
+    switch (tree.nodeTag(at)) {
+        .optional_type, .array_type, .array_type_sentinel => return true,
+        .identifier => {
+            if (primitive(tree, at) != null) return true;
+            const name = tree.tokenSlice(tree.nodeMainToken(at));
+            for ([_][]const u8{ "void", "noreturn", "type", "anyopaque" }) |each| if (std.mem.eql(u8, name, each)) return true;
+            return false;
+        },
+        else => return tree.fullPtrType(at) != null,
+    }
+}
+
 /// Whether two expressions are written with the same tokens, each the same kind and spelling.
 pub fn sameTokens(tree: *const Ast, a: Ast.Node.Index, b: Ast.Node.Index) bool {
     const a_first = tree.firstToken(a);

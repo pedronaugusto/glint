@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Added
+
+- Z067, off until a package asks for it: a private function written `!T` that returns no error in any build, called in its file and used in no other way. Its callers' `try` and `catch` handle nothing.
+
 ## [0.15.0] - 2026-12-29
 
 ### Breaking

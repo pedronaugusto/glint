@@ -30,6 +30,7 @@ const LeftoverDebugging = @import("LeftoverDebugging.zig");
 const NanComparison = @import("NanComparison.zig");
 const NarrowCounter = @import("NarrowCounter.zig");
 const NarrowWidened = @import("NarrowWidened.zig");
+const NeverFails = @import("NeverFails.zig");
 const NeverLoops = @import("NeverLoops.zig");
 const PositionalStream = @import("PositionalStream.zig");
 const PublicAnytype = @import("PublicAnytype.zig");
@@ -101,6 +102,7 @@ fn ruleFiles(context: *Context) RunError!void {
     if (context.config.has(.Z063)) try Redundant.returnedTry(context, .Z063);
     if (context.config.has(.Z064)) try Redundant.comparedWithBool(context, .Z064);
     if (context.config.has(.Z065)) try Redundant.castToItsType(context, .Z065);
+    if (context.config.has(.Z067)) try NeverFails.check(context, .Z067);
     if (context.config.has(.P007)) try Unchecked.check(context, .P007);
     if (context.config.has(.P008)) try SameTypeIds.check(context, .P008);
     if (context.config.has(.P009)) try Escapes.check(context, .P009);

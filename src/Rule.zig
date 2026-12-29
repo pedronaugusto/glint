@@ -88,6 +88,7 @@ pub const Rule = enum(u16) {
     Z063 = 163,
     Z064 = 164,
     Z065 = 165,
+    Z067 = 167,
     P007 = 207,
     P008 = 208,
     P009 = 209,
@@ -106,7 +107,7 @@ pub const Rule = enum(u16) {
             .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058, .Z059, .Z060 => .correctness,
             .Z012, .Z016, .P003, .P005, .P006 => .family_policy,
             .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014 => .family_policy,
-            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032, .Z040, .Z042, .Z045, .Z046, .Z055, .Z056, .Z062, .Z063, .Z064, .Z065 => .zig_style,
+            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032, .Z040, .Z042, .Z045, .Z046, .Z055, .Z056, .Z062, .Z063, .Z064, .Z065, .Z067 => .zig_style,
             _ => null,
         };
     }
@@ -153,6 +154,7 @@ pub const Rule = enum(u16) {
             .Z063 => "try in a return of a call with the same result",
             .Z064 => "bool compared with true or false",
             .Z065 => "@as of the type its place already has",
+            .Z067 => "private function that never returns the error it says it may",
             .P007 => "operation Zig leaves unchecked, outside a seam",
             .P008 => "identifying integers of one type that one may pass for another",
             .P009 => "pointer into the frame carried out of the call",
@@ -177,7 +179,7 @@ pub const Rule = enum(u16) {
     pub fn optIn(self: Rule) bool {
         return switch (self) {
             .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013 => true,
-            .Z001, .Z003, .Z005, .Z006, .Z009, .Z011, .Z012, .Z013, .Z014, .Z016, .Z024, .Z026, .Z031, .Z032, .Z034, .P003, .P005, .P006, .D001, .Z035, .Z036, .Z037, .Z038, .Z039, .Z040, .Z041, .Z042, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z057, .Z058, .Z059, .Z060, .Z062, .Z063, .Z064, .Z065, .P007, .P008, .P009, .P014 => false,
+            .Z001, .Z003, .Z005, .Z006, .Z009, .Z011, .Z012, .Z013, .Z014, .Z016, .Z024, .Z026, .Z031, .Z032, .Z034, .P003, .P005, .P006, .D001, .Z035, .Z036, .Z037, .Z038, .Z039, .Z040, .Z041, .Z042, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z057, .Z058, .Z059, .Z060, .Z062, .Z063, .Z064, .Z065, .Z067, .P007, .P008, .P009, .P014 => false,
             _ => false,
         };
     }
