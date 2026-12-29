@@ -2,7 +2,8 @@
 //! cannot be: on Linux and FreeBSD it is an `O_PATH` descriptor, whose first read fails (EBADF,
 //! std's `error.Unexpected`), and on Windows it lacks FILE_LIST_DIRECTORY. macOS and the other
 //! systems read it, which hides the fault from a test there: a use is reported on the systems that
-//! refuse it (`refuses`), so one compiled for macOS alone is not.
+//! refuse it (`refuses`) and hold code for it, so one compiled for macOS alone is not, nor one in a
+//! branch the others' builds leave out (`if (builtin.os.tag == .macos)`).
 //! The open is std's `Io.Dir.openDir` or `openDirAbsolute` given a literal options struct whose
 //! `iterate` is false (by default or fixed at compile time), or `Io.Dir.createDirPathOpen` one
 //! whose `open_options` is (by default or such a literal); each callee and field is read by what it
@@ -73,6 +74,10 @@ pub fn check(c: *Context, rule: Rule) Context.Error!void {
         const fix = if (nested) "`.open_options = .{ .iterate = true }`" else "`.iterate = true`";
         for (calls) |used| {
             const at, const how = (try usedBy(c, rule, used, local)) orelse continue;
+            if (!try c.callCompiled(c.file, used.node)) {
+                try c.undecidedAt(rule, at, .not_reached);
+                continue;
+            }
             if (try LocalHandle.expected(c, rule, used.node, .{ .statement = &.{ "Unexpected", "AccessDenied" } })) continue;
             try c.at(rule, at, try c.allocator.print("`{s}` was opened without {s}, and {s}: its handle cannot be read as a directory on Linux (O_PATH), FreeBSD or Windows, though macOS allows it", .{ name, fix, how }));
         }
@@ -130,7 +135,7 @@ fn walks(c: *Context, function: binding.Decl, index: usize) Context.Error!?[]con
             .function => |found| found,
             .choice, .any => continue,
         };
-        if (try needsIterate(c, callee)) return tree.tokenSlice(tree.lastToken(inner.callee_expr));
+        if (try needsIterate(c, callee) and try c.callCompiled(function.file, inner.node)) return tree.tokenSlice(tree.lastToken(inner.callee_expr));
     }
     return null;
 }

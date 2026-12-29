@@ -295,6 +295,15 @@ pub fn reached(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) E
     return reach != .not_reached;
 }
 
+/// Whether a compiled root holds code for the call at `node` of `file` itself, not its function
+/// alone (`answers.call`); false in a run without roots.
+pub fn callCompiled(self: *const Typed, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    const tree = &self.project.at(file).file.tree;
+    var buffer: [1]Ast.Node.Index = undefined;
+    const full = tree.fullCall(&buffer, node) orelse return false;
+    return try answers.call(self.project, self.rootsOf(file), file, full.ast.lparen) == .held;
+}
+
 /// What `node` of `file` is (`Value`).
 pub fn resolve(self: *Typed, file: Project.FileId, node: Ast.Node.Index) Error!Value {
     return self.resolveAt(file, node, 0);

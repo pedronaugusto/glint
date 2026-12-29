@@ -520,6 +520,20 @@ fn placed(gpa: std.mem.Allocator, c: *const Compiled, entry: u32, file: u32, reg
     return null;
 }
 
+/// Whether the compiled roots hold code for the call whose `(` is `paren`: not reached where none
+/// does, as in a branch the build of each leaves out (`if (builtin.target.os.tag == .windows)`) of
+/// a function it holds. Null where no root is given.
+pub fn call(project: *const Project, compiled: []const *const Compiled, file: Project.FileId, paren: Ast.TokenIndex) error{OutOfMemory}!?Reach {
+    if (!answerable(project, compiled)) return null;
+    const source = project.at(file);
+    const at = posOf(source.file, paren);
+    for (compiled) |c| {
+        const compiled_file = (try compiledFile(project, c, source.id)) orelse continue;
+        if (c.codeAt(.{ .file = compiled_file, .line = at.line, .column = at.column })) return .held;
+    }
+    return .not_reached;
+}
+
 /// Whether the compiled roots analyzed a declaration of a container: Zig emits an entry for
 /// every container declaration it analyzed, whatever its kind (a `constant` or `variable`, an
 /// `imported_declaration` for an alias or import, a structure, union or enumeration, a

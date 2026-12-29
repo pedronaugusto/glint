@@ -352,6 +352,14 @@ pub fn positionsOf(c: *const Compiled, gpa: std.mem.Allocator, local: u32, file:
     }
 }
 
+/// Whether code of any scope is at `position`: a statement's or a call's, each of which Zig states
+/// where the code it makes for it starts (a call's at its `(`), an inlined one's among them.
+pub fn codeAt(c: *const Compiled, position: Position) bool {
+    if (c.inlined.contains(.{ .file = position.file, .line = position.line, .column = position.column })) return true;
+    for (c.own) |p| if (std.meta.eql(p, position)) return true;
+    return false;
+}
+
 /// `ty` with its typedefs and qualifiers read through, and with `deref` its single pointers:
 /// what a member access reads the members of.
 pub fn strip(c: *const Compiled, ty: u32, deref: bool) u32 {

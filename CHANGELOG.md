@@ -18,7 +18,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z026's message names the comment that answers a site, `// glint-ignore: Z026 -- reason`: a plain comment there does not.
 - Z058 reports reads alone, which a handle without read access refuses on every system. `stat` through one is no longer a finding: Windows alone refuses it, and an `Io` of the program's own (a simulated disk) may answer it.
 - Z058 and Z059 say nothing of a use the code expects to fail, as a test that the handle refuses it does: it, or a use of the reader or iterator it makes, in an argument of `std.testing.expectError` or in a statement that names the error (`error.AccessDenied`; for a directory `error.Unexpected` too), or `error.NotOpenForReading` named in the function that reads the file.
-- Z059 reports a directory opened without `.iterate` and then iterated on the systems that refuse it: Linux and FreeBSD, and Windows for the four calls that read. Code compiled for macOS alone, which reads such a directory, has no finding.
+- Z059 reports a directory opened without `.iterate` and then iterated on the systems that refuse it: Linux and FreeBSD, and Windows for the four calls that read. Code compiled for macOS alone, which reads such a directory, has no finding, in a branch of a function the other systems share neither (`if (builtin.os.tag == .macos)`).
 - Z056 says nothing of an `if` whose value is used (`return if (done) {} else error.Late`): `{}` is the value there, no body left empty.
 - P013 does not count the parameters of an `extern` function, which its library sets.
 - Development on preflight 0.27.0, whose lint reads types from the code of Windows and macOS too.

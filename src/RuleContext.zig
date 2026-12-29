@@ -194,6 +194,10 @@ pub fn isValue(self: *const RuleContext, file: Project.FileId, node: Ast.Node.In
 pub fn guardedOut(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
     return self.typed().guardedOut(file, node);
 }
+/// Whether a compiled root holds code for the call at `node` itself (`Typed.callCompiled`).
+pub fn callCompiled(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
+    return self.typed().callCompiled(file, node);
+}
 /// Whether the type written at `node` is `type` (`Typed.typeIsType`).
 pub fn typeIsType(self: *const RuleContext, file: Project.FileId, node: Ast.Node.Index) Error!bool {
     return self.typed().typeIsType(file, node);
