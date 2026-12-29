@@ -1126,7 +1126,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         .parsed => |parsed| parsed,
         .help => |page| {
             record.outcome = .output_failure;
-            try page.write(writer, width);
+            try page.write(writer, style);
             return told(writer, record);
         },
         .version => |version| {
@@ -1287,7 +1287,7 @@ fn answerRules(arguments: Arguments, config: Rule.Config, others: []const Rule.D
             return error.UnknownRule;
         };
         record.outcome = .output_failure;
-        try RuleTexts.explain(writer, config, Rule.definition(id, others).?, width); // unreachable: parseConfigured gave an id of theirs
+        try RuleTexts.explain(writer, config, Rule.definition(id, others).?, style.width); // unreachable: parseConfigured gave an id of theirs
         return told(writer, record);
     }
     record.outcome = .output_failure;
@@ -1449,8 +1449,8 @@ fn unopened(problems: *std.Io.Writer, path: []const u8, err: anytype, limit: usi
     return err;
 }
 
-/// The width help and messages wrap to.
-const width = 100;
+/// How help and messages are laid out: wrapped, and with no colours.
+const style: ensign.Style = .{ .width = 100 };
 
 /// The completion script or the manual page `arguments` asks for, both made of the options help gives.
 fn documentation(arguments: Arguments, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -1474,7 +1474,8 @@ fn told(writer: *std.Io.Writer, record: *Result.Record) !u8 {
 /// A line ensign refuses: its message written to `problems`, and `error.InvalidArguments`.
 fn refused(err: ensign.Error, diagnostic: ensign.Diagnostic, problems: *std.Io.Writer) !u8 {
     if (err == error.OutOfMemory) return error.OutOfMemory;
-    try diagnostic.write(problems, width);
+    if (err == error.Canceled) return error.Canceled;
+    try diagnostic.write(problems, style);
     try problems.flush();
     return error.InvalidArguments;
 }

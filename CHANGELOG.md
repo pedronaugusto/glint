@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-29
+
 ### Breaking
 
 - P014, standard output or error written through a positional writer, is at gate in the profiles `standard` and `strict`, where it was off until a package named it. `File.writer` writes from byte 0, so with the output in a file (`>> file`, or one file for several programs) it writes over what is there. A lint that passed fails at each such place its compiled roots hold; the answer is `writerStreaming`.
@@ -12,6 +14,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - `RuleContext.system`: the system whose types a rule reads now, null where the roots name none.
+- `Policy.State` and `Policy.Setting` are public names, of the types of `Policy`'s private field.
 
 ### Changed
 
@@ -21,7 +24,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - Z059 reports a directory opened without `.iterate` and then iterated on the systems that refuse it: Linux and FreeBSD, and Windows for the four calls that read. Code compiled for macOS alone, which reads such a directory, has no finding, in a branch of a function the other systems share neither (`if (builtin.os.tag == .macos)`).
 - Z056 says nothing of an `if` whose value is used (`return if (done) {} else error.Late`): `{}` is the value there, no body left empty.
 - P013 does not count the parameters of an `extern` function, which its library sets.
-- Development on preflight 0.27.0, whose lint reads types from the code of Windows and macOS too.
+- Development on preflight 0.27.1, whose lint reads types from the code of Windows and macOS too.
+- Pins aegis 0.7.0, airlock 0.11.0, ensign 0.6.0 and sweep 0.6.0.
 
 ## [0.14.0] - 2026-12-27
 
