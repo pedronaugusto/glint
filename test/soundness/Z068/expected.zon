@@ -1,0 +1,5 @@
+.{
+    // The rule reads one form, a switch, and the type of the value it switches on; other rows carry no case of it.
+    .no_hole = .{ .assignment, .destructure, .capture, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory },
+    .no_twin = .{ .assignment, .destructure, .capture, .address, .call, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .unwrap, .aggregate, .memory },
+}

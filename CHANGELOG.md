@@ -7,6 +7,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 ### Added
 
 - Z067, off until a package asks for it: a private function written `!T` that returns no error in any build, called in its file and used in no other way. Its callers' `try` and `catch` handle nothing.
+- Z068, a style off in every profile, for a package that wants every case named: an `else` in a `switch` over an enum the package declares, where a tag added later takes that prong and the compiler says nothing. The finding names the tags the `else` covers. Most `else` are meant, so it reports many that are right as they stand.
 
 ## [0.15.0] - 2026-12-29
 
