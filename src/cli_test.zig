@@ -1055,6 +1055,16 @@ test "known findings: an entry of a site the run leaves undecided is not called 
     try std.testing.expectEqual(null, std.mem.find(u8, run.output, "known:"));
 }
 
+/// How many lines of `output` begin with `id` and name a place in `file`.
+fn countSites(output: []const u8, id: []const u8, file: []const u8) usize {
+    var count: usize = 0;
+    var lines = std.mem.splitScalar(u8, output, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, id) and std.mem.find(u8, line, file) != null) count += 1;
+    }
+    return count;
+}
+
 test "a program that uses one type of a package passes over what the package replaces, told of each ban in one line, until it asks to be held to it" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -1119,7 +1129,7 @@ test "a program that uses one type of a package passes over what the package rep
         errdefer std.debug.print("{s} {s}\n{s}{s}", .{ case[0], case[2], run.output, run.problems });
         try std.testing.expectEqual(case[3], try run.status);
         try std.testing.expectEqual(case[4], std.mem.find(u8, run.output, line) != null);
-        try std.testing.expectEqual(case[5], [2]usize{ std.mem.count(u8, run.output, "X001: /"), std.mem.count(u8, run.output, "X002: /") });
+        try std.testing.expectEqual(case[5], [2]usize{ countSites(run.output, "X001: ", case[2]), countSites(run.output, "X002: ", case[2]) });
     }
 }
 
