@@ -290,9 +290,9 @@ const Loader = struct {
         const build = try self.a.alloc(bool, count);
         const program = try self.a.alloc(bool, count);
         for (build, 0..) |*is, position| is.* = self.inputs.items[position].bodiless() == null and try self.buildScript(self.canonical_paths.items[position]);
-        try self.reach(build, .build);
+        self.reach(build, .build);
         for (program, build) |*is, built| is.* = !built;
-        try self.reach(program, .program);
+        self.reach(program, .program);
         for (self.inputs.items, build, program) |*input, built, made| input.compilations = if (built and made) .both else if (built) .build else .program;
         // A name bound in one compilation holds in it alone; from a file only the other
         // compiles it reaches nothing.
@@ -317,7 +317,7 @@ const Loader = struct {
     }
 
     /// Marks every file an import of a marked file reaches in `compilation`.
-    fn reach(self: *Loader, marked: []bool, compilation: Bound) !void {
+    fn reach(self: *Loader, marked: []bool, compilation: Bound) void {
         var changed = true;
         while (changed) {
             changed = false;
