@@ -234,7 +234,7 @@ and a manifest Zig would refuse each end the run, named.
 
 **Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005, P006, P014, Z044, Z049,
 Z052, Z053, Z058 and Z059, and reports P003, P007, P008, P009, D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016,
-Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
+Z031, Z032 and Z069. `strict` is `standard` with P007, P008, P009 and Z069 at gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
 In each but `none`, a rule a package declares on runs too. A ban on the internals of its governed types (`.reads =
 .governed`, aegis's A001) speaks of code that uses them, and is at gate. A ban on what the package replaces speaks
 of the whole program, which may use one type of the package and not be held to the rest: it is reported in `core`

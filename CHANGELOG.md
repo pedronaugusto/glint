@@ -8,6 +8,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - A ban a package declares on what it replaces (aegis's A007, A008, A009, A011, A013 and A015) is reported in the profiles `core` and `standard`, where it was at gate: a program that uses one type of a package is not held to the rest of it. `{"id": "aegis", "level": "gate"}` in `rules` puts them back at gate, and `strict` has them there. A lint that failed on such a site passes until one of the two is there, and so does a release: `Policy.fails` failed one on any shipped ban at whatever level, and no longer does on these where the profile leaves them reported. A001, on the internals of aegis's own types, stays at gate.
 - Such a ban, only reported, is one line in the text report: its number of sites and `--only ID`, which shows each. `--format line`, JSON and SARIF give each site as before. A site of it that glint does not resolve is counted (`Report.unread`) and no run error.
+- Z069 (below) is at gate in the profile `strict`: a lint that passed fails at each such place its compiled roots hold. The answer is to read it in a statement before, or to write the literal's type.
 
 ### Added
 
@@ -15,7 +16,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 - `Policy.summed`: the declared bans that only report under `core` or `standard`, for what shows findings to a person.
 - Z067, off until a package asks for it: a private function written `!T` that returns no error in any build, called in its file and used in no other way. Its callers' `try` and `catch` handle nothing.
 - Z068, a style off in every profile, for a package that wants every case named: an `else` in a `switch` over an enum the package declares, where a tag added later takes that prong and the compiler says nothing. The finding names the tags the `else` covers. Most `else` are meant, so it reports many that are right as they stand.
-- Z069, off until a package asks for it: an assignment whose untyped literal reads the place it is assigned to after changing it. Zig builds `.{ ... }` in place: an optional, an error union or a tagged union is marked before the first field is worked out, and each field is in place before the next, so `e.o = .{ .n = if (e.o) |p| p.n + 1 else 0 }` never takes the `else` and `p.* = .{ .x = p.y, .y = p.x }` leaves both the same. A read by a function the literal calls is found too.
+- Z069, reported in the profile `standard` and at gate in `strict`: an assignment whose untyped literal reads the place it is assigned to after changing it. Zig builds `.{ ... }` in place: an optional, an error union or a tagged union is marked before the first field is worked out, and each field is in place before the next, so `e.o = .{ .n = if (e.o) |p| p.n + 1 else 0 }` never takes the `else` and `p.* = .{ .x = p.y, .y = p.x }` leaves both the same. A read by a function the literal calls is found too.
 
 ## [0.15.0] - 2026-12-29
 

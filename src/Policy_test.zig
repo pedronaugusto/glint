@@ -44,8 +44,8 @@ test "a package with no glint.json has the standard profile: correctness gates, 
     try policy.resolve(&declared, &compiled, .{});
     const config = policy.config();
     for ([_]Rule{ .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006, .P014, .Z044, .Z049, .Z052, .Z053, .Z058, .Z059, internals, own }) |rule| try testing.expectEqual(.gate, config.level(rule));
-    for ([_]Rule{ .P003, .P007, .P008, .P009, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032, ban, hygiene }) |rule| try testing.expectEqual(.report, config.level(rule));
-    for ([_]Rule{ .Z024, .Z035, .P010, .P013, opt_in }) |rule| try testing.expectEqual(.off, config.level(rule));
+    for ([_]Rule{ .P003, .P007, .P008, .P009, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032, .Z069, ban, hygiene }) |rule| try testing.expectEqual(.report, config.level(rule));
+    for ([_]Rule{ .Z024, .Z035, .Z067, .Z068, .P010, .P013, opt_in }) |rule| try testing.expectEqual(.off, config.level(rule));
     try testing.expect(config.strict_suppressions and config.metrics);
     try testing.expectEqual(@as(u32, 120), config.max_function_lines);
     var empty = try readOne("{}");
@@ -303,6 +303,7 @@ test "what a policy holds below a floor is named with both levels, strict suppre
     try testing.expectEqual(@as(usize, 0), (try standard.below(a, .none)).len);
     const bans = try standard.below(a, .strict);
     try testing.expectEqualDeep(@as([]const Policy.Below, &.{
+        .{ .name = "Z069", .level = .report, .floor = .gate },
         .{ .name = "P007", .level = .report, .floor = .gate },
         .{ .name = "P008", .level = .report, .floor = .gate },
         .{ .name = "P009", .level = .report, .floor = .gate },
