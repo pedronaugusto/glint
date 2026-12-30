@@ -115,7 +115,8 @@ vocabulary, the configuration, run errors, and what glint does not claim.
   unsafe builtins and casts, `extern`, `asm`, many-item pointer arithmetic, `std.c`, `std.os.linux`,
   `std.os.windows`, the import of an external module: translate-c's C, a Run step's output), and every rule a
   package declares as a ban (aegis's A001, A007, A008, A009, A011, A013, A015, and A012 and A021 where
-  selected). Off by default: an unwrap that can trap (P010), `undefined` outside a test (P011), leftover
+  selected). Those on what the package replaces only report, a line each, until a project asks for them:
+  `{"id": "aegis", "level": "gate"}` in `rules`, or the profile `strict`. Off by default: an unwrap that can trap (P010), `undefined` outside a test (P011), leftover
   debugging (P012).
 - **Hygiene**: naming, syntax the next Zig refuses (Z003, Z034), line and function length, deprecated calls,
   private types in public signatures, unused imports, dead declarations, an assertion of `a and b`, debug

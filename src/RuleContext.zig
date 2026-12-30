@@ -79,6 +79,9 @@ pub const Sink = struct {
     /// (`binding.Unknown.not_reached`): counted per rule apart from `outside`, never a finding.
     /// A sink that counts nothing drops it.
     not_reached: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
+    /// A site at the offset of a declared ban that only reports, which glint does not resolve: counted per
+    /// rule, where at gate it is a run error. A sink that counts nothing drops it.
+    unread: *const fn (*Sink, rules.Rule, u32) Error!void = countsNothing,
     /// A site of a hygiene rule at the offset that the rule cannot decide (what it reads there
     /// does not resolve in code the run reached): no finding and no count, but a suppression of the rule on its line
     /// met a site and is not stale, its staleness judged only where a run decides the site. A
@@ -486,7 +489,8 @@ pub fn refuse(self: *RuleContext, why: []const u8) Error!void {
 }
 /// A ban's site where a fact it reads is unknown (`why`), never a pass and never a finding. Where
 /// the unknown is glint's own failure the run is incomplete: a run error names the rule, the
-/// place and the reason, so the gate fails by name. Where it is outside the ban's language (a
+/// place and the reason, so the gate fails by name; under a declared ban that only reports the site is
+/// counted (`onlyReports`). Where it is outside the ban's language (a
 /// generic position, `binding.Unknown.meaning`) the site is counted for the rule in the report, and
 /// a site in code no compiled root holds is counted apart, as not reached. A hygiene
 /// rule's is `undecidedAt`.
@@ -499,11 +503,18 @@ pub fn unknownAt(self: *RuleContext, rule: rules.Rule, token: Ast.TokenIndex, wh
     switch (why.meaning()) {
         .outside => return self.sink.outside(self.sink, rule, start),
         .failure => {
+            if (self.onlyReports(rule)) return self.sink.unread(self.sink, rule, start);
             const location = tree.tokenLocation(0, token);
             const named = (rules.definition(rule, self.definitions) orelse return error.InvalidSelection).name;
             try self.refuse(try self.allocator.print("{d}:{d}: {s} cannot read `{s}`: glint does not resolve what it reads there ({t}), so it can neither report nor pass the site", .{ location.line + 1, location.column + 1, named, tree.tokenSlice(token), why }));
         },
     }
+}
+/// Whether `rule` is one a package declares that the checked file is not held to at gate: what glint cannot
+/// read of it there is counted, never a run error, as its findings fail nothing either.
+pub fn onlyReports(self: *const RuleContext, rule: rules.Rule) bool {
+    const known = rules.definition(rule, self.definitions) orelse return false;
+    return known.declared != null and self.config.level(rule) != .gate;
 }
 /// A site of a hygiene rule at `token` that the rule cannot decide, and why: never a finding, as
 /// hygiene reports only what it knows. One in code no compiled root holds (every site that needs a

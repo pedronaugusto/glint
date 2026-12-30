@@ -28,21 +28,23 @@ fn refused(document: []const u8, said: []const u8) !void {
 const ban: Rule = @fromBackingInt(@intCast(2000));
 const hygiene: Rule = @fromBackingInt(@intCast(2001));
 const opt_in: Rule = @fromBackingInt(@intCast(2002));
+const internals: Rule = @fromBackingInt(@intCast(2003));
 const own: Rule = @fromBackingInt(@intCast(1000));
 const declared = [_]rules.Definition{
     .{ .id = ban, .name = "A007", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
     .{ .id = hygiene, .name = "A004", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .hygiene, .reads = .exits, .default = true, .root = 0 } },
     .{ .id = opt_in, .name = "A012", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
+    .{ .id = internals, .name = "A001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "aegis", .kind = .ban, .reads = .governed, .default = true, .root = 0 } },
 };
 const compiled = [_]rules.Definition{.{ .id = own, .name = "OWN_RULE", .group = .family_policy, .purpose = "p" }};
 
-test "a package with no glint.json has the standard profile: correctness gates, the bans and the style report, what a package declares keeps its default" {
+test "a package with no glint.json has the standard profile: correctness gates, the bans and the style report, and of what a package declares only the ban on its types' internals gates" {
     var policy = try readOne(null);
     defer policy.deinit();
     try policy.resolve(&declared, &compiled, .{});
     const config = policy.config();
-    for ([_]Rule{ .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006, .P014, .Z044, .Z049, .Z052, .Z053, .Z058, .Z059, ban, own }) |rule| try testing.expectEqual(.gate, config.level(rule));
-    for ([_]Rule{ .P003, .P007, .P008, .P009, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032, hygiene }) |rule| try testing.expectEqual(.report, config.level(rule));
+    for ([_]Rule{ .Z003, .Z011, .Z013, .Z026, .Z034, .P005, .P006, .P014, .Z044, .Z049, .Z052, .Z053, .Z058, .Z059, internals, own }) |rule| try testing.expectEqual(.gate, config.level(rule));
+    for ([_]Rule{ .P003, .P007, .P008, .P009, .D001, .Z001, .Z005, .Z006, .Z009, .Z012, .Z014, .Z016, .Z031, .Z032, ban, hygiene }) |rule| try testing.expectEqual(.report, config.level(rule));
     for ([_]Rule{ .Z024, .Z035, .P010, .P013, opt_in }) |rule| try testing.expectEqual(.off, config.level(rule));
     try testing.expect(config.strict_suppressions and config.metrics);
     try testing.expectEqual(@as(u32, 120), config.max_function_lines);
@@ -53,14 +55,15 @@ test "a package with no glint.json has the standard profile: correctness gates, 
 }
 
 test "each profile starts the levels where it says, for glint's rules and a package's" {
-    const Expected = struct { []const u8, rules.Config.Level, rules.Config.Level, rules.Config.Level, rules.Config.Level, bool };
-    // The document, then Z003, P007, a package's ban and its hygiene rule, then strict suppressions.
+    const Expected = struct { []const u8, rules.Config.Level, rules.Config.Level, rules.Config.Level, rules.Config.Level, rules.Config.Level, bool };
+    // The document, then Z003, P007, a package's ban on what it replaces, its ban on its types'
+    // internals and its hygiene rule, then strict suppressions.
     for ([_]Expected{
-        .{ "{\"profile\":\"none\"}", .off, .off, .off, .off, false },
-        .{ "{\"profile\":\"core\"}", .gate, .off, .gate, .report, false },
-        .{ "{\"profile\":\"standard\"}", .gate, .report, .gate, .report, true },
-        .{ "{\"profile\":\"strict\"}", .gate, .gate, .gate, .report, true },
-        .{ "{\"profile\":\"reviewed\"}", .report, .report, .report, .report, false },
+        .{ "{\"profile\":\"none\"}", .off, .off, .off, .off, .off, false },
+        .{ "{\"profile\":\"core\"}", .gate, .off, .report, .gate, .report, false },
+        .{ "{\"profile\":\"standard\"}", .gate, .report, .report, .gate, .report, true },
+        .{ "{\"profile\":\"strict\"}", .gate, .gate, .gate, .gate, .report, true },
+        .{ "{\"profile\":\"reviewed\"}", .report, .report, .report, .report, .report, false },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
         var policy = try readOne(case[0]);
@@ -70,9 +73,10 @@ test "each profile starts the levels where it says, for glint's rules and a pack
         try testing.expectEqual(case[1], config.level(.Z003));
         try testing.expectEqual(case[2], config.level(.P007));
         try testing.expectEqual(case[3], config.level(ban));
-        try testing.expectEqual(case[4], config.level(hygiene));
+        try testing.expectEqual(case[4], config.level(internals));
+        try testing.expectEqual(case[5], config.level(hygiene));
         try testing.expectEqual(.off, config.level(opt_in));
-        try testing.expectEqual(case[5], config.strict_suppressions);
+        try testing.expectEqual(case[6], config.strict_suppressions);
     }
 }
 
@@ -80,20 +84,59 @@ test "a rule set by name holds over the profile, and one set below it is said on
     var diagnostics: Policy.Diagnostics = .init(testing.allocator);
     defer diagnostics.deinit();
     var policy = try Policy.read(testing.allocator,
-        \\{"rules":[{"id":"P005","level":"off"},{"id":"Z006","level":"gate"},{"id":"A007","level":"report"},{"id":"A012","level":"gate"},{"id":"OWN_RULE","level":"off"}]}
+        \\{"rules":[{"id":"P005","level":"off"},{"id":"Z006","level":"gate"},{"id":"A001","level":"report"},{"id":"A012","level":"gate"},{"id":"OWN_RULE","level":"off"}]}
     , manifest, .{ .diagnostics = &diagnostics });
     defer policy.deinit();
     try policy.resolve(&declared, &compiled, .{ .diagnostics = &diagnostics });
     const config = policy.config();
     try testing.expectEqual(.off, config.level(.P005));
     try testing.expectEqual(.gate, config.level(.Z006));
-    try testing.expectEqual(.report, config.level(ban));
+    try testing.expectEqual(.report, config.level(internals));
     try testing.expectEqual(.gate, config.level(opt_in));
     try testing.expectEqual(.off, config.level(own));
     try testing.expectEqual(@as(usize, 2), diagnostics.items().len);
     try testing.expectEqualStrings("P005 is set to off, below the gate the profile `standard` gives it", diagnostics.items()[0].message);
-    try testing.expectEqualStrings("A007 is set to report, below the gate the profile `standard` gives it", diagnostics.items()[1].message);
+    try testing.expectEqualStrings("A001 is set to report, below the gate the profile `standard` gives it", diagnostics.items()[1].message);
     for (diagnostics.items()) |problem| try testing.expect(problem.kind == .note and problem.file == .document);
+}
+
+test "a declaring package's name in the rules sets its bans, those off by default left out, and a rule's own entry goes over it in either order" {
+    const Case = struct { []const u8, rules.Config.Level, rules.Config.Level };
+    // The document, then the ban on what the package replaces and the one on its types' internals.
+    for ([_]Case{
+        .{ "{\"rules\":[{\"id\":\"aegis\",\"level\":\"gate\"}]}", .gate, .gate },
+        .{ "{\"profile\":\"core\",\"rules\":[{\"id\":\"aegis\",\"level\":\"gate\"}]}", .gate, .gate },
+        .{ "{\"rules\":[{\"id\":\"aegis\",\"level\":\"gate\"},{\"id\":\"A007\",\"level\":\"off\"}]}", .off, .gate },
+        .{ "{\"rules\":[{\"id\":\"A007\",\"level\":\"off\"},{\"id\":\"aegis\",\"level\":\"gate\"}]}", .off, .gate },
+        .{ "{\"profile\":\"strict\",\"rules\":[{\"id\":\"aegis\",\"level\":\"off\"}]}", .off, .off },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var policy = try readOne(case[0]);
+        defer policy.deinit();
+        try policy.resolve(&declared, &compiled, .{});
+        const config = policy.config();
+        try testing.expectEqual(case[1], config.level(ban));
+        try testing.expectEqual(case[2], config.level(internals));
+        // Neither a ban that waits to be asked for by name nor hygiene is the package's name's to set.
+        try testing.expectEqual(.off, config.level(opt_in));
+        try testing.expectEqual(.report, config.level(hygiene));
+    }
+}
+
+test "a package's name that puts its bans below the profile is said once, and only of bans the document does not name" {
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "{\"profile\":\"strict\",\"rules\":[{\"id\":\"aegis\",\"level\":\"report\"}]}", "aegis is set to report, below the gate the profile `strict` gives it" },
+        .{ "{\"rules\":[{\"id\":\"aegis\",\"level\":\"gate\"}]}", null },
+        .{ "{\"rules\":[{\"id\":\"aegis\",\"level\":\"report\"},{\"id\":\"A001\",\"level\":\"gate\"}]}", null },
+    }) |case| {
+        var diagnostics: Policy.Diagnostics = .init(testing.allocator);
+        defer diagnostics.deinit();
+        var policy = try readOne(case[0]);
+        defer policy.deinit();
+        try policy.resolve(&declared, &compiled, .{ .diagnostics = &diagnostics });
+        try testing.expectEqual(@as(usize, @intFromBool(case[1] != null)), diagnostics.items().len);
+        if (case[1]) |said| try testing.expectEqualStrings(said, diagnostics.items()[0].message);
+    }
 }
 
 test "a document glint cannot hold is refused whole, and says where or what" {
@@ -167,14 +210,14 @@ test "a file is held to what its path says: lengths in the sources, bans in what
     for ([_]Rule{ .P007, .P008, .P009 }) |rule| try testing.expectEqual(.report, build.level(rule));
     // A tool the package develops with ships nowhere: no ban holds it, and the project's own rule does.
     const bench = try policy.forFile(a, "bench/main.zig");
-    for ([_]Rule{ .P003, .P007, .P008, .P009, ban, hygiene }) |rule| try testing.expectEqual(.off, bench.level(rule));
+    for ([_]Rule{ .P003, .P007, .P008, .P009, ban, internals, hygiene }) |rule| try testing.expectEqual(.off, bench.level(rule));
     try testing.expectEqual(.gate, bench.level(own));
     for ([_]Rule{ .Z026, .P014, .Z059 }) |rule| try testing.expectEqual(.gate, bench.level(rule));
     // A vendored file's text is its upstream's; its correctness and its bans are not left out.
     const copy = try policy.forFile(a, "src/tls.zig");
     for ([_]Rule{ .P003, .D001, .Z013, .Z016, .Z001 }) |rule| try testing.expectEqual(.off, copy.level(rule));
-    for ([_]Rule{ .Z026, .Z034, .Z003, ban, own }) |rule| try testing.expectEqual(.gate, copy.level(rule));
-    for ([_]Rule{ .P007, hygiene }) |rule| try testing.expectEqual(.report, copy.level(rule));
+    for ([_]Rule{ .Z026, .Z034, .Z003, internals, own }) |rule| try testing.expectEqual(.gate, copy.level(rule));
+    for ([_]Rule{ .P007, ban, hygiene }) |rule| try testing.expectEqual(.report, copy.level(rule));
     try testing.expectEqualStrings("check-tls", policy.vendored()[0].verification);
 }
 
@@ -239,6 +282,14 @@ test "a finding fails at gate, and at a release a shipped ban's fails at any lev
     try testing.expect(!policy.fails(.P007, .report, false) and policy.fails(.P007, .report, true));
     try testing.expect(policy.fails(hygiene, .report, true));
     try testing.expect(!policy.fails(.Z001, .report, true) and !policy.fails(own, .report, true));
+    // A declared ban the profile leaves reported fails no release: only the project puts it at gate.
+    try testing.expectEqualSlices(Rule, &.{ban}, policy.summed());
+    try testing.expect(!policy.fails(ban, .report, true) and policy.fails(ban, .gate, false));
+    var strict = try readOne("{\"profile\":\"strict\",\"rules\":[{\"id\":\"A007\",\"level\":\"report\"}]}");
+    defer strict.deinit();
+    try strict.resolve(&declared, &compiled, .{});
+    try testing.expectEqual(@as(usize, 0), strict.summed().len);
+    try testing.expect(strict.fails(ban, .report, true));
 }
 
 test "what a policy holds below a floor is named with both levels, strict suppressions among it" {
@@ -255,6 +306,7 @@ test "what a policy holds below a floor is named with both levels, strict suppre
         .{ .name = "P007", .level = .report, .floor = .gate },
         .{ .name = "P008", .level = .report, .floor = .gate },
         .{ .name = "P009", .level = .report, .floor = .gate },
+        .{ .name = "A007", .level = .report, .floor = .gate },
     }), bans);
     var lowered = try readOne("{\"profile\":\"strict\",\"strict_suppressions\":false,\"rules\":[{\"id\":\"Z026\",\"level\":\"report\"},{\"id\":\"A007\",\"level\":\"off\"}]}");
     defer lowered.deinit();
@@ -268,7 +320,9 @@ test "what a policy holds below a floor is named with both levels, strict suppre
 
 test "a name no rule of the run has is refused once the packages are read, in rules and in a seam" {
     for ([_][2][]const u8{
-        .{ "{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}", "`A999` is not a rule this run has" },
+        .{ "{\"rules\":[{\"id\":\"A999\",\"level\":\"gate\"}]}", "`A999` is neither a rule this run has nor a package in it that declares a ban" },
+        .{ "{\"rules\":[{\"id\":\"sweep\",\"level\":\"gate\"}]}", "`sweep` is neither a rule this run has nor a package in it that declares a ban" },
+        .{ "{\"seams\":[{\"file\":\"build.zig\",\"rules\":[\"aegis\"],\"reason\":\"r\"}]}", "seams[0]: `aegis` is not a rule this run has" },
         .{ "{\"seams\":[{\"file\":\"build.zig\",\"rules\":[\"P007\",\"A998\"],\"reason\":\"r\"}]}", "seams[0]: `A998` is not a rule this run has" },
     }) |case| {
         var diagnostics: Policy.Diagnostics = .init(testing.allocator);

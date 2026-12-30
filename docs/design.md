@@ -220,7 +220,7 @@ and a manifest Zig would refuse each end the run, named.
 | Key | Default | What it holds |
 |---|---|---|
 | `profile` | `standard` | where every level starts (below) |
-| `rules` | `[]` | `{id, level}`, over the profile: `off`, `report` or `gate`. A package's rule and a linter's own go by name; one set below its profile is said in the run |
+| `rules` | `[]` | `{id, level}`, over the profile: `off`, `report` or `gate`. A package's rule and a linter's own go by name; one set below its profile is said in the run. The name of a package that declares bans sets the level of those on by default; one off by default (aegis's A012 and A021) is switched on by its own entry alone. A rule's own entry goes over its package's, in any order |
 | `sources` | `["src"]` | the directories function length (P003) is checked in |
 | `paths` | `[]` | files and directories a gate lints beside what ships, `build.zig`, `examples`, `ci`, `conformance` and `bench` |
 | `test_support` | `["src/testing/**"]` | what tests use. A file named `*_test.zig`, `test_*.zig` or `tests.zig` at any depth is a test unnamed |
@@ -235,7 +235,16 @@ and a manifest Zig would refuse each end the run, named.
 **Profiles.** `standard` gates Z003, Z011, Z013, Z026, Z034, P005, P006, P014, Z044, Z049,
 Z052, Z053, Z058 and Z059, and reports P003, P007, P008, P009, D001, Z001, Z005, Z006, Z009, Z012, Z014, Z016,
 Z031 and Z032. `strict` is `standard` with P007, P008 and P009 at gate. `core` is Z003 and Z013 at gate. `reviewed` reports every rule not off by default. `none` starts with no rule.
-In each but `none`, a rule a package declares on runs too: a ban at gate (`reviewed`: reported), hygiene reported.
+In each but `none`, a rule a package declares on runs too. A ban on the internals of its governed types (`.reads =
+.governed`, aegis's A001) speaks of code that uses them, and is at gate. A ban on what the package replaces speaks
+of the whole program, which may use one type of the package and not be held to the rest: it is reported in `core`
+and `standard` and at gate in `strict`. Hygiene is reported, and so is every one of them in `reviewed`.
+
+**A ban that only reports** is one line in the text report of `core` and `standard`: its number of sites, what it
+finds, and `--only ID`, which shows each. Every other format gives each site, and so does the text of a run whose
+command line names the ban. A site of it that glint does not
+resolve is counted (`unread` in JSON and SARIF) where at gate it would be a run error, and it fails no release. A
+project is held to a package's bans by the package's name in `rules`: `{"id": "aegis", "level": "gate"}`.
 
 **A directory.** `glint .` checks the files a gate checks, and `glint src/net` those of them below it, with the
 rest of the package read beside them, so a file has the findings it has in the whole. glint runs no build: a module

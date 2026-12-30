@@ -147,8 +147,9 @@ pub fn check(c: *Context, definition: Rule.Definition) Context.Error!void {
             .symbol => |symbol| try governed.append(c.allocator, .{ .target = .{ .declaration = symbol, .production = true }, .index = i, .name = symbol, .decls = &.{}, .symbol = symbol }),
             .builtin => try builtins.append(c.allocator, i),
             // A target the declaring package's own run refuses (`PackageRules` problems): under a
-            // ban, its sites here are unread, so this run is incomplete too.
-            .unresolved => if (declared.kind == .ban) try c.refuse(try c.allocator.print("{s}: an entry of {s}'s lint_rules names a target glint does not resolve, so its sites here are unread", .{ definition.name, entry.package.name })),
+            // ban at gate, its sites here are unread, so this run is incomplete too; under one that
+            // only reports the file counts as one site unread.
+            .unresolved => if (declared.kind != .ban) {} else if (c.onlyReports(definition.id)) try c.sink.unread(c.sink, definition.id, 0) else try c.refuse(try c.allocator.print("{s}: an entry of {s}'s lint_rules names a target glint does not resolve, so its sites here are unread", .{ definition.name, entry.package.name })),
         }
     }
     var sites: std.ArrayList(Governed.Site) = .empty;

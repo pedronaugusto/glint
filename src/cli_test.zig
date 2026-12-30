@@ -432,7 +432,7 @@ test "glint's rules: a package's is listed and explained with a file that import
         \\Kind      ban: every site is a finding, outside a seam and without a written reason
         \\Package   doors, whose lint_rules declare it
         \\Level     report: a finding is printed and fails nothing
-        \\Profiles  core gate, standard gate, strict gate, reviewed report
+        \\Profiles  core report, standard report, strict gate, reviewed report
         \\
     , explained.output);
     // With no file the list is glint's own rules, and the package's is said to need one.
@@ -1055,6 +1055,74 @@ test "known findings: an entry of a site the run leaves undecided is not called 
     try std.testing.expectEqual(null, std.mem.find(u8, run.output, "known:"));
 }
 
+test "a program that uses one type of a package passes over what the package replaces, told of each ban in one line, until it asks to be held to it" {
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "lib/std", "guards" }) |directory| try tmp.dir.createDirPath(std.testing.io, directory);
+    const program = "const std = @import(\"std\");\nconst guards = @import(\"guards\");\npub const Held = struct { a: std.Io.Mutex, b: std.Io.Mutex, lock: guards.Lock };\n";
+    for ([_][2][]const u8{
+        .{ "build.zig.zon", ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" },
+        .{ "lib/std/std.zig", "pub const Io = struct { pub const Mutex = struct { state: u32 }; };\npub const debug = struct { pub fn print(comptime format: []const u8, args: anytype) void { _ = format; _ = args; } };\n" },
+        .{
+            "guards/root.zig",
+            \\const std = @import("std");
+            \\pub const Lock = struct { guards_n: u32, pub const init: Lock = .{ .guards_n = 0 }; };
+            \\pub const lint_rules = .{
+            \\    .version = 2,
+            \\    .rules = .{
+            \\        .{ .id = .X001, .name = "internals", .kind = .ban, .reads = .governed, .default = true, .purpose = "a lock's own state" },
+            \\        .{ .id = .X002, .name = "locks", .kind = .ban, .reads = .replaces, .default = true, .purpose = "a lock of std's" },
+            \\    },
+            \\    .governed = .{.{ .type = Lock, .internal = .{.guards_n} }},
+            \\    .replaces = .{.{ .rule = .X002, .decl = std.Io.Mutex, .with = .{Lock}, .why = "w" }},
+            \\};
+            \\
+        },
+        .{ "uses.zig", program },
+        .{ "touches.zig", program ++ "pub const made = guards.Lock{ .guards_n = 1 };\n" },
+    }) |file| try tmp.dir.writeFile(std.testing.io, .{ .sub_path = file[0], .data = file[1] });
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", arena.allocator());
+    const mapped = [_][]const u8{
+        try arena.allocator().print("--zig-lib-path={s}/lib", .{root}),
+        "--module",
+        try arena.allocator().print("guards={s}/guards/root.zig", .{root}),
+        "--package",
+        try arena.allocator().print("guards={s}/guards", .{root}),
+    };
+    const line = "X002: 2 sites, only reported: a lock of std's (`--only X002` shows each)\n";
+    const asked = "{\"rules\": [{\"id\": \"guards\", \"level\": \"gate\"}]}";
+    const apart = "{\"rules\": [{\"id\": \"X002\", \"level\": \"off\"}, {\"id\": \"guards\", \"level\": \"gate\"}]}";
+    // The document, the options, the file, the exit code, whether the one line is there, and how many
+    // findings of each ban are given one by one.
+    for ([_]struct { []const u8, []const []const u8, []const u8, u8, bool, [2]usize }{
+        .{ "{}", &.{}, "uses.zig", 0, true, .{ 0, 0 } },
+        .{ "{\"profile\": \"core\"}", &.{}, "uses.zig", 0, true, .{ 0, 0 } },
+        .{ "{}", &.{ "--format", "line" }, "uses.zig", 0, false, .{ 0, 2 } },
+        .{ "{}", &.{ "--only", "X002" }, "uses.zig", 1, false, .{ 0, 2 } },
+        .{ "{}", &.{ "--gate", "X002" }, "uses.zig", 1, false, .{ 0, 2 } },
+        .{ "{}", &.{ "--report", "X002" }, "uses.zig", 0, false, .{ 0, 2 } },
+        .{ "{}", &.{ "--report", "X001" }, "uses.zig", 0, true, .{ 0, 0 } },
+        .{ strict, &.{}, "uses.zig", 1, false, .{ 0, 2 } },
+        .{ asked, &.{}, "uses.zig", 1, false, .{ 0, 2 } },
+        .{ apart, &.{}, "uses.zig", 0, false, .{ 0, 0 } },
+        .{ "{}", &.{}, "touches.zig", 1, true, .{ 1, 0 } },
+        .{ strict, &.{}, "touches.zig", 1, false, .{ 1, 2 } },
+        .{ asked, &.{}, "touches.zig", 1, false, .{ 1, 2 } },
+    }) |case| {
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = case[0] });
+        const options = try std.mem.concat(arena.allocator(), []const u8, &.{ &mapped, case[1] });
+        const run = try runPackage(a, &tmp, options, &.{case[2]});
+        defer run.deinit(a);
+        errdefer std.debug.print("{s} {s}\n{s}{s}", .{ case[0], case[2], run.output, run.problems });
+        try std.testing.expectEqual(case[3], try run.status);
+        try std.testing.expectEqual(case[4], std.mem.find(u8, run.output, line) != null);
+        try std.testing.expectEqual(case[5], [2]usize{ std.mem.count(u8, run.output, "X001: /"), std.mem.count(u8, run.output, "X002: /") });
+    }
+}
+
 test "a finding only reported is printed as that and exits 0; one at gate exits 1" {
     const a = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -1197,7 +1265,7 @@ test "a glint.json that cannot hold ends the run, saying the file and what is wr
     try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .p, .version = \"0.0.0\", .paths = .{\"\"} }\n" });
     for ([_][2][]const u8{
         .{ "{\"profile\": \"aegis\"}", "glint.json: profile `aegis` is not one glint has: none, core, standard, strict or reviewed\n" },
-        .{ "{\"rules\": [{\"id\": \"A999\", \"level\": \"gate\"}]}", "glint.json: `A999` is not a rule this run has\n" },
+        .{ "{\"rules\": [{\"id\": \"A999\", \"level\": \"gate\"}]}", "glint.json: `A999` is neither a rule this run has nor a package in it that declares a ban\n" },
     }) |case| {
         try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "glint.json", .data = case[0] });
         const run = try runPackage(a, &tmp, &.{}, &.{"a.zig"});

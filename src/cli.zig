@@ -821,6 +821,18 @@ fn held(a: std.mem.Allocator, result: *const Parsed, definitions: []const Rule.D
     return config;
 }
 
+/// The bans the text report gives one line each: those the profile leaves reported, but the ones the
+/// command line names, whose every site was asked for. `definitions` has every rule of the run.
+fn inOneLine(a: std.mem.Allocator, result: *const Parsed, definitions: []const Rule.Definition) error{OutOfMemory}![]const Rule.Rule {
+    if (result.only.len != 0) return &.{};
+    var left: std.ArrayList(Rule.Rule) = .empty;
+    next: for (result.policy.summed()) |rule| {
+        for (result.levels) |level| for (level[0]) |id| if (Rule.parseConfigured(id, definitions) == rule) continue :next;
+        try left.append(a, rule);
+    }
+    return left.items;
+}
+
 /// `config` with nothing at gate: what holds a vendored file while it is its upstream's copy, whose
 /// verification answers for what is found in it.
 fn reported(a: std.mem.Allocator, config: Rule.Config) !Rule.Config {
@@ -1222,7 +1234,7 @@ fn executeInner(gpa: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io,
         report.seams = try met(a, Report.SeamCount, report.seams);
         report.test_inputs = try met(a, Report.TestInputCount, report.test_inputs);
     }
-    const judged: Judged = .{ .project = &project, .report = &report, .inputs = loader.inputs.items, .places = &places, .vendored = vendored, .configured = &configured, .typed = arguments.compiled.len != 0, .exports_unread = configured.exports_unread and config.has(.Z012) };
+    const judged: Judged = .{ .project = &project, .report = &report, .inputs = loader.inputs.items, .places = &places, .vendored = vendored, .configured = &configured, .typed = arguments.compiled.len != 0, .exports_unread = configured.exports_unread and config.has(.Z012), .summed = try inOneLine(a, &configured, all) };
     return conclude(a, result_a, io, judged, setup, writer, problems, record);
 }
 
@@ -1239,6 +1251,8 @@ const Judged = struct {
     typed: bool,
     /// Whether the package's build exports a module that Z012 would hold and the run could not read.
     exports_unread: bool,
+    /// The rules whose findings the text report gives in one line (`inOneLine`).
+    summed: []const Rule.Rule,
 };
 
 /// Writes the report, then the fixes and the known findings asked for, and answers the exit code.
@@ -1248,7 +1262,7 @@ fn conclude(a: std.mem.Allocator, result_a: std.mem.Allocator, io: std.Io, run: 
     record.outcome = .output_failure;
     var rendered: std.Io.Writer.Allocating = .init(a);
     if (configured.format == .text)
-        try report.writeText(&rendered.writer, run.project, .{ .colour = setup.colour })
+        try report.writeText(&rendered.writer, run.project, .{ .colour = setup.colour, .summed = run.summed })
     else
         try report.write(&rendered.writer, run.project, configured.format);
     const bytes = rendered.written();
@@ -1528,7 +1542,7 @@ test "the rules the command line names hold in every file, over what the policy 
     defer arena.deinit();
     const a = arena.allocator();
     const declared = [_]Rule.Definition{
-        .{ .id = @fromBackingInt(2000), .name = "X001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = true, .root = 0 } },
+        .{ .id = @fromBackingInt(2000), .name = "X001", .group = .family_policy, .purpose = "p", .declared = .{ .package = "pkg", .kind = .ban, .reads = .governed, .default = true, .root = 0 } },
         .{ .id = @fromBackingInt(2001), .name = "X002", .group = .family_policy, .purpose = "q", .declared = .{ .package = "pkg", .kind = .ban, .reads = .replaces, .default = false, .root = 0 } },
     };
     const x001, const x002 = .{ declared[0].id, declared[1].id };

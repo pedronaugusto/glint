@@ -65,7 +65,7 @@ errors: std.ArrayList(Report.RunError) = .empty,
 suppressed: usize = 0,
 stale: std.ArrayList(Report.Stale) = .empty,
 /// Where the rules' findings come in; each callback gets the runner back from it.
-sink: Context.Sink = .{ .diagnostic = sinkDiagnostic, .refuse = sinkRefuse, .config = sinkConfig, .suppresses = sinkSuppresses, .outside = sinkOutside, .not_reached = sinkNotReached, .undecided = sinkUndecided },
+sink: Context.Sink = .{ .diagnostic = sinkDiagnostic, .refuse = sinkRefuse, .config = sinkConfig, .suppresses = sinkSuppresses, .outside = sinkOutside, .not_reached = sinkNotReached, .unread = sinkUnread, .undecided = sinkUndecided },
 malformed: std.ArrayList(Report.Malformed) = .empty,
 complete: bool = true,
 definitions: []const rules.Definition = &.{},
@@ -82,6 +82,8 @@ outside: Sites = .empty,
 /// Each site a rule read in code no compiled root holds (`binding.Unknown.not_reached`), with the
 /// systems whose roots hold it not: one that any system's hold is not such a site.
 not_reached: Sites = .empty,
+/// Each site of a declared ban that only reports, which glint does not resolve (`Context.unknownAt`).
+unread: Sites = .empty,
 /// Each site a hygiene rule could not decide, kept where the run has known findings to judge.
 undecided: Sites = .empty,
 /// The package's known findings (`Options.known`).
@@ -342,11 +344,12 @@ pub fn finish(runner: *Runner) RunError!Report {
     const test_inputs = try testInputCounts(a, runner.project, runner.base, runner.base_places);
     const outside = try runner.byName(&runner.outside, .any);
     const not_reached = try runner.byName(&runner.not_reached, .every);
+    const unread = try runner.byName(&runner.unread, .any);
     // The places are in it too, and what they hold is not.
     runner.closePlaces();
     const arena = runner.arena;
     runner.arena = .init(runner.gpa);
-    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached, .not_seen = .{ .modules = runner.unseen, .rules = runner.undeclared.keys() }, .known = known };
+    return .{ .arena = arena, .snapshot = runner.project.identity, .diagnostics = runner.diagnostics.items, .errors = runner.errors.items, .suppressed = runner.suppressed, .stale_suppressions = runner.stale.items.len, .stale = runner.stale.items, .malformed = runner.malformed.items, .complete = runner.complete, .metrics = if (runner.base.metrics) .{ .files = runner.metrics.items, .total = runner.total } else null, .seams = seams, .test_inputs = test_inputs, .outside = outside, .not_reached = not_reached, .unread = unread, .not_seen = .{ .modules = runner.unseen, .rules = runner.undeclared.keys() }, .known = known };
 }
 
 /// The sites met of one entry of the known findings, by where each starts, and how many the rule left
@@ -367,7 +370,7 @@ fn holdKnown(runner: *Runner) error{OutOfMemory}!Report.Known {
         const at = met.getPtr(try runner.knownKey(found.rule, found.span.file, found.span.start) orelse continue) orelse continue;
         if (std.mem.findScalar(u32, at.starts.items, found.span.start) == null) try at.starts.append(a, found.span.start);
     }
-    for ([_]*const Sites{ &runner.outside, &runner.not_reached, &runner.undecided }) |sites| {
+    for ([_]*const Sites{ &runner.outside, &runner.not_reached, &runner.unread, &runner.undecided }) |sites| {
         var each = sites.iterator();
         while (each.next()) |site| {
             if (sites == &runner.not_reached and site.value_ptr.count() != runner.systems.items.len) continue;
@@ -712,6 +715,13 @@ fn sinkOutside(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!
 fn sinkNotReached(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
     const runner: *Runner = @fieldParentPtr("sink", sink);
     try runner.countSite(&runner.not_reached, rule, start);
+    runner.countSuppressed(rule, start);
+}
+/// A site of a declared ban that only reports at `start` of the current file, which glint does not
+/// resolve: counted once.
+fn sinkUnread(sink: *Context.Sink, rule: rules.Rule, start: u32) Context.Error!void {
+    const runner: *Runner = @fieldParentPtr("sink", sink);
+    try runner.countSite(&runner.unread, rule, start);
     runner.countSuppressed(rule, start);
 }
 /// A site of a hygiene rule at `start` of the current file that the rule cannot decide: neither

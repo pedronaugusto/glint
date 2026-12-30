@@ -28,12 +28,13 @@ pub const manifest_path = "build.zig.zon";
 pub const Profile = enum {
     /// No rule.
     none,
-    /// Z003 and Z013 at gate, and what packages declare at its default.
+    /// Z003 and Z013 at gate, and what packages declare as `standard` has it.
     core,
-    /// Correctness at gate, the style, dead code and glint's bans reported, and what packages
-    /// declare at its default. A document that names no profile has this one.
+    /// Correctness at gate, the style, dead code and glint's bans reported. Of what packages declare,
+    /// a ban on their governed types' internals is at gate and the rest reported. A document that names
+    /// no profile has this one.
     standard,
-    /// `standard`, with glint's bans (P007, P008, P009) at gate.
+    /// `standard`, with glint's bans (P007, P008, P009) and every ban a package declares at gate.
     strict,
     /// Every reviewed rule but the opt-in ones reported, and what packages declare on by default.
     reviewed,
@@ -168,6 +169,8 @@ pub const State = struct {
     /// The document's rule settings `resolve` has yet to find a rule for.
     pending: []const Setting = &.{},
     declared: []const rules.Definition = &.{},
+    /// The declared bans the text report gives one line each (`summed`).
+    summed: []const Rule = &.{},
     resolved: bool = false,
     sources: []const []const u8 = &.{},
     exceptions: []const Exception = &.{},
@@ -309,13 +312,16 @@ fn levelIn(profile: Profile, rule: Rule) Level {
     };
 }
 
-/// Where `profile` holds a rule a package declares.
+/// Where `profile` holds a rule a package declares. A ban on the internals of the package's governed types
+/// speaks of code that uses them and is at gate; one on what the package replaces speaks of a whole
+/// program, which says itself (`strict`, or the package's name in `rules`) that it is held to it.
 fn declaredIn(profile: Profile, declared: rules.Definition.Declared) Level {
     if (!declared.default) return .off;
     return switch (profile) {
         .none => .off,
         .reviewed => .report,
-        .core, .standard, .strict => if (declared.kind == .ban) .gate else .report,
+        .core, .standard => if (declared.kind == .ban and declared.reads == .governed) .gate else .report,
+        .strict => if (declared.kind == .ban) .gate else .report,
     };
 }
 
@@ -419,19 +425,26 @@ pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []
     try checkCompiled(&told, compiled, declared);
     var selections: std.ArrayList(Config.Selection) = .empty;
     try selections.appendSlice(a, state.base.selections);
+    for (state.pending) |setting| try loweredBans(&told, setting, state, declared);
+    var brief: std.ArrayList(Rule) = .empty;
     for (declared) |definition| {
-        const default = declaredIn(state.profile, definition.declared orelse continue);
+        const by = definition.declared orelse continue;
+        const default = declaredIn(state.profile, by);
         const asked = settingOf(state.pending, definition.name);
         if (asked) |setting| try lowered(&told, setting, default, state.profile);
-        try setLevel(a, &selections, definition.id, if (asked) |setting| setting.level else default);
+        const level = if (asked orelse packageSetting(state.pending, by)) |setting| setting.level else default;
+        try setLevel(a, &selections, definition.id, level);
+        const unasked = state.profile == .core or state.profile == .standard;
+        if (unasked and by.kind == .ban and level == .report) try brief.append(a, definition.id);
     }
+    state.summed = brief.items;
     for (compiled) |definition| {
         const asked = settingOf(state.pending, definition.name);
         if (definition.report_only) if (asked) |setting| if (setting.level == .gate) try told.refuse(.document, "{s} only reports: it is set to report or off", .{setting.id});
         try setLevel(a, &selections, definition.id, if (asked) |setting| setting.level else if (definition.report_only) .report else .gate);
     }
     state.base.selections = selections.items;
-    if (options.packages_read) for (state.pending) |setting| if (!named(setting.id, declared, compiled)) try told.refuse(.document, "`{s}` is not a rule this run has", .{setting.id});
+    if (options.packages_read) for (state.pending) |setting| if (!named(setting.id, declared, compiled) and !declaresBan(setting.id, declared)) try told.refuse(.document, "`{s}` is neither a rule this run has nor a package in it that declares a ban", .{setting.id});
     if (options.packages_read) for (state.base.seams, 0..) |seam, i| for (seam.rules) |name| if (!named(name, declared, compiled)) try told.refuse(.document, "seams[{d}]: `{s}` is not a rule this run has", .{ i, name });
     if (told.refusals != 0) return error.InvalidConfiguration;
 }
@@ -441,7 +454,7 @@ pub fn resolve(policy: *Policy, declared: []const rules.Definition, compiled: []
 pub fn undeclared(policy: *const Policy, a: Allocator, compiled: []const rules.Definition) error{OutOfMemory}![]const []const u8 {
     const state = policy.state;
     var names: std.array_hash_map.String(void) = .empty;
-    for (state.pending) |setting| if (!named(setting.id, state.declared, compiled)) try names.put(a, setting.id, {});
+    for (state.pending) |setting| if (!named(setting.id, state.declared, compiled) and !declaresBan(setting.id, state.declared)) try names.put(a, setting.id, {});
     for (state.base.seams) |seam| for (seam.rules) |name| if (!named(name, state.declared, compiled)) try names.put(a, name, {});
     return names.keys();
 }
@@ -449,6 +462,27 @@ pub fn undeclared(policy: *const Policy, a: Allocator, compiled: []const rules.D
 fn settingOf(settings: []const Setting, name: []const u8) ?Setting {
     for (settings) |setting| if (std.mem.eql(u8, setting.id, name)) return setting;
     return null;
+}
+/// The setting that names the package declaring the rule `by` is of: it sets the package's bans, those
+/// that wait to be asked for by name left out, and a rule's own setting goes over it.
+fn packageSetting(settings: []const Setting, by: rules.Definition.Declared) ?Setting {
+    return if (by.kind == .ban and by.default) settingOf(settings, by.package) else null;
+}
+fn declaresBan(package: []const u8, declared: []const rules.Definition) bool {
+    for (declared) |definition| if (definition.declared) |by| if (by.kind == .ban and by.default and std.mem.eql(u8, by.package, package)) return true;
+    return false;
+}
+/// Says once that a setting naming a package puts one of its bans below what the profile gives it.
+fn loweredBans(told: *Told, setting: Setting, state: *const State, declared: []const rules.Definition) error{OutOfMemory}!void {
+    var given: Level = .off;
+    for (declared) |definition| {
+        const by = definition.declared orelse continue;
+        if (settingOf(state.pending, definition.name) != null or !std.mem.eql(u8, setting.id, by.package)) continue;
+        if (packageSetting(state.pending, by) == null) continue;
+        const default = declaredIn(state.profile, by);
+        if (@backingInt(default) > @backingInt(given)) given = default;
+    }
+    try lowered(told, setting, given, state.profile);
 }
 fn named(name: []const u8, declared: []const rules.Definition, compiled: []const rules.Definition) bool {
     return rules.parseConfigured(name, declared) != null or rules.parseConfigured(name, compiled) != null;
@@ -579,9 +613,18 @@ pub fn testPaths(policy: *const Policy) []const []const u8 {
     return policy.state.test_paths;
 }
 
-/// Whether a finding fails the run: one at gate, and at a `release` a shipped ban's at any level.
+/// Whether a finding fails the run: one at gate, and at a `release` a shipped ban's at any level, but
+/// one of a declared ban the profile leaves reported (`summed`): only the project puts that at gate.
 pub fn fails(policy: *const Policy, rule: Rule, level: Level, release: bool) bool {
-    return level == .gate or (release and policy.shippedBan(rule));
+    if (level == .gate) return true;
+    return release and policy.shippedBan(rule) and std.mem.findScalar(Rule, policy.summed(), rule) == null;
+}
+
+/// The bans packages declare that only report under the profile `core` or `standard`, once the policy is
+/// resolved: what shows findings to a person says one line for each, its number of sites and how to see
+/// them. The policy's own.
+pub fn summed(policy: *const Policy) []const Rule {
+    return policy.state.summed;
 }
 
 /// What a policy holds below a floor.

@@ -38,6 +38,9 @@ outside: []const RuleSites = &.{},
 /// no root's build reaches, so the compiler established nothing there. Never a finding and never
 /// a pass, counted apart from `outside`.
 not_reached: []const RuleSites = &.{},
+/// Per ban a package declares that only reports, the sites glint does not resolve. Never a finding and
+/// never a pass: at gate each is one of `errors`.
+unread: []const RuleSites = &.{},
 /// What the package's whole lint reads and this run was not given.
 not_seen: NotSeen = .{},
 /// What the package's known findings came to (`Runner.Options.known`).
@@ -192,6 +195,8 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.outside, .{}, writer);
             try writer.writeAll(",\"not_reached\":");
             try std.json.Stringify.value(self.not_reached, .{}, writer);
+            try writer.writeAll(",\"unread\":");
+            try std.json.Stringify.value(self.unread, .{}, writer);
             try writer.writeAll(",\"not_seen\":");
             try std.json.Stringify.value(self.not_seen, .{}, writer);
             try self.jsonKnown(writer);
@@ -224,6 +229,8 @@ pub fn write(self: *const Report, writer: *std.Io.Writer, project: *const Projec
             try std.json.Stringify.value(self.outside, .{}, writer);
             try writer.writeAll(",\"notReached\":");
             try std.json.Stringify.value(self.not_reached, .{}, writer);
+            try writer.writeAll(",\"unread\":");
+            try std.json.Stringify.value(self.unread, .{}, writer);
             try writer.writeAll(",\"notSeen\":");
             try std.json.Stringify.value(self.not_seen, .{}, writer);
             try self.jsonKnown(writer);
@@ -243,6 +250,9 @@ pub const Style = struct {
     source_lines: bool = true,
     /// Whether a terminal's colours are written: only a caller that writes to one asks for them.
     colour: bool = false,
+    /// The rules whose findings that only report are one line together, the number of sites and how to
+    /// see them (`Policy.summed`), which every other format gives one by one.
+    summed: []const rules.Rule = &.{},
 };
 
 /// The report in text, as `style` says.
@@ -250,6 +260,7 @@ pub fn writeText(self: *const Report, writer: *std.Io.Writer, project: *const Pr
     if (self.snapshot != project.identity) return error.InvalidProject;
     // A finding at gate fails the run; one that only reports says so.
     for (self.diagnostics) |diagnostic| {
+        if (diagnostic.level == .report and std.mem.findScalar(rules.Rule, style.summed, diagnostic.rule) != null) continue;
         const input = project.at(diagnostic.span.file).input.name;
         if (style.colour) try writer.writeAll(if (diagnostic.level == .gate) Colour.fails else Colour.reports);
         try writer.print("{s}{s}: {s}{s}:{d}:{d}:{s} {s}", .{ diagnostic.name, if (style.colour) Colour.none else "", if (style.colour) Colour.place else "", input, diagnostic.span.line, diagnostic.span.column, if (style.colour) Colour.none else "", diagnostic.message });
@@ -258,6 +269,7 @@ pub fn writeText(self: *const Report, writer: *std.Io.Writer, project: *const Pr
         try writer.writeAll(if (diagnostic.level == .gate) "\n" else " (report)\n");
         try excerpt(writer, project, diagnostic.span, style);
     }
+    for (style.summed) |rule| try self.inOneLine(writer, rule, style);
     for (self.errors) |run_error| if (run_error.file) |file| {
         try writer.print("error: {s}: {s}\n", .{ project.at(file).input.name, run_error.why });
     } else try writer.print("error: {s}\n", .{run_error.why});
@@ -285,8 +297,25 @@ pub fn writeText(self: *const Report, writer: *std.Io.Writer, project: *const Pr
         for (self.not_reached, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
         try writer.writeByte('\n');
     }
+    if (self.unread.len != 0) {
+        try writer.writeAll("not read: sites of bans only reported that glint does not resolve: ");
+        for (self.unread, 0..) |rule, i| try writer.print("{s}{s} {d}", .{ if (i == 0) "" else ", ", rule.name, rule.sites });
+        try writer.writeByte('\n');
+    }
     if (self.metrics) |metrics| try textMetrics(writer, metrics);
     try self.textKnown(writer);
+}
+
+/// The one line of `rule`, whose findings only report; nothing where it has none.
+fn inOneLine(self: *const Report, writer: *std.Io.Writer, rule: rules.Rule, style: Style) std.Io.Writer.Error!void {
+    var sites: usize = 0;
+    var first: ?Diagnostic = null;
+    for (self.diagnostics) |diagnostic| if (diagnostic.rule == rule and diagnostic.level == .report) {
+        sites += 1;
+        if (first == null) first = diagnostic;
+    };
+    const one = first orelse return;
+    try writer.print("{s}{s}{s}: {d} site{s}, only reported: {s} (`--only {s}` shows each)\n", .{ if (style.colour) Colour.reports else "", one.name, if (style.colour) Colour.none else "", sites, if (sites == 1) "" else "s", one.bug_class, one.name });
 }
 
 /// The known findings: the entries that hold no longer, then how many each rule has, the report's last line.

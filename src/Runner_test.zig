@@ -1297,6 +1297,36 @@ test "a governed value given to a std reader A001 names is counted not reached i
     try std.testing.expectEqual(@as(usize, 1), not_reached);
 }
 
+test "what glint cannot read under a ban a package declares is counted where the ban only reports, and stops a run it gates" {
+    const P = glint.Project;
+    var project = try P.init(std.testing.allocator, &.{
+        .{ .name = "a.zig", .bytes = "const pkg = @import(\"pkg\");\npub const check = pkg.check;\n" },
+        .{ .name = "pkg.zig", .bytes =
+        \\const std = @import("std");
+        \\pub fn check(ok: bool) void { if (!ok) @panic("check"); }
+        \\pub const lint_rules = .{ .version = 2, .rules = .{.{ .id = .X002, .name = "checks", .kind = .ban, .reads = .replaces, .default = true, .purpose = "p" }}, .replaces = .{.{ .rule = .X002, .decl = std.debug.gone, .with = .{check}, .why = "w" }} };
+        , .selected = false, .package = "pkg", .fingerprint = 9 },
+        .{ .name = "std.zig", .bytes = "pub const debug = struct {};", .selected = false },
+    }, &.{
+        .{ .from = 0, .spelling = "pkg", .target = 1 },
+        .{ .from = 1, .spelling = "std", .target = 2 },
+    }, .{});
+    defer project.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const declared = try glint.packageRules(arena.allocator(), &project);
+    for ([_]glint.Config.Level{ .report, .gate }) |level| {
+        var config = glint.Config.none();
+        config.selections = &.{.{ .rule = declared[0].id, .level = level }};
+        var report = try glint.run(std.testing.allocator, &project, .{ .config = config });
+        defer report.deinit();
+        try std.testing.expectEqual(level == .report, report.complete);
+        try std.testing.expectEqual(@as(usize, if (level == .report) 0 else 1), report.errors.len);
+        try std.testing.expectEqual(@as(usize, if (level == .report) 1 else 0), report.unread.len);
+        if (level == .report) try std.testing.expectEqualDeep(glint.Report.RuleSites{ .name = "X002", .sites = 1 }, report.unread[0]);
+    }
+}
+
 test "two revisions of one package in a program: a file is held to the entries of those it reaches, each site found once, and either's answer answers it" {
     // `old` is what a dependency pins, `new` what the program imports. Both replace std's assert
     // and its Raw; `new` alone replaces std's extra.
