@@ -1,6 +1,6 @@
 .{
     .name = .glint,
-    .version = "0.15.0",
+    .version = "0.16.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x77d01758a12937de,
     .paths = .{ "build.zig", "build.zig.zon", "ci/layer_files.zig", "src", "examples", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
@@ -16,8 +16,8 @@
         },
 
         .sweep = .{
-            .url = "git+https://github.com/pedronaugusto/sweep?ref=v0.6.0#d4b178fba4918c94f9eaa9484f34c808f79dec1c",
-            .hash = "sweep-0.6.0-6ErwaQ7UDAC_gJgjfGQOXsAgiTB4IKAqb71p_i33_F8S",
+            .url = "git+https://github.com/pedronaugusto/sweep?ref=v0.6.1#cb9775e1b34c88c5642181775763facb29b01279",
+            .hash = "sweep-0.6.1-6ErwaWwGDQACJK-dYRhYE0nFNCH-G7hgX62S_poZHtwS",
         },
 
         .airlock = .{
