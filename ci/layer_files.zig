@@ -29,6 +29,7 @@ pub const layers = [_]Layer{
         "src/ExpectEqualOrder.zig",
         "src/ElseOverEnum.zig",
         "src/NeverFails.zig",
+        "src/SelfRead.zig",
         "src/NeverLoops.zig",
         "src/SelfRecursion.zig",
         "src/DocComment.zig",

@@ -25,6 +25,7 @@ pub const DiscardedCount = @import("DiscardedCount.zig");
 pub const ExpectEqualOrder = @import("ExpectEqualOrder.zig");
 pub const ElseOverEnum = @import("ElseOverEnum.zig");
 pub const NeverFails = @import("NeverFails.zig");
+pub const SelfRead = @import("SelfRead.zig");
 pub const NeverLoops = @import("NeverLoops.zig");
 pub const SelfRecursion = @import("SelfRecursion.zig");
 pub const DocComment = @import("DocComment.zig");
@@ -322,6 +323,7 @@ test {
     _ = ExpectEqualOrder;
     _ = ElseOverEnum;
     _ = NeverFails;
+    _ = SelfRead;
     _ = NeverLoops;
     _ = SelfRecursion;
     _ = DocComment;

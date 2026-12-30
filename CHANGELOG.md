@@ -8,6 +8,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 - Z067, off until a package asks for it: a private function written `!T` that returns no error in any build, called in its file and used in no other way. Its callers' `try` and `catch` handle nothing.
 - Z068, a style off in every profile, for a package that wants every case named: an `else` in a `switch` over an enum the package declares, where a tag added later takes that prong and the compiler says nothing. The finding names the tags the `else` covers. Most `else` are meant, so it reports many that are right as they stand.
+- Z069, off until a package asks for it: an assignment whose untyped literal reads the place it is assigned to after changing it. Zig builds `.{ ... }` in place: an optional, an error union or a tagged union is marked before the first field is worked out, and each field is in place before the next, so `e.o = .{ .n = if (e.o) |p| p.n + 1 else 0 }` never takes the `else` and `p.* = .{ .x = p.y, .y = p.x }` leaves both the same. A read by a function the literal calls is found too.
 
 ## [0.15.0] - 2026-12-29
 

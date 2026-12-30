@@ -32,6 +32,7 @@ const NarrowCounter = @import("NarrowCounter.zig");
 const NarrowWidened = @import("NarrowWidened.zig");
 const ElseOverEnum = @import("ElseOverEnum.zig");
 const NeverFails = @import("NeverFails.zig");
+const SelfRead = @import("SelfRead.zig");
 const NeverLoops = @import("NeverLoops.zig");
 const PositionalStream = @import("PositionalStream.zig");
 const PublicAnytype = @import("PublicAnytype.zig");
@@ -105,6 +106,7 @@ fn ruleFiles(context: *Context) RunError!void {
     if (context.config.has(.Z065)) try Redundant.castToItsType(context, .Z065);
     if (context.config.has(.Z067)) try NeverFails.check(context, .Z067);
     if (context.config.has(.Z068)) try ElseOverEnum.check(context, .Z068);
+    if (context.config.has(.Z069)) try SelfRead.check(context, .Z069);
     if (context.config.has(.P007)) try Unchecked.check(context, .P007);
     if (context.config.has(.P008)) try SameTypeIds.check(context, .P008);
     if (context.config.has(.P009)) try Escapes.check(context, .P009);

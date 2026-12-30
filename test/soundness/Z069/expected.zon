@@ -1,0 +1,5 @@
+.{
+    // The rule reads an assignment's untyped literal and what in it names the target; other rows carry no case of it.
+    .no_hole = .{ .assignment, .capture, .address, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .memory },
+    .no_twin = .{ .assignment, .capture, .deferred, .jump, .inline_loop, .compile_time, .operator, .conversion, .memory },
+}
