@@ -617,11 +617,17 @@ test "a multiline string is one operand of its expression, however many lines it
     try std.testing.expectEqual(Status.parsed, file.status);
 }
 
-test "morning cut UTF8 character literal never reaches unsafe std lowering" {
-    const bytes = "const c = '\xe2';";
-    var file = try init(std.testing.allocator, bytes, .{});
-    defer file.deinit();
-    try std.testing.expect(file.status != .parsed);
+test "a character cut short in its quotes never reaches std's lowering or its ZON reader" {
+    for ([_][]const u8{ "'\xdf'", "'\xe2'", "'\xe2\x82'", "'\xf0\x9f\x98'" }) |literal| {
+        var buffer: [32]u8 = undefined;
+        var zig = try init(std.testing.allocator, try std.mem.print(&buffer, "const c = {s};", .{literal}), .{});
+        defer zig.deinit();
+        try std.testing.expect(zig.status != .parsed);
+        try std.testing.expectEqual(null, zig.zir);
+        var zon = try initWithLowering(std.testing.allocator, try std.mem.print(&buffer, ".{{ .c = {s} }}", .{literal}), .{}, true, .zon);
+        defer zon.deinit();
+        try std.testing.expectEqual(Status.invalid_syntax, zon.status);
+    }
 }
 
 test "a ZON file is parsed and checked as ZON, never lowered" {
