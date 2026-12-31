@@ -126,7 +126,9 @@ vocabulary, the configuration, run errors, and what glint does not claim.
   onto a number the source fixes (Z060), standard output or error written through a positional writer (P014),
   four spellings with a shorter one that says the same (Z062-Z065), a private function that never returns the
   error it says it may (Z067), an `else` over an enum of the package's own (Z068), a literal that reads the
-  place it is assigned to after changing it (Z069), and the rules Z035-Z056 (same operands, constant
+  place it is assigned to after changing it (Z069), five styles a project may choose, off until it names
+  them (imports and fields in order, code and tasks left in comments, public functions with an inferred
+  error set: Z070-Z074), and the rules Z035-Z056 (same operands, constant
   conditions, narrow arithmetic widened, large stack arrays, NaN and inexact float comparisons, and more). At
   gate in `standard` and `strict` among them: Z044, Z049, Z052, Z053, Z058, Z059 and P014. Z069 is reported in
   `standard` and at gate in `strict`.

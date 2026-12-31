@@ -91,6 +91,11 @@ pub const Rule = enum(u16) {
     Z067 = 167,
     Z068 = 168,
     Z069 = 169,
+    Z070 = 170,
+    Z071 = 171,
+    Z072 = 172,
+    Z073 = 173,
+    Z074 = 174,
     P007 = 207,
     P008 = 208,
     P009 = 209,
@@ -109,7 +114,7 @@ pub const Rule = enum(u16) {
             .Z035, .Z036, .Z037, .Z038, .Z039, .Z041, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z054, .Z057, .Z058, .Z059, .Z060, .Z069 => .correctness,
             .Z012, .Z016, .P003, .P005, .P006 => .family_policy,
             .P007, .P008, .P009, .P010, .P011, .P012, .P013, .P014 => .family_policy,
-            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032, .Z040, .Z042, .Z045, .Z046, .Z055, .Z056, .Z062, .Z063, .Z064, .Z065, .Z067, .Z068 => .zig_style,
+            .Z001, .Z005, .Z006, .Z009, .Z014, .Z024, .Z031, .Z032, .Z040, .Z042, .Z045, .Z046, .Z055, .Z056, .Z062, .Z063, .Z064, .Z065, .Z067, .Z068, .Z070, .Z071, .Z072, .Z073, .Z074 => .zig_style,
             _ => null,
         };
     }
@@ -159,6 +164,11 @@ pub const Rule = enum(u16) {
             .Z067 => "private function that never returns the error it says it may",
             .Z068 => "else in a switch over an enum of the package's own",
             .Z069 => "literal that reads the place it is assigned to after changing it",
+            .Z070 => "imports out of order",
+            .Z071 => "fields or tags out of order",
+            .Z072 => "code left in a comment",
+            .Z073 => "task left in a comment with no issue named",
+            .Z074 => "public function whose error set is inferred",
             .P007 => "operation Zig leaves unchecked, outside a seam",
             .P008 => "identifying integers of one type that one may pass for another",
             .P009 => "pointer into the frame carried out of the call",
@@ -182,7 +192,7 @@ pub const Rule = enum(u16) {
     /// rules no profile turns on. A package's rule says so itself (`Definition.Declared.default`).
     pub fn optIn(self: Rule) bool {
         return switch (self) {
-            .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013 => true,
+            .Z045, .Z046, .Z054, .Z055, .Z056, .Z070, .Z071, .Z072, .Z073, .Z074, .P010, .P011, .P012, .P013 => true,
             .Z001, .Z003, .Z005, .Z006, .Z009, .Z011, .Z012, .Z013, .Z014, .Z016, .Z024, .Z026, .Z031, .Z032, .Z034, .P003, .P005, .P006, .D001, .Z035, .Z036, .Z037, .Z038, .Z039, .Z040, .Z041, .Z042, .Z043, .Z044, .Z047, .Z048, .Z049, .Z051, .Z052, .Z053, .Z057, .Z058, .Z059, .Z060, .Z062, .Z063, .Z064, .Z065, .Z067, .Z068, .Z069, .P007, .P008, .P009, .P014 => false,
             _ => false,
         };
@@ -356,7 +366,7 @@ test "a configuration turns on any rule id, a package's from 1000 among them, wi
 test "the reviewed profile turns on every rule but the opt-in ones, which a selection by name turns on" {
     const reviewed = Config.reviewed();
     try std.testing.expect(reviewed.has(.Z035) and reviewed.has(.Z053) and reviewed.has(.Z026));
-    for ([_]Rule{ .Z045, .Z046, .Z054, .Z055, .Z056, .P010, .P011, .P012, .P013 }) |rule| try std.testing.expect(!reviewed.has(rule));
+    for ([_]Rule{ .Z045, .Z046, .Z054, .Z055, .Z056, .Z070, .Z071, .Z072, .Z073, .Z074, .P010, .P011, .P012, .P013 }) |rule| try std.testing.expect(!reviewed.has(rule));
     var asked = reviewed;
     asked.set(.P013, true);
     try std.testing.expect(asked.has(.P013));
