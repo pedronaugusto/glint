@@ -4,9 +4,17 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Breaking
+
+- glint is on ensign 0.7: a program that uses it beside glint moves to it. Migration: pin ensign 0.7.0 in its manifest.
+
 ### Added
 
 - Five styles, off in every profile until a package names them. Z070: a file's imports in order, packages first, then files, each by the alphabet within lines that follow one another; the fix writes them so, where no comment stands straight above them. Z071: a container's fields and tags by the alphabet, where their order means nothing. Z072: code left in a comment. Z073: a `TODO`, `FIXME`, `XXX` or `HACK` that names no issue. Z074: a public function whose error set is inferred.
+
+### Changed
+
+- Pins ensign 0.7.0.
 
 ### Fixed
 

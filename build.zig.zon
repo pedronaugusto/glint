@@ -11,8 +11,8 @@
         },
 
         .ensign = .{
-            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.6.0#f289813897efa848ce0710e79389999d0cc46512",
-            .hash = "ensign-0.6.0-6eMTD1BICQBF6JEVfKKRcNAQFz2zdDPykWS_p6vPWO8C",
+            .url = "git+https://github.com/pedronaugusto/ensign?ref=v0.7.0#2f0181bc35db77f5914b1743a132f316998224f7",
+            .hash = "ensign-0.7.0-6eMTD991CgDiEElG1mepn9VWm70AwcujR_nsDL0dy9NM",
         },
 
         .sweep = .{
