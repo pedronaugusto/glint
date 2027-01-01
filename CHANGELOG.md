@@ -4,6 +4,8 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-01
+
 ### Breaking
 
 - glint is on ensign 0.7: a program that uses it beside glint moves to it. Migration: pin ensign 0.7.0 in its manifest.
@@ -14,7 +16,7 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ### Changed
 
-- Pins ensign 0.7.0.
+- Pins ensign 0.7.0; developed on preflight 0.28.1.
 
 ### Fixed
 
