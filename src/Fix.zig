@@ -198,10 +198,11 @@ pub fn edit(a: std.mem.Allocator, source: []const u8, edits: []Report.Edit) erro
 /// edits that made it of `source` rewrote: Zig refuses an unused one, and no finding's own fix can
 /// tell, as another's may hold the last use. A use is the name spelled anywhere but the declaration,
 /// as an identifier or a whole string (`@field`), so one kept is allowed and one lost is not; an
-/// import `source` did not use is another rule's finding. None where `fixed` does not parse.
+/// import `source` did not use is another rule's finding. None where `fixed` does not parse
+/// or is past a file's budget.
 fn importsLeftUnused(a: std.mem.Allocator, source: [:0]const u8, fixed: []const u8) error{OutOfMemory}![]Report.Edit {
-    const tree = try std.zig.Ast.parse(a, try a.dupeSentinel(u8, fixed, 0), .{ .mode = .zig });
     var out: std.ArrayList(Report.Edit) = .empty;
+    const tree = try File.parse(a, try a.dupeSentinel(u8, fixed, 0), .zig) orelse return out.items;
     if (tree.errors.len != 0) return out.items;
     for (tree.rootDecls()) |node| {
         const variable = tree.fullVarDecl(node) orelse continue;

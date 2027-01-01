@@ -3,6 +3,7 @@
 //! given a directory and a gate over the whole package take the files from here, so both check the same.
 const std = @import("std");
 const aegis = @import("aegis");
+const File = @import("File.zig");
 const Policy = @import("Policy.zig");
 const Rule = @import("Rule.zig");
 const Ast = std.zig.Ast;
@@ -126,10 +127,12 @@ pub const Exports = struct {
 
 /// The root of each `b.addModule("name", .{ .root_source_file = b.path("src/x.zig"), ... })` of the build
 /// script `source`, by its path from the package. A root given any other way is not read, and said so:
-/// glint runs no build. `source` may be anything: one that does not parse has nothing read.
+/// glint runs no build. `source` may be anything: one that does not parse, or is past the budget every
+/// file is read under, has nothing read.
 pub fn exports(a: Allocator, source: [:0]const u8) error{OutOfMemory}!Exports {
-    const tree = try Ast.parse(a, source, .{ .mode = .zig });
-    if (tree.errors.len != 0) return .{ .roots = &.{}, .unread = true };
+    const unread_whole: Exports = .{ .roots = &.{}, .unread = true };
+    const tree = try File.parse(a, source, .zig) orelse return unread_whole;
+    if (tree.errors.len != 0) return unread_whole;
     var roots: std.ArrayList([]const u8) = .empty;
     var unread = false;
     for (0..tree.nodes.len) |i| {
@@ -213,6 +216,7 @@ test "package files: a build script's exported roots are read where it writes th
         "fn f(b: *B) void { _ = b.addModule(\"x\", .{ .root_source_file = other.path(\"src/x.zig\") }); }",
         "fn f(b: *B) void { _ = b.addModule(\"x\", .{ .root_source_file = b.path(name) }); }",
         "fn f( {",
+        "fn f() void { _ = " ++ @as([100_000:0]u8, @splat('(')) ++ "; }",
     }) |source| {
         const other = try exports(a, source);
         try std.testing.expect(other.unread and other.roots.len == 0);

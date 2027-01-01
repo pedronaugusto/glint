@@ -297,6 +297,18 @@ fn scanDigits(s: []const u8, offset: *usize, underscores: *usize, digits: *usize
     };
 }
 
+/// std's tree of `source`, text that is no file of the run's own, behind the budget a file has: null
+/// where it is past it, which std's parser could end on the stack for.
+pub fn parse(gpa: std.mem.Allocator, source: [:0]const u8, kind: Kind) error{OutOfMemory}!?std.zig.Ast {
+    const limits: Limits = .{};
+    if (source.len > limits.bytes) return null;
+    sourceComplexity(gpa, source, limits) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SourceTooLarge, error.SourceTooComplex => return null,
+    };
+    return try std.zig.Ast.parse(gpa, source, .{ .mode = kind });
+}
+
 /// Refuses what std's parser, its lowering or glint would recurse into too deep, before any of
 /// them reads it: over `limits.nesting` brackets open, or over `limits.expression_tokens` tokens in
 /// the statements open at once.
@@ -539,6 +551,18 @@ test "what nests without an open bracket is held to the budget, and read just be
         defer file.deinit();
         try std.testing.expect(file.status != .invalid_syntax and file.status != .budget_exhausted);
     }
+}
+
+test "text parsed apart is held to the same budget" {
+    const a = std.testing.allocator;
+    const deep = try repeated(a, "const x = ", "(", 100_000, ";");
+    defer a.free(deep);
+    const source = try a.dupeSentinel(u8, deep, 0);
+    defer a.free(source);
+    try std.testing.expectEqual(null, try parse(a, source, .zig));
+    var tree = (try parse(a, "const x = (1);", .zig)).?;
+    defer tree.deinit(a);
+    try std.testing.expectEqual(0, tree.errors.len);
 }
 
 test "operators before open brackets are counted together" {

@@ -4,6 +4,10 @@ All notable changes are documented here, following Keep a Changelog 1.1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- A build script past a file's budget (256 brackets deep, or 1,024 tokens in the statements open at once) has no exported module read from it, and the run names it as it names any file past the budget.
+
 ## [0.16.0] - 2026-12-30
 
 ### Breaking
